@@ -125,9 +125,24 @@ impl Look {
         if self.shape.is_some() || self.inverted { radius * std::f32::consts::SQRT_2 } else { radius }
     }
 
+    /// The shape drawn at `dab`'s whole-pixel size, for [`Look::coverage`] (none for the round,
+    /// a stamp without anti-aliasing, or one as large as its picture: read from the picture).
+    pub(crate) fn cell(&self, dab: &Dab) -> Option<std::sync::Arc<crate::brush::atlas::ShapeCell>> {
+        self.shape.filter(|_| self.anti_aliasing).and_then(|s| crate::brush::atlas::cell(s, dab.radius * 2.0))
+    }
+
     /// The stamp's coverage at offset (`dx`, `dy`) from its centre, before any grain (a stamp
-    /// stretched by tilt as wide as its size and as tall as its aspect says).
-    pub(crate) fn coverage(&self, dab: &Dab, cos: f32, sin: f32, dx: f32, dy: f32) -> f32 {
+    /// stretched by tilt as wide as its size and as tall as its aspect says), its shape read from
+    /// `cell` when it has one (see [`Look::cell`]).
+    pub(crate) fn coverage(
+        &self,
+        dab: &Dab,
+        cell: Option<&crate::brush::atlas::ShapeCell>,
+        cos: f32,
+        sin: f32,
+        dx: f32,
+        dy: f32,
+    ) -> f32 {
         let r = dab.radius.max(1e-4);
         let aspect = dab.aspect.clamp(1e-3, 1.0);
         let mut u = (dx * cos + dy * sin) / r;
@@ -145,7 +160,13 @@ impl Look {
             None => dab_coverage(dx.hypot(dy), dab.radius, 0.0),
             Some(shape) => {
                 let small = if dab.radius < 0.5 { (dab.radius * 2.0).powi(2) } else { 1.0 };
-                shape.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0) * small
+                let (u, v) = ((u + 1.0) / 2.0, (v + 1.0) / 2.0);
+                let value = match cell {
+                    _ if !self.anti_aliasing => crate::brush::atlas::hard_sample(shape, dab.radius * 2.0, u, v),
+                    Some(c) => c.sample(u, v),
+                    None => shape.sample(u, v),
+                };
+                value * small
             }
         };
         let c = if self.inverted { if inside { 1.0 - c } else { 0.0 } } else { c };
@@ -298,6 +319,7 @@ impl StrokePaint {
             changed = changed.union(area);
             let (sin, cos) = dab.angle.sin_cos();
             let grain = look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0);
+            let cell = look.cell(dab);
             let cap = dab.opacity.clamp(0.0, 1.0);
             let flow = dab.flow.max(0.0);
             for (tx, ty) in self.before.tiles_in(area) {
@@ -323,7 +345,7 @@ impl StrokePaint {
                     for x in part.x0..part.x1 {
                         let px = x as f32 + 0.5;
                         let dx = px - dab.x;
-                        let mut c = look.coverage(dab, cos, sin, dx, dy);
+                        let mut c = look.coverage(dab, cell.as_deref(), cos, sin, dx, dy);
                         if c <= 0.0 {
                             continue;
                         }
@@ -836,9 +858,10 @@ mod tests {
         assert!(flat.pixel(70, 50)[3] > 128 && flat.pixel(50, 70)[3] < 10);
         let turned = paint(&b, std::f32::consts::FRAC_PI_2);
         assert!(turned.pixel(50, 70)[3] > 128 && turned.pixel(70, 50)[3] < 10);
-        // it is the same both ways across, so flipping it changes little
+        // it is the same both ways across, so flipping it changes little (pixel 70's middle is
+        // pixel 29's mirrored across the stamp's middle at 50)
         let flipped = paint(&BrushSettings { shape_flip_x: true, ..b.clone() }, 0.0);
-        assert!(flipped.pixel(70, 50)[3].abs_diff(flat.pixel(30, 50)[3]) <= 2);
+        assert!(flipped.pixel(70, 50)[3].abs_diff(flat.pixel(29, 50)[3]) <= 2);
         // inverted, the middle is clear and the corners painted
         let inv = paint(&BrushSettings { shape_inverted: true, ..b.clone() }, 0.0);
         assert!(inv.pixel(50, 50)[3] < 10 && inv.pixel(25, 25)[3] > 200);
@@ -1171,5 +1194,98 @@ mod tests {
             PaintMode::Paint,
         );
         assert!(!e.is_wet());
+    }
+
+    /// How a textured shape's small stamps read their picture: straight from it (before) or from
+    /// the shape drawn at the stamp's size (now). Each stamp is laid at 16 places a part of a
+    /// pixel apart; the flicker is how much its whole coverage changes between them (spread over
+    /// mean), the error each pixel's coverage against the picture's average over that pixel's
+    /// area (8 × 8 points a pixel).
+    #[test]
+    fn small_textured_stamps_read_the_shape_drawn_at_their_size_and_stop_speckling() {
+        let brush = |id: &str| BrushSettings { shape: id.into(), anti_aliasing: true, ..BrushSettings::new_brush() };
+        let mut worst = (0.0f32, 0.0f32);
+        for id in [textures::CHALK_SCRUB, textures::DRY_SCRUB, textures::BRISTLE_ROWS] {
+            let look = Look::of(&brush(id));
+            let shape = look.shape.unwrap();
+            for diameter in [3.0f32, 6.0, 12.0] {
+                let r = diameter / 2.0;
+                let mut stats: [(Vec<f32>, f32, usize); 2] = Default::default();
+                for k in 0..16 {
+                    let (fx, fy) = ((k % 4) as f32 / 4.0, (k / 4) as f32 / 4.0);
+                    let d = Dab::round(50.0 + fx, 50.0 + fy, r);
+                    let cell = look.cell(&d);
+                    assert!(cell.is_some(), "{id} {diameter}");
+                    for (which, cell) in [None, cell.as_deref()].into_iter().enumerate() {
+                        let mut total = 0.0;
+                        for y in 40..61 {
+                            for x in 40..61 {
+                                let (dx, dy) = (x as f32 + 0.5 - d.x, y as f32 + 0.5 - d.y);
+                                let c = look.coverage(&d, cell, 1.0, 0.0, dx, dy);
+                                total += c;
+                                // the picture's average over this pixel
+                                let mut truth = 0.0;
+                                for j in 0..8 {
+                                    for i in 0..8 {
+                                        let (sx, sy) =
+                                            (dx - 0.5 + (i as f32 + 0.5) / 8.0, dy - 0.5 + (j as f32 + 0.5) / 8.0);
+                                        truth += shape.sample((sx / r + 1.0) / 2.0, (sy / r + 1.0) / 2.0);
+                                    }
+                                }
+                                let e = c - truth / 64.0;
+                                stats[which].1 += e * e;
+                                stats[which].2 += 1;
+                            }
+                        }
+                        stats[which].0.push(total);
+                    }
+                }
+                let flicker = |t: &[f32]| {
+                    let mean = t.iter().sum::<f32>() / t.len() as f32;
+                    let var = t.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / t.len() as f32;
+                    var.sqrt() / mean.max(1e-6)
+                };
+                let (before, now) = (flicker(&stats[0].0), flicker(&stats[1].0));
+                let (e0, e1) = ((stats[0].1 / stats[0].2 as f32).sqrt(), (stats[1].1 / stats[1].2 as f32).sqrt());
+                println!(
+                    "{id} {diameter:>4} px: flicker {:.1} % -> {:.1} %, error per pixel {e0:.3} -> {e1:.3}",
+                    before * 100.0,
+                    now * 100.0
+                );
+                worst = (worst.0.max(now / before.max(1e-6)), worst.1.max(e1 / e0.max(1e-6)));
+            }
+        }
+        println!("worst ratios now / before: flicker {:.2}, error {:.2}", worst.0, worst.1);
+        assert!(worst.0 < 0.5, "flicker at least halved at every size: {worst:?}");
+        assert!(worst.1 < 0.7, "each pixel nearer the picture's average: {worst:?}");
+    }
+
+    /// A pixel brush's 14 px disc stamped without anti-aliasing at a whole-pixel place lays the
+    /// disc's own pixels, the same wherever in its pixel the stamp's middle falls.
+    #[test]
+    fn a_hard_pixel_disc_lands_on_whole_pixels() {
+        let brush =
+            BrushSettings { shape: textures::PIXEL_DISC.into(), anti_aliasing: false, ..BrushSettings::new_brush() };
+        let look = Look::of(&brush);
+        let laid = |cx: f32, cy: f32| {
+            let d = Dab::round(cx, cy, 7.0);
+            let cell = look.cell(&d);
+            (0..30)
+                .flat_map(|y| (0..30).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    look.coverage(&d, cell.as_deref(), 1.0, 0.0, x as f32 + 0.5 - d.x, y as f32 + 0.5 - d.y) > 0.0
+                })
+                .collect::<Vec<_>>()
+        };
+        let at = laid(15.0, 15.0);
+        // 14 rows and 14 columns, symmetric, all or nothing
+        let (xs, ys): (Vec<i32>, Vec<i32>) = at.iter().copied().unzip();
+        assert_eq!((xs.iter().min(), xs.iter().max()), (Some(&8), Some(&21)));
+        assert_eq!((ys.iter().min(), ys.iter().max()), (Some(&8), Some(&21)));
+        for &(x, y) in &at {
+            assert!(at.contains(&(29 - x, y)) && at.contains(&(x, 29 - y)));
+        }
+        // the middle moved within its pixel's reach lays the same pixels
+        assert_eq!(laid(15.2, 14.9), at);
     }
 }

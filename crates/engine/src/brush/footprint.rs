@@ -51,7 +51,7 @@ pub fn stamp_outline(brush: &BrushSettings) -> Option<Loops> {
     let dab = Dab::round(0.0, 0.0, 1.0);
     let loops = Arc::new(trace(|x, y| {
         // the square's inside only (outside it the tip covers nothing)
-        if x.abs() > 1.0 || y.abs() > 1.0 { 0.0 } else { look.coverage(&dab, 1.0, 0.0, x, y) }
+        if x.abs() > 1.0 || y.abs() > 1.0 { 0.0 } else { look.coverage(&dab, None, 1.0, 0.0, x, y) }
     }));
     if let Ok(mut list) = kept().lock() {
         if list.len() >= KEPT {

@@ -217,6 +217,7 @@ fn lay_one(
     .intersect(target.bounds());
     let (sin, cos) = dab.angle.sin_cos();
     let grain = look.stamp_grain().filter(|_| dab.grain_depth > 0.0);
+    let cell = look.cell(dab);
     let colour_at = |u: f32, v: f32| mix(before.at(u, v), after.at(u, v), t);
     let mut changed = IRect::EMPTY;
     for (tx, ty) in target.tiles_in(area) {
@@ -241,7 +242,7 @@ fn lay_one(
             for x in part.x0..part.x1 {
                 let px = x as f32 + 0.5;
                 let (dx, dy) = (px - dab.x, py - dab.y);
-                let mut c = look.coverage(dab, cos, sin, dx, dy);
+                let mut c = look.coverage(dab, cell.as_deref(), cos, sin, dx, dy);
                 if c <= 0.0 {
                     continue;
                 }

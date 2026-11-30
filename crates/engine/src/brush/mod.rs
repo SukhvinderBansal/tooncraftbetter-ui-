@@ -9,6 +9,7 @@
 //! - [`file`] reads and writes a brush and a collection as JSON.
 
 pub mod abr;
+pub mod atlas;
 pub mod blend;
 pub mod file;
 pub mod footprint;

@@ -49,7 +49,7 @@ impl Screen {
         let renderer = egui_wgpu::Renderer::new(&gpu.device, format, egui_wgpu::RendererOptions::default());
         let canvas = Renderer::new(&gpu.device, format);
         let ctx = egui::Context::default();
-        crate::ui::install_fonts(&ctx);
+        crate::ui::prepare(&ctx);
         let egui = egui_winit::State::new(
             ctx,
             egui::ViewportId::ROOT,
@@ -116,6 +116,11 @@ impl Screen {
     /// over the projects screen's colour.
     pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
         crate::ui::follow_theme(session);
+        // the interface's size for the window as it is now (before its input is taken in points)
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor() as f32;
+        crate::ui::follow_interface_size(self.egui.egui_ctx(), session, (size.width as f32, size.height as f32), scale);
+        let picked = session.interface_size_index();
         #[allow(unused_mut)]
         let mut raw = self.egui.take_egui_input(&self.window);
         #[cfg(feature = "drive")]
@@ -127,6 +132,10 @@ impl Screen {
         let output = ctx.run_ui(raw, |ui| run(ui));
         self.fallbacks.look(&output.shapes);
         self.draw(output, session, canvas);
+        // another size picked (its row or its keys): drawn at it at once
+        if session.interface_size_index() != picked {
+            self.window.request_redraw();
+        }
         // while characters are being looked up, a frame soon to take their faces in
         if self.fallbacks.finding() {
             let soon = Duration::from_millis(30);

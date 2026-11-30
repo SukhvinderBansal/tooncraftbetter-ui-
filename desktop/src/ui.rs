@@ -128,6 +128,9 @@ pub struct UiState {
     /// The pictures along groups of rows' cells: by group and frame, the version made and the
     /// texture (none: nothing shows there).
     pub group_thumbs: std::collections::HashMap<(u64, u32), (u64, Option<egui::TextureHandle>)>,
+    /// The pixels per point the pictures above were made at (another interface size makes them
+    /// again, sharp at its pixels).
+    pub pictures_ppp: f32,
     /// The mouse's button is held on the canvas, and where it was last (screen pixels).
     mouse_down: bool,
     mouse_at: (f32, f32),
@@ -412,6 +415,14 @@ const TOOL_ICONS: [(Tool, Icon); 9] = [
 /// The whole editor, over the canvas the renderer has drawn.
 pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     follow_theme(session);
+    let ppp = ui.ctx().pixels_per_point();
+    if state.pictures_ppp != ppp {
+        state.pictures_ppp = ppp;
+        state.layer_thumbs.clear();
+        state.thumbs.clear();
+        state.group_thumbs.clear();
+        state.brushes.forget_previews();
+    }
     // the brush editor takes the whole screen while it is open
     if let Some(view) = session.brush_editor() {
         state.popover = None;
@@ -425,7 +436,6 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         return;
     }
     let screen = ui.max_rect();
-    let ppp = ui.ctx().pixels_per_point();
     let tools = session.tool_state();
     let tl = session.timeline();
     // a scene opened from the scenes popover: the editor comes up afresh, the panels closed (the
@@ -1538,15 +1548,7 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
     if ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
-    let presses: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|e| match e {
-                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
-                _ => None,
-            })
-            .collect()
-    });
+    let presses = presses(ui);
     // over Settings, keys only go to a shortcut waiting for them
     if state.popover == Some(Popover::Settings) && session.settings_recording().is_none() {
         return;
@@ -1560,14 +1562,7 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
         if key == egui::Key::Escape && state.popover == Some(Popover::Settings) {
             continue;
         }
-        let name = match key {
-            egui::Key::Comma => ",".to_owned(),
-            egui::Key::Period => ".".to_owned(),
-            egui::Key::OpenBracket => "[".to_owned(),
-            egui::Key::CloseBracket => "]".to_owned(),
-            egui::Key::Space => "space".to_owned(),
-            other => other.name().to_lowercase(),
-        };
+        let name = key_name(key);
         let recording = session.settings_recording().is_some();
         let shortcut = session.key(name, m.command, m.shift, m.alt);
         // keys another shortcut has are refused with an alert
@@ -1827,6 +1822,67 @@ pub fn bold(size: f32) -> FontId {
 /// Gives egui the interface font (Inter, regular, medium, semibold and bold) ahead of its own.
 pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(font_definitions(&[]));
+}
+
+/// Readies egui for the interface: its fonts, and none of egui's own zoom keys (the interface's
+/// size is the core's: Settings › Appearance › Interface Size, and its keys).
+pub fn prepare(ctx: &egui::Context) {
+    install_fonts(ctx);
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
+/// Draws the interface at the size the core works out for a window `width` × `height` pixels on
+/// a monitor of `scale` pixels per point: egui's zoom is the factor on the monitor's scale, so
+/// every interface unit (each panel, popover, menu, card and the timeline) is drawn at the
+/// core's density, text and icons made at it. The canvas keeps its pixels.
+pub fn follow_interface_size(
+    ctx: &egui::Context,
+    session: &Session,
+    (width, height): (f32, f32),
+    scale: f32,
+) -> tooncraft_core::interface_size::InterfaceScale {
+    let s = session.interface_scale(width, height, scale, tooncraft_core::interface_size::DeviceKind::Desktop);
+    // (set at once, not at the next frame: the input taken next is in the new points)
+    if ctx.zoom_factor() != s.factor {
+        ctx.options_mut(|o| o.zoom_factor = s.factor);
+    }
+    s
+}
+
+/// The key presses this frame (not held repeats), with their modifiers.
+fn presses(ui: &Ui) -> Vec<(egui::Key, egui::Modifiers)> {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// A key's name as the core takes it.
+fn key_name(key: egui::Key) -> String {
+    match key {
+        egui::Key::Comma => ",".to_owned(),
+        egui::Key::Period => ".".to_owned(),
+        egui::Key::OpenBracket => "[".to_owned(),
+        egui::Key::CloseBracket => "]".to_owned(),
+        egui::Key::Space => "space".to_owned(),
+        other => other.name().to_lowercase(),
+    }
+}
+
+/// The projects screen's keys: the interface size keys, and the zoom keys sizing the interface
+/// too (there is no canvas to zoom).
+pub fn projects_keys(ui: &Ui, session: &Session) {
+    if ui.ctx().memory(|m| m.focused().is_some()) {
+        return;
+    }
+    for (key, m) in presses(ui) {
+        session.projects_key(key_name(key), m.command, m.shift, m.alt);
+    }
 }
 
 /// The interface's fonts: Inter at each weight (regular, medium, semibold and bold), then the

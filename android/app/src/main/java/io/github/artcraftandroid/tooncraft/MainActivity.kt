@@ -26,6 +26,7 @@ import io.github.artcraftandroid.tooncraft.core.logDevice
 import io.github.artcraftandroid.tooncraft.core.logLine
 import io.github.artcraftandroid.tooncraft.core.setLogFolder
 import io.github.artcraftandroid.tooncraft.ui.EditorScreen
+import io.github.artcraftandroid.tooncraft.ui.InterfaceSized
 import io.github.artcraftandroid.tooncraft.ui.Look
 import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
 
@@ -85,9 +86,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** A hardware keyboard's keys go to the core's shortcuts. */
+    /**
+     * A hardware keyboard's keys go to the core's shortcuts; on the projects screen only the interface
+     * size keys (and the zoom keys, sizing the interface there).
+     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (vm.showingProjects || vm.exporting) return super.onKeyDown(keyCode, event)
+        if (vm.exporting) return super.onKeyDown(keyCode, event)
         val name = when (keyCode) {
             in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
@@ -104,13 +108,22 @@ class MainActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_DOWN -> "down"
             KeyEvent.KEYCODE_MINUS -> "-"
             KeyEvent.KEYCODE_EQUALS -> "="
+            KeyEvent.KEYCODE_PLUS -> "+"
             else -> return super.onKeyDown(keyCode, event)
+        }
+        val command = event.isCtrlPressed || event.isMetaPressed
+        if (vm.showingProjects) {
+            if (event.repeatCount > 0 || vm.session.projectsKey(name, command, event.isShiftPressed, event.isAltPressed) == null) {
+                return super.onKeyDown(keyCode, event)
+            }
+            vm.changed()
+            return true
         }
         if (event.repeatCount > 0) return true
         // over Settings, keys only go to a shortcut waiting for them
         if (vm.settingsTab != null && vm.session.settingsRecording() == null) return super.onKeyDown(keyCode, event)
         val recording = vm.session.settingsRecording() != null
-        val shortcut = vm.session.key(name, event.isCtrlPressed || event.isMetaPressed, event.isShiftPressed, event.isAltPressed)
+        val shortcut = vm.session.key(name, command, event.isShiftPressed, event.isAltPressed)
         if (shortcut == null) {
             // the keys recorded (or refused: the sheet shows why)
             if (recording) {
@@ -141,10 +154,13 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
         val model = vm
         if (savedInstanceState == null) openShared(intent)
-        // laid out left to right in every language: a right-to-left one would mirror the bars
+        // laid out left to right in every language: a right-to-left one would mirror the bars; at
+        // the interface's size (Settings › Appearance › Interface Size)
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                if (model.showingProjects) ProjectsScreen(model) else EditorScreen(model)
+                InterfaceSized(model) {
+                    if (model.showingProjects) ProjectsScreen(model) else EditorScreen(model)
+                }
             }
         }
     }

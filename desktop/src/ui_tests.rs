@@ -67,7 +67,7 @@ fn frames(ctx: &egui::Context, (w, h): (f32, f32), n: usize, mut run: impl FnMut
 
 fn context() -> egui::Context {
     let ctx = egui::Context::default();
-    ui::install_fonts(&ctx);
+    ui::prepare(&ctx);
     ctx
 }
 
@@ -1364,4 +1364,72 @@ fn a_click_beside_the_quick_guides_card_closes_it_on_its_last_page_only() {
     feed_at(&ctx, screen, click_at(beside), |ui| ui::editor(ui, &session, &mut state));
     assert!(session.quick_guide(screen.0, screen.1).is_none());
     assert!(!session.tool_state().can_undo, "nothing painted under the card");
+}
+
+#[test]
+fn the_interface_is_drawn_at_the_cores_size_and_only_its_own_keys_change_it() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let window = (1920.0, 1080.0);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    // a 1920 × 1080 window on a monitor at 100 %: Automatic draws the interface at 1.45
+    let s = ui::follow_interface_size(&ctx, &session, window, 1.0);
+    assert!(near(s.factor, 1.45) && s.automatic);
+    let screen = (s.width, s.height);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(near(ctx.pixels_per_point(), 1.45));
+    // the screen in points (egui keeps it to whole pixels)
+    let width = |ctx: &egui::Context| ctx.content_rect().width() * ctx.pixels_per_point();
+    assert!((width(&ctx) - 1920.0).abs() < 1.5, "{}", width(&ctx));
+    // ctrl and = zoom the canvas, not the interface (egui's own zoom keys are off)
+    let before = session.view_map();
+    feed_at(&ctx, screen, key_tap(egui::Key::Equals, egui::Modifiers::COMMAND), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert_ne!(session.view_map(), before);
+    assert!(near(ctx.zoom_factor(), 1.45));
+    assert_eq!(session.interface_size_index(), 0);
+    // ctrl, shift and = (a plus): one size up from 145 %, 150 %
+    let up = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    feed_at(&ctx, screen, key_tap(egui::Key::Plus, up), |ui| ui::editor(ui, &session, &mut state));
+    let s = ui::follow_interface_size(&ctx, &session, window, 1.0);
+    assert!(near(s.factor, 1.5) && !s.automatic);
+    let screen = (s.width, s.height);
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    assert!(near(ctx.pixels_per_point(), 1.5) && (width(&ctx) - 1920.0).abs() < 1.5, "{}", width(&ctx));
+    // over the monitor's own 150 %: on top of it
+    let s = ui::follow_interface_size(&ctx, &session, (2880.0, 1620.0), 1.5);
+    assert!(near(s.factor, 1.5) && near(s.density, 2.25));
+    // ctrl, shift and 0: Automatic again
+    feed_at(&ctx, screen, key_tap(egui::Key::Num0, up), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.interface_size_index(), 0);
+    // on the projects screen ctrl and - size the interface too (no canvas to zoom there)
+    let s = ui::follow_interface_size(&ctx, &session, window, 1.0);
+    feed_at(&ctx, (s.width, s.height), key_tap(egui::Key::Minus, egui::Modifiers::COMMAND), |ui| {
+        ui::projects_keys(ui, &session)
+    });
+    assert!(near(ui::follow_interface_size(&ctx, &session, window, 1.0).factor, 1.25));
+}
+
+#[test]
+fn every_popover_lays_itself_out_at_each_interface_size_without_panicking() {
+    let ctx = context();
+    for size in [1u32, 5, 8] {
+        for window in [(640.0, 480.0), (1440.0, 900.0), (2560.0, 1440.0)] {
+            let session = Session::new();
+            session.settings_choose(
+                tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::InterfaceSize },
+                size,
+            );
+            let s = ui::follow_interface_size(&ctx, &session, window, 1.0);
+            assert!(s.width >= 640.0 - 1e-3 && s.height >= 480.0 - 1e-3, "{size} {window:?}");
+            for pop in POPOVERS {
+                let mut state = UiState::default();
+                state.popover = Some(pop);
+                frames(&ctx, (s.width, s.height), 2, |ui| ui::editor(ui, &session, &mut state));
+            }
+        }
+    }
+    ctx.options_mut(|o| o.zoom_factor = 1.0);
 }

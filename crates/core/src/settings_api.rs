@@ -744,6 +744,8 @@ impl State {
                         P::SelectionMask,
                     ]),
                 )]),
+                // the app's own: how big the interface is drawn on this screen
+                card(vec![titled("Interface", rows(&[P::InterfaceSize]))]),
                 card(vec![titled("Bones", rows(&[P::BoneColour, P::SelectedBoneColour]))]),
                 reset_card(),
             ],
@@ -1365,7 +1367,8 @@ mod tests {
         assert_eq!((backup.cards[0].height, backup.cards[1].height), (198.0, 57.0));
         let keyboard = s.settings_page(SettingsTab::Keyboard);
         assert_eq!(keyboard.cards[0].height, 101.0);
-        assert_eq!(keyboard.cards.len(), 10);
+        // the reference's ten, then the interface size keys' card
+        assert_eq!(keyboard.cards.len(), 11);
         // the values as shown
         let gestures = s.settings_page(SettingsTab::Gestures);
         let r = row(&gestures, SettingsControl::Pref { pref: Pref::ShapeAssistDelay });

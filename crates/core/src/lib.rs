@@ -40,6 +40,7 @@ mod guides_api;
 pub mod help;
 mod hierarchy_api;
 pub mod icons;
+pub mod interface_size;
 mod keyframe_api;
 pub mod keys;
 pub mod library;
@@ -834,6 +835,8 @@ pub(crate) struct State {
     pub(crate) transform_probe: Option<(usize, usize, tooncraft_engine::transform::Transform)>,
     /// Saves failing, to tell the user once.
     pub(crate) save_watch: SaveWatch,
+    /// The interface's factor as last worked out (Automatic's, for the size keys to step from).
+    pub(crate) interface_factor: f32,
 }
 
 impl State {
@@ -1384,6 +1387,7 @@ impl Session {
             guides: quick_guides::Guides::default(),
             transform_probe: None,
             save_watch: SaveWatch::default(),
+            interface_factor: 1.0,
         };
         Arc::new(Session {
             shared: Arc::new(Shared {
@@ -1621,8 +1625,31 @@ impl Session {
                 return None;
             }
             let shortcut = st.keymap.shortcut(&combo)?;
-            keys::run(&mut st.editor, shortcut, now);
+            match interface_size::size_key(shortcut) {
+                Some(k) => st.interface_size_key(k),
+                None => {
+                    keys::run(&mut st.editor, shortcut, now);
+                }
+            }
             settings_api::keep_settings(st);
+            Some(shortcut)
+        })
+    }
+
+    /// A key press on the projects screen: only the interface size keys work there, and with no
+    /// canvas to zoom, the zoom keys size the interface too (Zoom In larger, Zoom Out smaller,
+    /// Zoom To Fit Automatic). Returns the shortcut run, if any.
+    pub fn projects_key(&self, key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
+        let combo = KeyCombo { key: keys::key_name(&key), command, shift, alt };
+        self.with(|st| {
+            let shortcut = st.keymap.shortcut(&combo)?;
+            let k = interface_size::size_key(shortcut).or(match shortcut {
+                Shortcut::ZoomIn => Some(interface_size::SizeKey::Larger),
+                Shortcut::ZoomOut => Some(interface_size::SizeKey::Smaller),
+                Shortcut::ZoomToFit => Some(interface_size::SizeKey::Automatic),
+                _ => None,
+            })?;
+            st.interface_size_key(k);
             Some(shortcut)
         })
     }

@@ -54,6 +54,13 @@ pub struct BrushUi {
     sheet_message: Option<String>,
 }
 
+impl BrushUi {
+    /// The brushes' previews are made again (at a new interface size, sharp at its pixels).
+    pub fn forget_previews(&mut self) {
+        self.previews.clear();
+    }
+}
+
 /// A step the library's alert asks about first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pending {

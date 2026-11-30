@@ -297,7 +297,10 @@ impl ApplicationHandler for App {
             .with_title("ToonCraft")
             .with_window_icon(blank_icon())
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
-            .with_min_inner_size(LogicalSize::new(640.0, 480.0));
+            .with_min_inner_size(LogicalSize::new(
+                tooncraft_core::interface_size::LEAST_ROOM_LONG,
+                tooncraft_core::interface_size::LEAST_ROOM_SHORT,
+            ));
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -410,7 +413,10 @@ impl ApplicationHandler for App {
                     let Some(library) = self.library.clone() else { return };
                     let mut picked = None;
                     self.projects.session = Some(Arc::clone(&session));
-                    screen.frame(&session, false, |ui| picked = projects::show(ui, &library, &mut self.projects));
+                    screen.frame(&session, false, |ui| {
+                        ui::projects_keys(ui, &session);
+                        picked = projects::show(ui, &library, &mut self.projects);
+                    });
                     self.ui.frame_ends();
                     // a frame asked for later (fonts being read for a project's name): woken then
                     if let Some(after) = screen.repaint_after {

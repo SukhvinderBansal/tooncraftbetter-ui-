@@ -124,6 +124,9 @@ pub fn help_page(row: u32) -> Option<HelpPage> {
                  follow their curve.",
                 "- The Layers and Properties panels hold a drawing's layers, their effects and settings.",
                 "- Export, in the editor's menu, makes a movie, a GIF, pictures or the project file.",
+                "- Everything too small or too big on your screen? Settings › Appearance › Interface Size \
+                 makes the bars and panels larger or smaller (the canvas stays as it is); on a keyboard, \
+                 Ctrl (Cmd on a Mac), Shift and + or - do the same.",
                 "Two fingers tapped undo, three redo; pinch to zoom and turn the canvas.",
             ],
             link("More on the Project's Page", PROJECT_URL),

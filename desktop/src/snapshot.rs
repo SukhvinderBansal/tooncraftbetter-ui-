@@ -3,6 +3,10 @@
 //! interface units; the picture is SCALE pixels per unit (2 by default). The `projects…` scenes
 //! and `new-project` show the projects screen over a library of sample projects made for it. Any
 //! scene's name after `light-` draws it in the light theme (Settings › Appearance › Theme).
+//! `ui=auto|phone|tablet|PERCENT` after the scene draws it at an interface size: WIDTHxHEIGHT is
+//! then the window in the monitor's points at SCALE (the system's scale), and the interface is
+//! laid out at the size the core works out for it (Automatic on a desktop, a phone or a tablet,
+//! or the size picked from Settings' list).
 
 use tooncraft_core::gpu::{Gpu, Renderer, read_texture, wgpu};
 use tooncraft_core::{Phase, PointerEvent, PointerKind, ProjectLibrary, Session};
@@ -28,9 +32,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let theme = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::Theme };
         session.settings_segment(theme, 1);
     }
+    let ((w, h), scale) = match args.get(4).and_then(|a| a.strip_prefix("ui=")) {
+        Some(size) => interface_sized(&session, size, (w, h), scale)?,
+        None => ((w, h), scale),
+    };
     ui::follow_theme(&session);
     let ctx = egui::Context::default();
-    ui::install_fonts(&ctx);
+    ui::prepare(&ctx);
     if scene.starts_with("projects") || scene == "new-project" {
         return projects_scene(&gpu, &ctx, path, (w, h), scale, scene);
     }
@@ -551,6 +559,33 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut output = ctx.run_ui(input(), &mut frame);
     textures.append(std::mem::take(&mut output.textures_delta));
     write(&gpu, &ctx, output, textures, Some(&session), (pw, ph), path)
+}
+
+/// The window `w` × `h` (the monitor's points at `scale`) at the interface size `size` (`auto`,
+/// `phone`, `tablet` or a percent from Settings' list): the window in interface units and the
+/// pixels per unit, as the core works them out.
+fn interface_sized(session: &Session, size: &str, (w, h): (f32, f32), scale: f32) -> Result<((f32, f32), f32), String> {
+    use tooncraft_core::interface_size::{DeviceKind, SIZES};
+    let kind = match size {
+        "phone" => DeviceKind::Phone,
+        "tablet" => DeviceKind::Tablet,
+        _ => DeviceKind::Desktop,
+    };
+    if !matches!(size, "auto" | "phone" | "tablet") {
+        let percent: u32 = size.trim_end_matches('%').parse().map_err(|_| format!("no interface size {size}"))?;
+        let at = SIZES.iter().position(|p| *p == percent).ok_or(format!("no interface size {size}"))?;
+        let row = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::InterfaceSize };
+        session.settings_choose(row, at as u32 + 1);
+    }
+    let s = session.interface_scale(w * scale, h * scale, scale, kind);
+    log::info!(
+        "interface at {:.2} ({kind:?}): {:.1} x {:.1} units, {:.3} px each",
+        s.factor,
+        s.width,
+        s.height,
+        s.density
+    );
+    Ok(((s.width, s.height), s.density))
 }
 
 /// Drawings' cells: `timeline-cells` (the drawn row's second drawing held over three frames: its

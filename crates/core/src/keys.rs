@@ -8,7 +8,8 @@ use serde_json::{Map, Value, json};
 
 use crate::editor::{Editor, Tool};
 
-/// What a shortcut does.
+/// What a shortcut does. The last three are the app's own: the interface's size (Settings ›
+/// Appearance › Interface Size) one step up, one down, and back to Automatic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum Shortcut {
     Undo,
@@ -67,6 +68,9 @@ pub enum Shortcut {
     MoveRightFar,
     MoveUpFar,
     MoveDownFar,
+    LargerInterface,
+    SmallerInterface,
+    AutomaticInterface,
 }
 
 /// A key with the modifiers held.
@@ -120,7 +124,9 @@ pub fn key_name(key: &str) -> String {
         "arrowup" => "up".to_owned(),
         "arrowdown" => "down".to_owned(),
         "minus" => "-".to_owned(),
-        "equals" | "plus" => "=".to_owned(),
+        // shift and `=` type a plus
+        "equals" | "plus" | "+" => "=".to_owned(),
+        "_" => "-".to_owned(),
         other => other.to_owned(),
     }
 }
@@ -219,6 +225,7 @@ pub fn cards() -> Vec<(Option<&'static str>, Vec<Shortcut>)> {
                 S::MoveDownFar,
             ],
         ),
+        (Some("Interface Size"), vec![S::LargerInterface, S::SmallerInterface, S::AutomaticInterface]),
     ]
 }
 
@@ -299,6 +306,9 @@ pub fn label(s: Shortcut) -> &'static str {
         S::MoveRightFar => "Move Right by 10 px",
         S::MoveUpFar => "Move Up by 10 px",
         S::MoveDownFar => "Move Down by 10 px",
+        S::LargerInterface => "Larger Interface",
+        S::SmallerInterface => "Smaller Interface",
+        S::AutomaticInterface => "Automatic Interface Size",
     }
 }
 
@@ -382,6 +392,10 @@ fn default_combo(s: Shortcut) -> Option<KeyCombo> {
         S::MoveRightFar => k("right", false, true, false),
         S::MoveUpFar => k("up", false, true, false),
         S::MoveDownFar => k("down", false, true, false),
+        // beside the zoom keys, with shift (they zoom the canvas)
+        S::LargerInterface => k("=", true, true, false),
+        S::SmallerInterface => k("-", true, true, false),
+        S::AutomaticInterface => k("0", true, true, false),
         _ => return None,
     })
 }
@@ -490,7 +504,8 @@ impl Keymap {
                         *held = Some(KeyCombo::new(&key_name(key), flag("command"), flag("shift"), flag("alt")));
                     }
                 }
-                None => {}
+                // a shortcut newer than the file takes its keys, unless another holds them there
+                None => given.push(*s),
             }
         }
         // keys given at first since an older file was written that another shortcut holds there
@@ -692,11 +707,11 @@ mod tests {
         assert_eq!(text(Shortcut::WeakerBrush).as_deref(), Some("{"));
         assert_eq!(text(Shortcut::Delete).as_deref(), Some("\u{232B}"));
         assert_eq!(text(Shortcut::AddAnimationLayer), None);
-        assert_eq!(all().len(), 64);
+        assert_eq!(all().len(), 67);
         let unique: std::collections::HashSet<_> = all().into_iter().collect();
-        assert_eq!(unique.len(), 64);
+        assert_eq!(unique.len(), 67);
         let keys: std::collections::HashSet<_> = all().into_iter().map(file_key).collect();
-        assert_eq!(keys.len(), 64);
+        assert_eq!(keys.len(), 67);
     }
 
     #[test]

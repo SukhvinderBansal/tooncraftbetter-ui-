@@ -99,6 +99,8 @@ const PSD_LIMIT: &[&str] = &["Downscale", "Clip"];
 const THEME: &[&str] = &["Dark", "Light"];
 const TEXT_DRAG: &[&str] = &["Move Text Layer", "Create Selection"];
 const DECODING_MEMORY: &[&str] = &["Low", "Medium", "High"];
+/// The interface's size: Automatic, then [`crate::interface_size::SIZES`].
+const INTERFACE_SIZE: &[&str] = &["Automatic", "75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%"];
 /// What the pen's side button does (in [`crate::editor::PenButtonAction`]'s order).
 const PEN_BUTTON: &[&str] =
     &["Switch to the Eraser and Back", "Switch to the Tool Used Before", "Show the Color Picker", "Do Nothing"];
@@ -183,6 +185,9 @@ prefs! {
     SymbolContextOpacity = "symbolContextOpacity", "Symbol Context Opacity", percent(0.5);
     CheckerThumbnails = "checkerThumbnails", "Checker Pattern in Thumbnails", Kind::Toggle(true);
     SelectionMask = "selectionMaskVisibility", "Selection Mask Visibility", percent(1.0);
+    /// How big the interface is drawn (the app's own setting, for screens of every size; see
+    /// [`crate::interface_size`]).
+    InterfaceSize = "interfaceSize", "Interface Size", Kind::Choice(INTERFACE_SIZE, 0);
     // Gestures
     FingerDrawing = "fingerDrawing", "Finger Drawing", Kind::Toggle(true);
     RotateWithFingers = "rotateWithFingers", "Rotate the Canvas With Two Fingers", Kind::Toggle(true);

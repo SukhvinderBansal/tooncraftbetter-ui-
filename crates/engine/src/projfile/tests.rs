@@ -3809,3 +3809,63 @@ fn the_papers_infinite_and_symbol_switches_are_read_written_and_kept_only_while_
     let back = read(&bytes).unwrap().project;
     assert!(!back.scenes[0].background_infinite && back.scenes[0].background_in_symbols);
 }
+
+/// A save given the last save's packs packs again only the pictures painted since, writes the
+/// same file a save from scratch writes, and takes a fraction of its time (12 drawings of
+/// 1920 × 1080 painted all over with noise, one painted again between saves).
+#[test]
+fn a_save_reusing_the_last_packs_packs_only_what_changed_and_writes_the_same_file() {
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let mut p = Project::new("Big", w, h, 24);
+    let mut seed = 0x9e37_79b9_u32;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                // premultiplied: each colour no more than its alpha
+                if i % 4 == 3 { 255 } else { (seed >> 24) as u8 }
+            })
+            .collect()
+    };
+    let mut drawings = Vec::new();
+    for k in 0..12 {
+        let mut d = p.new_drawing(1 + k * 2, 2);
+        d.layers[0].pixels.paste(0, 0, w, h, &noise((w * h * 4) as usize));
+        drawings.push(d);
+    }
+    p.scenes[0].layers[0].drawings = drawings;
+    let state = EditState::default();
+    let t = Instant::now();
+    let (first, packs) = write_reusing(&p, &state, 1_700_000_000, &Packs::default()).unwrap();
+    let first_ms = t.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!((packs.len(), packs.fresh()), (12, 12));
+    // the same file as a save from scratch
+    assert_eq!(first, write(&p, &state, 1_700_000_000).unwrap());
+    // one drawing painted again
+    let fresh = noise(400 * 300 * 4);
+    p.scenes[0].layers[0].drawings[5].layers[0].pixels.paste(100, 100, 400, 300, &fresh);
+    let t = Instant::now();
+    let whole = write(&p, &state, 1_700_000_100).unwrap();
+    let whole_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    let (again, packs) = write_reusing(&p, &state, 1_700_000_100, &packs).unwrap();
+    let again_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "12 drawings 1920 x 1080: first save {first_ms:.0} ms; after one changed: from scratch {whole_ms:.0} ms, reusing {again_ms:.0} ms ({} of {} pictures packed, {} MB kept)",
+        packs.fresh(),
+        packs.len(),
+        packs.bytes() >> 20
+    );
+    assert_eq!((packs.len(), packs.fresh()), (12, 1));
+    assert_eq!(again, whole, "the same file");
+    // read back: every picture as painted
+    let back = read(&again).unwrap().project;
+    for (a, b) in p.scenes[0].layers[0].drawings.iter().zip(&back.scenes[0].layers[0].drawings) {
+        assert_eq!(a.layers[0].pixels.cropped(), b.layers[0].pixels.cropped());
+    }
+    assert!(again_ms < whole_ms * 0.75, "reusing {again_ms:.0} ms against {whole_ms:.0} ms from scratch");
+}
+

@@ -770,6 +770,105 @@ struct Writer<'a> {
     listed: HashSet<String>,
     /// The kept files left out, by their paths.
     dropped: Vec<String>,
+    /// Pictures packed already, by their stamps (see [`Packs`]).
+    packs: Option<&'a Packs>,
+}
+
+/// A layer's picture packed for the file: where its painted part sits, its size, and the picture
+/// file's bytes.
+#[derive(Debug, PartialEq)]
+pub struct PackedPicture {
+    at: (i32, i32),
+    size: (u32, u32),
+    bytes: Vec<u8>,
+}
+
+/// The pictures one save packed, by their pictures' stamps (two pictures with one stamp hold the
+/// same pixels): the next save of the project packs again only the pictures painted since, and
+/// those it packs it packs side by side on several threads (see [`super::write_reusing`]).
+#[derive(Debug, Default)]
+pub struct Packs {
+    by_stamp: HashMap<u64, std::sync::Arc<PackedPicture>>,
+    /// How many of them this save packed itself (the rest it took from the save before).
+    fresh: usize,
+}
+
+impl Packs {
+    /// How many pictures it holds.
+    pub fn len(&self) -> usize {
+        self.by_stamp.len()
+    }
+
+    /// Whether it holds none.
+    pub fn is_empty(&self) -> bool {
+        self.by_stamp.is_empty()
+    }
+
+    /// How many of them the save that made it packed (the others came from the save before).
+    pub fn fresh(&self) -> usize {
+        self.fresh
+    }
+
+    /// The bytes its packed pictures take.
+    pub fn bytes(&self) -> usize {
+        self.by_stamp.values().map(|p| p.bytes.len()).sum()
+    }
+
+    /// The pictures of `p` a save writes anew, packed: those packed in `before` taken from it, the
+    /// others packed now, side by side (a picture as the file read had it is written from the
+    /// file's own bytes, and one too large to save is left to the save to refuse).
+    pub(super) fn for_project(p: &Project, before: &Packs) -> Packs {
+        let kept = p.file.kept();
+        let mut out = Packs::default();
+        let mut todo: Vec<(u64, &crate::raster::Raster)> = Vec::new();
+        let mut wanted = HashSet::new();
+        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
+            for l in clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers) {
+                let stamp = l.pixels.stamp();
+                if !l.is_pixel() || stamp == 0 || !wanted.insert(stamp) {
+                    continue;
+                }
+                let as_read = matches!(
+                    kept.records.get(&(Kind::Object, l.id)),
+                    Some(Record { snap: Snap::Pixel { pixels, .. }, .. }) if *pixels == l.pixels
+                );
+                if as_read {
+                    continue;
+                }
+                match before.by_stamp.get(&stamp) {
+                    Some(packed) => {
+                        out.by_stamp.insert(stamp, std::sync::Arc::clone(packed));
+                    }
+                    None => todo.push((stamp, &l.pixels)),
+                }
+            }
+        }
+        out.fresh = todo.len();
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(todo.len().max(1));
+        let per = todo.len().div_ceil(threads).max(1);
+        let made: Vec<(u64, PackedPicture)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = todo
+                .chunks(per)
+                .map(|part| {
+                    scope.spawn(move || part.iter().filter_map(|&(s, px)| Some((s, pack(px)?))).collect::<Vec<_>>())
+                })
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+        });
+        out.by_stamp.extend(made.into_iter().map(|(s, p)| (s, std::sync::Arc::new(p))));
+        out
+    }
+}
+
+/// `pixels`' painted part packed for the file: none when nothing is painted, or it is too large
+/// for the file's picture.
+fn pack(pixels: &crate::raster::Raster) -> Option<PackedPicture> {
+    let (r, mut px) = pixels.cropped()?;
+    let (w, h) = (r.width(), r.height());
+    let (tw, th) = (u16::try_from(w).ok()?, u16::try_from(h).ok()?);
+    swap_red_blue(&mut px);
+    let bytes = texture::encode(&Texture { width: tw, height: th, pixels: px })?;
+    Some(PackedPicture { at: (r.x0, r.y0), size: (w, h), bytes })
 }
 
 /// The folders of resources named by their UUIDs (a file's name up to its first dot).
@@ -808,6 +907,7 @@ impl<'a> Writer<'a> {
             clean: false,
             listed: HashSet::new(),
             dropped: Vec::new(),
+            packs: None,
         };
         w.skip = w.left_out();
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
@@ -1382,20 +1482,26 @@ impl<'a> Writer<'a> {
 
     /// Packs `px` (`w` × `h` premultiplied RGBA, its top-left at `x`, `y`) as layer `l`'s picture,
     /// its row naming `owner`.
-    fn put_picture(
-        &mut self,
-        l: &DrawingLayer,
-        owner: &str,
-        (x, y): (i32, i32),
-        (w, h): (u32, u32),
-        mut px: Vec<u8>,
-    ) -> Result<(), Error> {
-        let (Ok(tw), Ok(th)) = (u16::try_from(w), u16::try_from(h)) else {
-            return Err(Error::Io(format!("layer \"{}\" is too large to save", l.name)));
+    /// Layer `l`'s painted picture into the file, for `owner`: packed already when an earlier save
+    /// packed it (see [`Packs`]), else packed now. Where its painted part sits, or none when
+    /// nothing is painted.
+    fn put_picture(&mut self, l: &DrawingLayer, owner: &str) -> Result<Option<crate::geom::IRect>, Error> {
+        let packs = self.packs;
+        let (at, size, container) = match packs.and_then(|p| p.by_stamp.get(&l.pixels.stamp())) {
+            Some(p) => (p.at, p.size, Cow::Borrowed(p.bytes.as_slice())),
+            None => {
+                let Some((r, mut px)) = l.pixels.cropped() else { return Ok(None) };
+                let (w, h) = (r.width(), r.height());
+                let (Ok(tw), Ok(th)) = (u16::try_from(w), u16::try_from(h)) else {
+                    return Err(Error::Io(format!("layer \"{}\" is too large to save", l.name)));
+                };
+                swap_red_blue(&mut px);
+                let container = texture::encode(&Texture { width: tw, height: th, pixels: px })
+                    .ok_or_else(|| Error::Io(format!("layer \"{}\" couldn't be packed", l.name)))?;
+                ((r.x0, r.y0), (w, h), Cow::Owned(container))
+            }
         };
-        swap_red_blue(&mut px);
-        let container = texture::encode(&Texture { width: tw, height: th, pixels: px })
-            .ok_or_else(|| Error::Io(format!("layer \"{}\" couldn't be packed", l.name)))?;
+        let ((x, y), (w, h)) = (at, size);
         // the picture's name: the one read, unless a picture written as read still has it
         let mut tex = self.ids.uuid(Kind::Texture, l.id);
         if self.protected.contains(&tex) {
@@ -1413,8 +1519,8 @@ impl<'a> Writer<'a> {
             n(w),
             n(h),
         ]);
-        self.textures.insert(tex, Cow::Owned(container));
-        Ok(())
+        self.textures.insert(tex, container);
+        Ok(Some(crate::geom::IRect::new(x, y, x + w as i32, y + h as i32)))
     }
 
     fn pixel_layer(&mut self, l: &DrawingLayer, d: &Drawing, d_uuid: &str) -> Result<(String, Value, bool), Error> {
@@ -1444,11 +1550,8 @@ impl<'a> Writer<'a> {
         }) = kept.records.get(&(Kind::Object, l.id))
         else {
             // a layer made since
-            let centre = match l.pixels.cropped() {
-                Some((r, px)) => {
-                    self.put_picture(l, &uuid, (r.x0, r.y0), (r.width(), r.height()), px)?;
-                    ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0)
-                }
+            let centre = match self.put_picture(l, &uuid)? {
+                Some(r) => ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0),
                 None => (p.width as f32 / 2.0, p.height as f32 / 2.0),
             };
             let transform = placed(l.transform, centre);
@@ -1516,9 +1619,7 @@ impl<'a> Writer<'a> {
             if patch.has("lMD") {
                 patch.set("lMD", json!(self.now));
             }
-            if let Some((r, px)) = l.pixels.cropped() {
-                self.put_picture(l, &uuid, (r.x0, r.y0), (r.width(), r.height()), px)?;
-            }
+            self.put_picture(l, &uuid)?;
         }
         let (json, changed) = patch.done(&["LD"], &self.now);
         Ok((uuid, json, changed))
@@ -3211,6 +3312,13 @@ pub(super) fn render_frame_on(
 /// Writes the project file.
 pub(super) fn project(p: &Project, state: &EditState, unix_seconds: i64) -> Result<Vec<u8>, Error> {
     Writer::new(p, unix_seconds).run(state, unix_seconds).map(|(bytes, _)| bytes)
+}
+
+/// As [`project`], with the pictures packed by `packs` (made by [`Packs::for_project`]).
+pub(super) fn project_with(p: &Project, state: &EditState, unix_seconds: i64, packs: &Packs) -> Result<Vec<u8>, Error> {
+    let mut w = Writer::new(p, unix_seconds);
+    w.packs = Some(packs);
+    w.run(state, unix_seconds).map(|(bytes, _)| bytes)
 }
 
 /// As [`project`], leaving out the files kept from the file read that nothing in the project names

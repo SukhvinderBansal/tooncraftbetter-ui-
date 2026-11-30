@@ -739,6 +739,13 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
     let mut beside = path.as_os_str().to_owned();
     beside.push(".saving");
     let beside = std::path::PathBuf::from(beside);
+    #[cfg(test)]
+    if let Some(n) = CUT_SHORT.with(std::cell::Cell::take) {
+        // as an app killed in mid-write leaves it: part of the file beside, the file as it was
+        let mut f = std::fs::File::create(&beside)?;
+        f.write_all(bytes.get(..n).unwrap_or(bytes))?;
+        return Err(std::io::Error::other("cut short"));
+    }
     let written = (|| {
         let mut f = std::fs::File::create(&beside)?;
         f.write_all(bytes)?;
@@ -750,6 +757,12 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
         let _ = std::fs::remove_file(&beside);
     }
     written
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The next [`write_whole`] on this thread cut short after this many bytes (tests).
+    pub(crate) static CUT_SHORT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Copies `from` (a file, or a folder and all it holds) to `to` whole: into a place beside `to`
@@ -883,8 +896,10 @@ pub(crate) struct Shared {
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
     started: Instant,
-    /// Held through each save of the project, so that saves never overlap.
-    pub(crate) saving: Mutex<()>,
+    /// Held through each save of the project, so that saves never overlap; it keeps the pictures
+    /// the last save packed, and the file they went to (the next save of it packs again only what
+    /// was painted since).
+    pub(crate) saving: Mutex<Option<(std::path::PathBuf, projfile::Packs)>>,
     /// The slow frames seen (for the log).
     pub(crate) slow: Mutex<SlowFrames>,
     /// The open of a project whose frame was last drawn (see [`State::opens`]).
@@ -1030,6 +1045,8 @@ pub(crate) struct SaveTimes {
     pub(crate) whole: std::time::Duration,
     pub(crate) held: std::time::Duration,
     pub(crate) bytes: usize,
+    /// How many pictures it packed anew (the rest as the save before packed them).
+    pub(crate) packed: usize,
 }
 
 /// What the user is told when the open project can't be saved: once, at the first failure since it
@@ -1107,7 +1124,7 @@ impl Session {
 
     fn save_timed_once(&self) -> Result<Option<SaveTimes>, FileError> {
         // one save at a time: a second waits for the first to end, then finds nothing changed
-        let _saving = self.shared.saving.lock();
+        let mut saving = self.shared.saving.lock();
         let started = Instant::now();
         let (path, project, state, minutes) = {
             let st = self.shared.state.lock();
@@ -1120,23 +1137,30 @@ impl Session {
             (path, now.0, now.1, st.backup.minutes)
         };
         let held = started.elapsed();
-        let bytes =
-            projfile::write(&project, &projfile::EditState { minutes_open: minutes, ..state.clone() }, unix_now())?;
+        // the pictures the last save of this file packed, to be taken as they are where unchanged
+        let none = projfile::Packs::default();
+        let before = saving.as_ref().filter(|(p, _)| *p == path).map_or(&none, |(_, packs)| packs);
+        let edit = projfile::EditState { minutes_open: minutes, ..state.clone() };
+        let (bytes, packs) = projfile::write_reusing(&project, &edit, unix_now(), before)?;
+        let fresh = packs.fresh();
+        // (kept whether or not the file is written: they are what those pictures pack to)
+        *saving = Some((path.clone(), packs));
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
                 st.saved = Some((project, state));
             }
         });
-        let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len() };
+        let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len(), packed: fresh };
         applog::work::told(
             "save",
             false,
             &format!(
-                "the project saved: {} KB in {} ms (the session held {} ms)",
+                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew)",
                 times.bytes / 1024,
                 times.whole.as_millis(),
-                times.held.as_millis()
+                times.held.as_millis(),
+                times.packed
             ),
         );
         Ok(Some(times))
@@ -1472,7 +1496,7 @@ impl Session {
                 state: Mutex::new(state),
                 wake: Condvar::new(),
                 started: Instant::now(),
-                saving: Mutex::new(()),
+                saving: Mutex::new(None),
                 slow: Mutex::new(SlowFrames::default()),
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
                 shown: Mutex::new(applog::interface::Shown::default()),

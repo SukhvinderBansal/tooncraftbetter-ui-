@@ -156,6 +156,79 @@ mod tests {
     }
 
     #[test]
+    fn a_save_cut_short_keeps_the_last_good_project_and_the_next_save_mends_it() {
+        let dir = folder("cut");
+        let path = dir.join("Cut.tsproj");
+        let beside = dir.join("Cut.tsproj.saving");
+        new_file(&path, 200, 100);
+        let s = opened(&path);
+        stroke(&s, 50.0);
+        assert!(s.save_timed().unwrap().is_some());
+        let good = std::fs::read(&path).unwrap();
+        // more work, then a save killed halfway through writing the file
+        s.add_drawing();
+        stroke(&s, 80.0);
+        crate::CUT_SHORT.with(|c| c.set(Some(good.len() / 2)));
+        assert!(s.save_timed().is_err());
+        // the project file is the last good one, whole; the half-written one lies beside it
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        assert!(beside.exists());
+        // the app killed now and opened again: the last good project, nothing lost of it
+        let back = opened(&path);
+        assert_eq!(painted(&back.timeline()), 1);
+        drop(back);
+        // the app went on instead: the next save writes everything, and the leftover goes
+        let saved = s.save_timed().unwrap().unwrap();
+        // (the new picture was packed by the save cut short: what it packed is kept all the same)
+        assert_eq!(saved.packed, 0);
+        assert!(!beside.exists());
+        let back = opened(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(painted(&back.timeline()), 2);
+    }
+
+    #[test]
+    fn a_save_packs_again_only_the_pictures_painted_since_the_last() {
+        let dir = folder("packs");
+        let path = dir.join("Packs.tsproj");
+        new_file(&path, 400, 300);
+        let s = opened(&path);
+        for y in [70.0, 90.0, 110.0, 130.0] {
+            s.add_drawing();
+            stroke(&s, y);
+        }
+        let first = s.save_timed().unwrap().unwrap();
+        // nothing painted since: nothing saved
+        assert!(s.save_timed().unwrap().is_none());
+        // one drawing painted again: that one picture packed, the other three as they were
+        stroke(&s, 100.0);
+        let second = s.save_timed().unwrap().unwrap();
+        // a change that paints nothing (a row renamed): no picture packed
+        s.rename_layer(0, "Walk".into());
+        let third = s.save_timed().unwrap().unwrap();
+        println!("pictures packed: {} then {} then {}", first.packed, second.packed, third.packed);
+        assert_eq!((first.packed, second.packed, third.packed), (4, 1, 0));
+        // and everything comes back as it was painted
+        let before = s.timeline();
+        let back = opened(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(painted(&back.timeline()), painted(&before));
+        assert_eq!(painted(&before), 4);
+        let pixels = |s: &Session| s.with(|st| st.editor.project.clone());
+        let (a, b) = (pixels(&s), pixels(&back));
+        let layers = |p: &Project| -> Vec<Vec<u8>> {
+            p.scenes[0]
+                .layers
+                .iter()
+                .flat_map(|r| &r.drawings)
+                .flat_map(|d| &d.layers)
+                .filter_map(|l| l.pixels.cropped().map(|c| c.1))
+                .collect()
+        };
+        assert_eq!(layers(&a), layers(&b));
+    }
+
+    #[test]
     fn the_clock_saves_the_work_and_an_app_killed_after_finds_it_on_reopening() {
         let dir = folder("kill");
         let path = dir.join("Walk.tsproj");
@@ -353,8 +426,9 @@ mod tests {
             assert!(t.held < Duration::from_millis(50), "{t:?}");
             assert!(t.held * 10 < t.whole, "{t:?}");
         }
-        // pictures as read aren't packed again
+        // pictures as read aren't packed again, and a save after one stroke packs one picture
         assert!(reopened.whole < drawn.whole, "{reopened:?} {drawn:?}");
+        assert!(again.packed <= 1 && reopened.packed <= 1, "{again:?} {reopened:?}");
     }
 
     /// The child of [`saves_killed_mid_write_always_leave_a_whole_project`]: opens the project file

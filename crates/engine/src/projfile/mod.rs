@@ -384,6 +384,23 @@ pub fn write(project: &Project, state: &EditState, unix_seconds: i64) -> Result<
     write::project(project, state, unix_seconds)
 }
 
+pub use write::{PackedPicture, Packs};
+
+/// Writes `project` as [`write`] does, packing again only the pictures painted since `before` was
+/// made (by the last save of the same project): the rest are taken from it as they were packed,
+/// and those it packs are packed side by side on several threads. Also hands back the packs to
+/// give the next save (every picture this one wrote anew, and no others).
+pub fn write_reusing(
+    project: &Project,
+    state: &EditState,
+    unix_seconds: i64,
+    before: &Packs,
+) -> Result<(Vec<u8>, Packs), Error> {
+    let packs = Packs::for_project(project, before);
+    let bytes = write::project_with(project, state, unix_seconds, &packs)?;
+    Ok((bytes, packs))
+}
+
 /// Writes `project` as [`write`] does but cleaned up: the files kept from the file it was read
 /// from that nothing in it names any more (pictures no picture row holds, movies, sounds and clips
 /// it doesn't list, and their thumbnails) are left out. Also returns their paths (for

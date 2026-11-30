@@ -5,12 +5,216 @@
 //! Windows (a touch with a pressure while it draws; a touch moving that never started while it
 //! hovers), with its lean beside them. Under X11 (XWayland too) winit gives a tablet's pen as the
 //! mouse, without pressure or lean.
+//!
+//! On Windows the system's pointer messages are read as they reach the window (`system`): which
+//! pointers are pens, their pressure, lean and lifts. A tablet whose driver has Windows Ink off
+//! moves the mouse pointer instead: its pressure, eraser end, lean and buttons are read from the
+//! driver's WinTab packets (`wintab`), for the mouse's samples to carry (see [`mouse_pen_at`]).
+//! What drivers do oddly with taps and strokes is kept whole by `guard`.
 
-// what reads the protocol is Linux's; the mapping is tested everywhere
+// what reads the protocol is Linux's; the mapping is tested everywhere (WinTab's glue is marked for the others)
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A tablet's pen moving the mouse pointer (WinTab, Windows Ink off): its pressure (0..1) and
+/// whether its eraser end is the one on the tablet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MousePen {
+    pub pressure: f32,
+    /// (as the driver says it; the app has no eraser end to switch to)
+    #[allow(dead_code)]
+    pub eraser: bool,
+}
+
+/// The pen moving the mouse pointer now, while a tablet's pen is what moves it, and its lean and
+/// barrel turn.
+static MOUSE_PEN: Mutex<Option<MousePen>> = Mutex::new(None);
+static MOUSE_LEAN: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+#[cfg_attr(not(windows), allow(dead_code))]
+static MOUSE_ROLL: Mutex<Option<f32>> = Mutex::new(None);
+
+/// The pen's latest readings, newest last: the mouse's moves come apart from them, and each takes
+/// the reading made where it is, not the latest, which may be ahead of it or behind.
+static MOUSE_PEN_TRAIL: Mutex<VecDeque<Reading>> = Mutex::new(VecDeque::new());
+
+/// A reading of the pen moving the mouse pointer: where it put the pointer (window pixels), and
+/// where the pen itself was, finer than the pointer's whole pixels, if its tablet says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reading {
+    pointer: (f32, f32),
+    pen: MousePen,
+    fine: Option<(f32, f32)>,
+}
+
+/// How many readings the trail keeps: more than come in while a slow frame is drawn.
+#[cfg_attr(not(windows), allow(dead_code))]
+const TRAIL: usize = 64;
+
+/// The mouse pointer's id among the pointers whose flags are kept.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const MOUSE: u64 = u64::MAX;
+
+/// A pen's flags: its barrel button held; its second barrel button (a flag of our own: Windows's
+/// pen flags have one barrel button).
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLAG_BARREL: u32 = 0x1;
+#[cfg_attr(not(windows), allow(dead_code))]
+const FLAG_SECOND_BARREL: u32 = 0x100;
+
+/// Each pointer's last flags, and how many times a barrel button went down since the app last
+/// asked.
+#[cfg_attr(not(windows), allow(dead_code))]
+static FLAGS: Mutex<Option<HashMap<u64, u32>>> = Mutex::new(None);
+static PRESSES: AtomicUsize = AtomicUsize::new(0);
+
+/// The tablet pen moving the mouse pointer, if one is (none: a mouse, or a system that gives the
+/// pen as a pen).
+pub fn mouse_pen() -> Option<MousePen> {
+    MOUSE_PEN.lock().ok().and_then(|p| *p)
+}
+
+/// The tablet pen moving the mouse pointer, as it was read with the pointer at `at` (window
+/// pixels) if it was lately, else as last read; none while it isn't a pen that moves it.
+pub fn mouse_pen_at(at: (f32, f32)) -> Option<MousePen> {
+    let latest = mouse_pen()?;
+    Some(reading_at(at).map_or(latest, |r| r.pen))
+}
+
+/// Where the tablet pen moving the mouse pointer was (window pixels, finer than the pointer's
+/// whole ones), as read with the pointer at `at` lately; none if it wasn't, or its tablet doesn't
+/// say.
+pub fn mouse_pen_fine_at(at: (f32, f32)) -> Option<(f32, f32)> {
+    mouse_pen()?;
+    reading_at(at)?.fine
+}
+
+/// The lean of the tablet pen moving the mouse pointer, if its tablet gives one.
+pub fn mouse_lean() -> Option<(f32, f32)> {
+    mouse_pen()?;
+    MOUSE_LEAN.lock().ok().and_then(|l| *l)
+}
+
+/// The latest reading of the pen moving the mouse pointer made with the pointer at `at`.
+fn reading_at(at: (f32, f32)) -> Option<Reading> {
+    let near = |p: (f32, f32)| (p.0 - at.0).abs() < 1e-3 && (p.1 - at.1).abs() < 1e-3;
+    MOUSE_PEN_TRAIL.lock().ok()?.iter().rev().find(|r| near(r.pointer)).copied()
+}
+
+/// The pen moving the mouse pointer was read with the pointer at `at`, itself at `fine` (window
+/// pixels, finer than whole ones) if its tablet says.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn keep_fine_mouse_pen_at(at: (f32, f32), pen: MousePen, fine: Option<(f32, f32)>) {
+    if let Ok(mut trail) = MOUSE_PEN_TRAIL.lock() {
+        if trail.len() >= TRAIL {
+            trail.pop_front();
+        }
+        trail.push_back(Reading { pointer: at, pen, fine });
+    }
+}
+
+/// What moves the mouse pointer now: a tablet's pen with its lean (none: its tablet doesn't say),
+/// or (none) something else.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn set_mouse_pen(pen: Option<(MousePen, Option<(f32, f32)>)>) {
+    if let Ok(mut p) = MOUSE_PEN.lock() {
+        *p = pen.map(|(p, _)| p);
+    }
+    // another pointer moving it: the pen's readings are past
+    if pen.is_none()
+        && let Ok(mut trail) = MOUSE_PEN_TRAIL.lock()
+    {
+        trail.clear();
+    }
+    if let Ok(mut lean) = MOUSE_LEAN.lock() {
+        *lean = pen.and_then(|(_, l)| l);
+    }
+    if pen.is_none() {
+        set_mouse_pen_roll(None);
+    }
+}
+
+/// The barrel turn (radians clockwise) of the tablet pen moving the mouse pointer, if its tablet
+/// gives one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn set_mouse_pen_roll(roll: Option<f32>) {
+    if let Ok(mut r) = MOUSE_ROLL.lock() {
+        *r = roll.filter(|_| mouse_pen().is_some());
+    }
+}
+
+/// Pointer `id`'s pen flags as they now are: a press of either barrel button counted.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pen_flags(id: u64, flags: u32) {
+    let Ok(mut all) = FLAGS.lock() else { return };
+    let before = all.get_or_insert_with(Default::default).insert(id, flags).unwrap_or(0);
+    let pressed = |flag: u32| flags & flag != 0 && before & flag == 0;
+    if pressed(FLAG_BARREL) || pressed(FLAG_SECOND_BARREL) {
+        PRESSES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// How many times a tablet pen's barrel buttons were pressed since the last call (WinTab's).
+pub fn take_button_presses() -> usize {
+    PRESSES.swap(0, Ordering::Relaxed)
+}
+
+/// Where the record of how far the app last got with a tablet driver's WinTab is kept (the app's
+/// folder), set before [`watch`].
+static RECORD_FOLDER: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+/// The record's file: "trying" and the app's version while WinTab is started, "made" once it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+const WINTAB_RECORD: &str = "wintab.txt";
+
+pub fn set_record_folder(folder: std::path::PathBuf) {
+    if let Ok(mut f) = RECORD_FOLDER.lock() {
+        *f = Some(folder);
+    }
+}
+
+/// Whether the record (`saved`) says this version (`version`) was starting a driver's WinTab when
+/// the app last went: the driver took it down, so WinTab stays off.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wintab_off(saved: &str, version: &str) -> bool {
+    saved.trim() == format!("trying {version}")
+}
+
+/// A tablet driver's WinTab is about to be started: whether it is to be. Not if the run before
+/// died in it with this version (the record saying "trying"): it stays off then, with a line in the
+/// log. Else the record says "trying" until [`wintab_made`].
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wintab_trying() -> bool {
+    let version = env!("TOONCRAFT_VERSION");
+    let path = RECORD_FOLDER.lock().ok().and_then(|f| f.clone()).map(|f| f.join(WINTAB_RECORD));
+    let saved = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    if wintab_off(&saved, version) {
+        log::warn!(
+            "WinTab off: the tablet's driver took the app down as this version last started it, so the pen comes \
+             through Windows Ink or as the mouse (deleting {WINTAB_RECORD} in the app's folder tries WinTab again)"
+        );
+        return false;
+    }
+    if let Some(p) = &path
+        && let Err(e) = std::fs::write(p, format!("trying {version}"))
+    {
+        log::warn!("WinTab: its record couldn't be kept: {}", e.kind());
+    }
+    true
+}
+
+/// WinTab is started (or there is none to start): the record says "made".
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wintab_made() {
+    let path = RECORD_FOLDER.lock().ok().and_then(|f| f.clone()).map(|f| f.join(WINTAB_RECORD));
+    if let Some(p) = path
+        && let Err(e) = std::fs::write(p, format!("made {}", env!("TOONCRAFT_VERSION")))
+    {
+        log::warn!("WinTab: its record couldn't be kept: {}", e.kind());
+    }
+}
 
 /// The ids of the pens read here: apart from the system's touches (which count up from small
 /// numbers) and the mouse.
@@ -106,6 +310,8 @@ struct Tool {
     /// The barrel buttons held, and those pressed in this group.
     held: Vec<u32>,
     presses: u32,
+    /// Named in the log (as it first landed).
+    named: bool,
 }
 
 /// The tablet tools by the protocol's key for each (an object id; a number in tests).
@@ -183,6 +389,12 @@ fn frame(t: &mut Tool) -> Vec<PenSample> {
     let sample = |phase| PenSample { id: t.id, phase, x: t.at.0, y: t.at.1, pressure, lean };
     let mut out = Vec::new();
     let down = t.tip && !t.leaving;
+    // its first landing: what it gives, in the log
+    if (down || landed) && !std::mem::replace(&mut t.named, true) {
+        let pressure = if t.gives_pressure { "pressure" } else { "no pressure" };
+        let lean = if t.tilt.is_some() { "lean" } else { "no lean" };
+        log::info!("pen: a tool lands ({pressure}, {lean}), read through Wayland's tablet protocol");
+    }
     match (down, t.told_tip) {
         (true, false) => out.push(sample(PenPhase::Down)),
         (true, true) => out.push(sample(PenPhase::Move)),
@@ -241,13 +453,60 @@ pub fn window_event(sample: &PenSample, scale: f64) -> Option<winit::event::Wind
     })
 }
 
-/// Starts reading the pens on Wayland (nothing under X11 or elsewhere), `wake` waking the app for
-/// what they do (see [`take_samples`]).
+/// Starts reading the pens on Wayland, and on Windows the system's pointer messages (which
+/// pointers are pens, their pressure, lean and lifts), `wake` waking the app for what they do (see
+/// [`take_samples`], [`take_lifted`]).
 pub fn watch(window: &winit::window::Window, wake: winit::event_loop::EventLoopProxy<()>) {
     #[cfg(target_os = "linux")]
     wayland::watch(window, wake);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    system::watch(window, wake);
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (window, wake);
+}
+
+/// Whether touch `id` is a pen: one read here (Wayland), or one the system says is (Windows), even
+/// as it lands with no pressure (which winit gives as a touch with no force, as a finger's).
+pub fn is_pen(id: u64) -> bool {
+    #[cfg(windows)]
+    if system::pointer(id).is_some_and(|p| p.pen) {
+        return true;
+    }
+    reads(id)
+}
+
+/// Whether touch `id` is a finger, as the system says (Windows): a touch screen's fingers may have
+/// a pressure, and aren't pens for it.
+pub fn is_finger(id: u64) -> bool {
+    #[cfg(windows)]
+    if system::pointer(id).is_some_and(|p| !p.pen) {
+        return true;
+    }
+    let _ = id;
+    false
+}
+
+/// The system's own reading of pen `id`: its pressure (0..1, none when it gives none) and lean.
+pub fn reading(id: u64) -> (Option<f32>, Option<(f32, f32)>) {
+    #[cfg(windows)]
+    if let Some(p) = system::pointer(id).filter(|p| p.pen) {
+        return (p.pressure, p.lean);
+    }
+    let _ = id;
+    (None, None)
+}
+
+/// The pens the system lifted since the last call (Windows), whose touches may not have ended, and
+/// when.
+pub fn take_lifted() -> Vec<(u64, std::time::Instant)> {
+    #[cfg(windows)]
+    {
+        system::take_lifted()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 /// Stops reading the pens, before winit closes the connection they are read on.
@@ -276,12 +535,54 @@ pub fn set_cursor(icon: egui::CursorIcon) {
     let _ = icon;
 }
 
+pub mod guard;
+#[cfg(windows)]
+mod system;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod wintab;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests of what moves the mouse pointer, one at a time: it is the app's, not a test's.
+    pub(crate) fn mouse_pointer_tests() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn a_tablets_pen_moving_the_mouse_carries_its_reading_where_it_was_made_and_its_presses() {
+        let _one = mouse_pointer_tests();
+        set_mouse_pen(None);
+        assert_eq!(mouse_pen_at((10.0, 10.0)), None);
+        let pen = |pressure| MousePen { pressure, eraser: false };
+        set_mouse_pen(Some((pen(0.4), Some((0.3, 1.0)))));
+        keep_fine_mouse_pen_at((10.0, 10.0), pen(0.2), Some((10.25, 9.75)));
+        keep_fine_mouse_pen_at((11.0, 10.0), pen(0.6), None);
+        // each move takes the reading made where it was, else the latest
+        assert_eq!(mouse_pen_at((10.0, 10.0)), Some(pen(0.2)));
+        assert_eq!(mouse_pen_at((11.0, 10.0)), Some(pen(0.6)));
+        assert_eq!(mouse_pen_at((50.0, 50.0)), Some(pen(0.4)));
+        assert_eq!(mouse_pen_fine_at((10.0, 10.0)), Some((10.25, 9.75)));
+        assert_eq!(mouse_lean(), Some((0.3, 1.0)));
+        // a barrel button pressed twice, held between: two presses
+        let _ = take_button_presses();
+        pen_flags(MOUSE, FLAG_BARREL);
+        pen_flags(MOUSE, FLAG_BARREL);
+        pen_flags(MOUSE, 0);
+        pen_flags(MOUSE, FLAG_SECOND_BARREL);
+        assert_eq!(take_button_presses(), 2);
+        // the mouse again: nothing of the pen
+        set_mouse_pen(None);
+        pen_flags(MOUSE, 0);
+        assert_eq!((mouse_pen_at((10.0, 10.0)), mouse_lean(), mouse_pen_fine_at((10.0, 10.0))), (None, None, None));
+        // the record: off only after this version was left trying
+        assert!(wintab_off("trying 1.2", "1.2") && !wintab_off("made 1.2", "1.2") && !wintab_off("trying 1.1", "1.2"));
+    }
 
     /// Feeds `events` of tool 7, then gives what came of them.
     fn run(tools: &mut Tools<u32>, events: &[ToolEvent]) -> Vec<PenSample> {

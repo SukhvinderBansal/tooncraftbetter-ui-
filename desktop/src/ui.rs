@@ -1655,18 +1655,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     let lift = |state: &mut UiState| {
         if std::mem::take(&mut state.mouse_down) {
             let (x, y) = state.mouse_at;
-            session.pointer(PointerEvent {
-                id: 0,
-                phase: Phase::Up,
-                kind: PointerKind::Mouse,
-                x,
-                y,
-                pressure: 1.0,
-                radius: 0.0,
-                tilt: 0.0,
-                orientation: 0.0,
-                time: frame_time,
-            });
+            session.pointer(mouse_event(Phase::Up, (x, y), frame_time));
         }
     };
     for event in events {
@@ -1712,8 +1701,15 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     }
                     _ => continue,
                 };
-                // a pen reports its pressure; a finger doesn't
-                let kind = if force.is_some() { PointerKind::Pen } else { PointerKind::Touch };
+                // a pen reports its pressure, a finger doesn't; but a pen the system says is one is a
+                // pen when it gives none (landing, it may press 0: the least is taken then)
+                let pen = force.is_some() || crate::pen::is_pen(key);
+                let kind = if pen { PointerKind::Pen } else { PointerKind::Touch };
+                let pressure = match (force, pen) {
+                    (Some(f), _) => f,
+                    (None, true) => crate::pen::reading(key).0.unwrap_or(0.0).max(1.0 / 1024.0),
+                    (None, false) => 1.0,
+                };
                 let (x, y) = px(pos);
                 let (tilt, orientation) = state.pen_lean.get(&key).copied().unwrap_or_default();
                 session.pointer(PointerEvent {
@@ -1722,7 +1718,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     kind,
                     x,
                     y,
-                    pressure: force.unwrap_or(1.0),
+                    pressure,
                     radius: 0.0,
                     tilt,
                     orientation,
@@ -1737,50 +1733,17 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     state.mouse_down = true;
                     let (x, y) = px(pos);
                     state.mouse_at = (x, y);
-                    session.pointer(PointerEvent {
-                        id: 0,
-                        phase: Phase::Down,
-                        kind: PointerKind::Mouse,
-                        x,
-                        y,
-                        pressure: 1.0,
-                        radius: 0.0,
-                        tilt: 0.0,
-                        orientation: 0.0,
-                        time: now,
-                    });
+                    session.pointer(mouse_event(Phase::Down, (x, y), now));
                 } else if !pressed && state.mouse_down {
                     state.mouse_down = false;
                     let (x, y) = px(pos);
-                    session.pointer(PointerEvent {
-                        id: 0,
-                        phase: Phase::Up,
-                        kind: PointerKind::Mouse,
-                        x,
-                        y,
-                        pressure: 1.0,
-                        radius: 0.0,
-                        tilt: 0.0,
-                        orientation: 0.0,
-                        time: now,
-                    });
+                    session.pointer(mouse_event(Phase::Up, (x, y), now));
                 }
             }
             egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
                 let (x, y) = px(pos);
                 state.mouse_at = (x, y);
-                session.pointer(PointerEvent {
-                    id: 0,
-                    phase: Phase::Move,
-                    kind: PointerKind::Mouse,
-                    x,
-                    y,
-                    pressure: 1.0,
-                    radius: 0.0,
-                    tilt: 0.0,
-                    orientation: 0.0,
-                    time: now,
-                });
+                session.pointer(mouse_event(Phase::Move, (x, y), now));
             }
             // the wheel over the canvas itself: not over a panel or menu on it (whose lists it scrolls)
             egui::Event::MouseWheel { delta, modifiers, unit, .. }
@@ -1816,6 +1779,32 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     }
 }
 
+/// The mouse's sample at window pixel `at` (`phase`, at `time`): a tablet's pen moving the mouse
+/// (read through WinTab, its driver's Windows Ink off) as a pen, with its pressure (the least while
+/// it presses none), lean and finer place; else the mouse.
+fn mouse_event(phase: Phase, at: (f32, f32), time: f64) -> PointerEvent {
+    match crate::pen::mouse_pen_at(at) {
+        Some(pen) => {
+            let (x, y) = crate::pen::mouse_pen_fine_at(at).unwrap_or(at);
+            let (tilt, orientation) = crate::pen::mouse_lean().unwrap_or_default();
+            let pressure = pen.pressure.max(1.0 / 1024.0);
+            PointerEvent { id: 0, phase, kind: PointerKind::Pen, x, y, pressure, radius: 0.0, tilt, orientation, time }
+        }
+        None => PointerEvent {
+            id: 0,
+            phase,
+            kind: PointerKind::Mouse,
+            x: at.0,
+            y: at.1,
+            pressure: 1.0,
+            radius: 0.0,
+            tilt: 0.0,
+            orientation: 0.0,
+            time,
+        },
+    }
+}
+
 /// Text in the bars' font.
 pub fn label(p: &egui::Painter, at: Pos2, align: Align2, text: &str, size: f32, colour: Color32) {
     p.text(at, align, text, FontId::proportional(size), colour);
@@ -1843,7 +1832,12 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// size is the core's: Settings › Appearance › Interface Size, and its keys).
 pub fn prepare(ctx: &egui::Context) {
     install_fonts(ctx);
-    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    ctx.options_mut(|o| {
+        o.zoom_with_keyboard = false;
+        // a press held a while is still a click (a desktop's buttons take one; a tablet's pen's tap
+        // often is slow): a touch held this long is a long press
+        o.input_options.max_click_duration = crate::pen::guard::SLOW_TAP;
+    });
 }
 
 /// Draws the interface at the size the core works out for a window `width` × `height` pixels on

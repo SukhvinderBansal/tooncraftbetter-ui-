@@ -106,6 +106,13 @@ fn main() {
         screen: None,
         ui: ui::UiState::default(),
         settled: false,
+        guard: pen::guard::Guard::default(),
+        tap_hold: pen::guard::TapHold::default(),
+        tap_notes: pen::guard::TapNotes::default(),
+        started: std::time::Instant::now(),
+        cursor: (0.0, 0.0),
+        touch_device: None,
+        mouse_device: None,
     };
     match event_loop.run_app(&mut app) {
         // (the next run's log can tell the app closed as it should)
@@ -240,6 +247,15 @@ struct App {
     ui: ui::UiState,
     /// The open project's first frame has been drawn and the library told.
     settled: bool,
+    /// A tablet's touches and the mouse's presses kept whole (see `pen::guard`), on a clock from
+    /// the app's start; where the mouse pointer is (points) and the devices last heard from.
+    guard: pen::guard::Guard,
+    tap_hold: pen::guard::TapHold,
+    tap_notes: pen::guard::TapNotes,
+    started: std::time::Instant,
+    cursor: (f32, f32),
+    touch_device: Option<winit::event::DeviceId>,
+    mouse_device: Option<winit::event::DeviceId>,
 }
 
 impl App {
@@ -303,11 +319,152 @@ impl App {
     }
 }
 
+impl App {
+    /// Seconds since the app started (the guard's clock).
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// `event` through the guard (a touch, the mouse's left button): what it hands on is handled;
+    /// anything else is handled as it came.
+    fn window_event_guarded(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let scale = self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor());
+        let now = self.now();
+        let due = self.guard.tick(now);
+        self.hand_on(event_loop, id, due, scale);
+        if let WindowEvent::CursorMoved { position, .. } = &event {
+            self.cursor = ((position.x / scale) as f32, (position.y / scale) as f32);
+        }
+        match &event {
+            WindowEvent::Touch(t) => self.touch_device = Some(t.device_id),
+            WindowEvent::MouseInput { device_id, .. } => self.mouse_device = Some(*device_id),
+            _ => {}
+        }
+        let Some(input) = guard_input(&event, scale, self.cursor) else {
+            self.window_event_handled(event_loop, id, event);
+            return;
+        };
+        let out = self.guard.event(input, now);
+        // handed on as it came: the event itself (a pen's calibrated force kept)
+        if out == [input] {
+            self.window_event_handled(event_loop, id, event);
+        } else {
+            self.hand_on(event_loop, id, out, scale);
+        }
+    }
+
+    /// What the guard hands on, as winit's events.
+    fn hand_on(&mut self, event_loop: &ActiveEventLoop, id: WindowId, inputs: Vec<pen::guard::Input>, scale: f64) {
+        for input in inputs {
+            let event = window_event_of(input, scale, self.touch_device, self.mouse_device);
+            self.window_event_handled(event_loop, id, event);
+        }
+    }
+
+    /// Wakes the loop when a lift the guard holds back is due.
+    fn wait_for_guard(&self, event_loop: &ActiveEventLoop) {
+        let Some(due) = self.guard.due() else { return };
+        let at = self.started + Duration::from_secs_f64(due.max(0.0));
+        let sooner = match event_loop.control_flow() {
+            ControlFlow::WaitUntil(t) => t > at,
+            ControlFlow::Wait => true,
+            ControlFlow::Poll => false,
+        };
+        if sooner {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(at));
+        }
+    }
+
+    /// After egui took a pen's touch: the interface's pointer held where the pen landed while it is
+    /// a tap's (see `pen::guard::TapHold`), in the events it just made of it (`from` on).
+    fn hold_pen_taps(&mut self, event: &WindowEvent, from: usize) {
+        let WindowEvent::Touch(t) = event else { return };
+        if !(pen::is_pen(t.id) || (t.force.is_some() && !pen::is_finger(t.id))) {
+            return;
+        }
+        let now = self.now();
+        let Some(screen) = self.screen.as_mut() else { return };
+        let events = &mut screen.egui.egui_input_mut().events;
+        if let Some(made) = events.get_mut(from..) {
+            pen::guard::hold_pointer(&mut self.tap_hold, &mut self.tap_notes, made, now);
+        }
+    }
+}
+
+/// A touch's phase as the guard has it.
+fn guard_phase(phase: winit::event::TouchPhase) -> pen::guard::Phase {
+    use pen::guard::Phase;
+    use winit::event::TouchPhase as T;
+    match phase {
+        T::Started => Phase::Started,
+        T::Moved => Phase::Moved,
+        T::Ended => Phase::Ended,
+        T::Cancelled => Phase::Cancelled,
+    }
+}
+
+/// `event` as the guard takes it (in points, the window at `scale` pixels a point; the mouse
+/// pointer at `cursor`): a touch, a pen's when the system says so or it has a pressure; the
+/// mouse's left button.
+fn guard_input(event: &WindowEvent, scale: f64, cursor: (f32, f32)) -> Option<pen::guard::Input> {
+    use pen::guard::Input;
+    match event {
+        WindowEvent::Touch(t) => {
+            let force = t.force.map(|f| f.normalized() as f32);
+            let pen = pen::is_pen(t.id) || (force.is_some() && !pen::is_finger(t.id));
+            let (x, y) = ((t.location.x / scale) as f32, (t.location.y / scale) as f32);
+            Some(Input::Touch { id: t.id, phase: guard_phase(t.phase), x, y, force, pen })
+        }
+        WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } => {
+            Some(Input::Mouse { pressed: state.is_pressed(), x: cursor.0, y: cursor.1 })
+        }
+        _ => None,
+    }
+}
+
+/// The winit event the guard's `input` stands for.
+fn window_event_of(
+    input: pen::guard::Input,
+    scale: f64,
+    touch_device: Option<winit::event::DeviceId>,
+    mouse_device: Option<winit::event::DeviceId>,
+) -> WindowEvent {
+    use pen::guard::{Input, Phase};
+    use winit::event::{DeviceId, ElementState, Force, MouseButton, Touch, TouchPhase};
+    match input {
+        Input::Touch { id, phase, x, y, force, .. } => WindowEvent::Touch(Touch {
+            device_id: touch_device.unwrap_or_else(DeviceId::dummy),
+            phase: match phase {
+                Phase::Started => TouchPhase::Started,
+                Phase::Moved => TouchPhase::Moved,
+                Phase::Ended => TouchPhase::Ended,
+                Phase::Cancelled => TouchPhase::Cancelled,
+            },
+            location: winit::dpi::PhysicalPosition::new(f64::from(x) * scale, f64::from(y) * scale),
+            force: force.map(|f| Force::Normalized(f64::from(f))),
+            id,
+        }),
+        Input::Mouse { pressed, .. } => WindowEvent::MouseInput {
+            device_id: mouse_device.unwrap_or_else(DeviceId::dummy),
+            state: if pressed { ElementState::Pressed } else { ElementState::Released },
+            button: MouseButton::Left,
+        },
+    }
+}
+
 impl ApplicationHandler for App {
     /// A pen read by the app itself (on Wayland) did something: its touches and hovering handed on
     /// as winit's would come, its lean beside them; a barrel button as the pen's button.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
         let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) else { return };
+        // pens the system lifted: a touch whose lift never came ends
+        for (pen_id, when) in pen::take_lifted() {
+            let now = self.now();
+            let at = when.saturating_duration_since(self.started).as_secs_f64();
+            let out = self.guard.lifted(pen_id, at, now);
+            self.hand_on(event_loop, id, out, scale);
+        }
+        self.wait_for_guard(event_loop);
         for sample in pen::take_samples() {
             let Some(event) = pen::window_event(&sample, scale) else {
                 self.pen_button();
@@ -328,6 +485,11 @@ impl ApplicationHandler for App {
 
     /// A frame asked for later (the text caret's next blink) is due.
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        // lifts the guard held back, now due
+        if let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) {
+            let due = self.guard.tick(self.now());
+            self.hand_on(event_loop, id, due, scale);
+        }
         if let StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);
             if let Some(screen) = self.screen.as_ref() {
@@ -358,7 +520,9 @@ impl ApplicationHandler for App {
         };
         // the computer, at the top of the log (the screen the window is on)
         tooncraft_core::applog::log_device(logfile::device_facts(&window));
-        // a pen winit doesn't read (on Wayland), read by the app itself
+        // a pen winit doesn't read (on Wayland), read by the app itself; on Windows the system's
+        // pointer messages and a tablet driver's WinTab (its record kept beside the projects)
+        pen::set_record_folder(app_folder());
         pen::watch(&window, self.wake.clone());
         let library = ProjectLibrary::new(projects_folder().to_string_lossy().into_owned());
         let session = Session::new();
@@ -413,10 +577,29 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.window_event_guarded(event_loop, id, event);
+        self.wait_for_guard(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // a tablet pen's barrel button pressed (read through WinTab): the Pen Button setting
+        for _ in 0..pen::take_button_presses() {
+            self.pen_button();
+        }
+        self.wait_for_guard(event_loop);
+    }
+}
+
+impl App {
+    /// A window event, after the guard (see [`App::window_event_guarded`]).
+    fn window_event_handled(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(screen) = self.screen.as_mut() else { return };
         let before = screen.egui.egui_input().events.len();
         let response = screen.egui.on_window_event(&screen.window, &event);
+        // a pen's taps that slide a little are taps
+        self.hold_pen_taps(&event, before);
+        let Some(screen) = self.screen.as_mut() else { return };
         // when each pointer event came (egui hands a frame's events over at the frame's time)
         let came = std::time::Instant::now();
         for e in screen.egui.egui_input().events.get(before..).unwrap_or_default() {
@@ -438,6 +621,9 @@ impl ApplicationHandler for App {
         {
             if let Some(winit::event::Force::Calibrated { altitude_angle: Some(a), .. }) = t.force {
                 self.ui.pen_lean.insert(t.id, ((std::f64::consts::FRAC_PI_2 - a) as f32, 0.0));
+            } else if let (_, Some(lean)) = pen::reading(t.id) {
+                // the system's own reading of a pen's lean (Windows)
+                self.ui.pen_lean.insert(t.id, lean);
             } else {
                 self.ui.pen_lean.remove(&t.id);
             }

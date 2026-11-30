@@ -1669,3 +1669,59 @@ fn a_played_frame_draws_the_editor_and_its_timeline_in_time() {
     assert!(per_frame < 1.5, "{per_frame:.2} ms a frame");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn a_pens_tap_that_slides_a_little_or_is_slow_still_taps_the_layers_panels_add_button() {
+    use crate::pen::guard::{TapHold, TapNotes, hold_pointer};
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let (w, h) = (1440.0, 900.0);
+    // slid 10 points in a moment; slid 9.5 and held a second and a half; slid 40: no tap
+    for (slide, steps, taps) in
+        [(egui::vec2(0.0, 10.0), 2, true), (egui::vec2(3.0, -9.0), 15, true), (egui::vec2(0.0, 40.0), 4, false)]
+    {
+        let session = Session::new();
+        let mut state = UiState::default();
+        state.layers_open = true;
+        frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+        let sides = tooncraft_core::appearance::editor_sides(w, false);
+        let add = egui::pos2(
+            sides.panel_x + chrome::PANEL_ADD_X + chrome::BUTTON / 2.0,
+            chrome::TOP_BAR + chrome::BUTTON / 2.0,
+        );
+        let (mut hold, mut notes) = (TapHold::default(), TapNotes::default());
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(7),
+            phase,
+            pos,
+            force: Some(0.4),
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // as egui-winit makes them of a pen's touch: the touch, then the pointer it moves and presses
+        let mut frames_of: Vec<Vec<egui::Event>> =
+            vec![vec![touch(egui::TouchPhase::Start, add), egui::Event::PointerMoved(add), button(add, true)]];
+        for k in 1..=steps {
+            let at = add + slide * (k as f32 / steps as f32);
+            frames_of.push(vec![touch(egui::TouchPhase::Move, at), egui::Event::PointerMoved(at)]);
+        }
+        let end = add + slide;
+        frames_of.push(vec![touch(egui::TouchPhase::End, end), button(end, false), egui::Event::PointerGone]);
+        for (k, mut events) in frames_of.into_iter().enumerate() {
+            hold_pointer(&mut hold, &mut notes, &mut events, k as f64 * 0.1);
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                time: Some(tick()),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state)).textures_delta.clear();
+        }
+        assert_eq!(state.add_menu.is_some(), taps, "slid {slide:?} over {steps} frames");
+    }
+}

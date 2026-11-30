@@ -22,7 +22,7 @@ use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_strip_v2::ZwpTabl
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_v2::{self, ZwpTabletPadV2};
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
 use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
-use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::ZwpTabletV2;
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::{self, ZwpTabletV2};
 use winit::event_loop::EventLoopProxy;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -354,10 +354,25 @@ macro_rules! ignored {
     )*};
 }
 
+/// A tablet named in the log as the compositor describes it.
+impl Dispatch<ZwpTabletV2, ()> for Reader {
+    fn event(
+        _: &mut Reader,
+        _: &ZwpTabletV2,
+        event: zwp_tablet_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Reader>,
+    ) {
+        if let zwp_tablet_v2::Event::Name { name } = event {
+            log::info!("pen: {name}, read through Wayland's tablet protocol");
+        }
+    }
+}
+
 ignored!(
     WlSeat,
     ZwpTabletManagerV2,
-    ZwpTabletV2,
     ZwpTabletPadRingV2,
     ZwpTabletPadStripV2,
     WpCursorShapeManagerV1,

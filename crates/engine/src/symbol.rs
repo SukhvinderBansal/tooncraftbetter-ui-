@@ -14,6 +14,7 @@
 //! is already being drawn further out (a symbol inside itself) shows nothing.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::colour::Rgba;
 use crate::easing::EaseKind;
@@ -190,16 +191,54 @@ fn looped(f: f64, last: u32, mode: LoopMode) -> f64 {
     }
 }
 
-/// The most frames of symbol clips kept drawn at once.
-const MOST_FRAMES_KEPT: usize = 64;
+/// The bytes of symbol clips' frames kept drawn beyond those the last frame made needed: past it
+/// the least recently drawn are let go (a long symbol played through keeps its latest frames).
+pub const FRAMES_BUDGET: u64 = 64 << 20;
+
+/// The most bytes of symbol clips' frames kept, those the last frame needed among them (a frame
+/// needing more than this draws some of them again): a rig of large nested symbols played through
+/// needs some 200 MB of them kept to draw only what changes from frame to frame.
+pub const FRAMES_MOST: u64 = 384 << 20;
+
+/// How long reading a project may spend giving its symbol layers their first pictures (see
+/// [`Project::show_every_symbol`]): the rest are drawn when shown.
+pub const FIRST_PICTURES_TIME: Duration = Duration::from_secs(1);
+
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+mod per_thread {
+    thread_local! {
+        /// Drawing symbols' pictures on this thread stops past this (see
+        /// [`super::Project::show_every_symbol`]).
+        pub(super) static UNTIL: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+}
+
+use per_thread::UNTIL;
+
+/// Whether drawing symbols' pictures stops here, the rest left to be drawn when shown: past the
+/// memory's limit (see [`crate::memory::over_limit`]) or the time it was given.
+fn stop_drawing() -> bool {
+    crate::memory::over_limit() || UNTIL.with(|u| u.get().is_some_and(|t| Instant::now() >= t))
+}
+
+/// A symbol clip's frame drawn, and the pass that last drew or read it.
+#[derive(Clone, Debug)]
+struct KeptFrame {
+    pixels: Raster,
+    used: u64,
+}
 
 /// The pictures of symbol clips' frames made so far, and what each symbol layer was last given.
 #[derive(Clone, Debug, Default)]
 pub struct SymbolPictures {
     /// The file's UUIDs of the project's objects (bones bound to layers inside clips name them).
     pub ids: FileIds,
-    /// Each clip's frames drawn, in its own pixels, by the clip's id and frame.
-    frames: HashMap<(Id, u32), Raster>,
+    /// Each clip's frames drawn, in its own pixels, by the clip's id and frame; the bytes they
+    /// take, and the pass making pictures now (see [`FRAMES_BUDGET`]).
+    frames: HashMap<(Id, u32), KeptFrame>,
+    frames_bytes: u64,
+    pass: u64,
     /// The clip, frame and canvas each symbol layer's picture shows, by the layer's id.
     shown: HashMap<Id, (Id, u32, (u32, u32))>,
     /// The project's videos, for the video rows inside clips.
@@ -245,6 +284,7 @@ impl SymbolPictures {
     /// back as they were).
     pub fn forget(&mut self) {
         self.frames.clear();
+        self.frames_bytes = 0;
         self.shown.clear();
         self.ready.clear();
         self.drawn.clear();
@@ -258,9 +298,81 @@ impl SymbolPictures {
     pub fn take_made(&mut self, made: SymbolPictures, layers_drawn: bool) {
         // (they began as a copy of these: what they hold now is the newer)
         self.frames = made.frames;
+        self.frames_bytes = made.frames_bytes;
+        self.pass = self.pass.max(made.pass);
         self.ready = made.ready;
         self.drawn = if layers_drawn { made.drawn } else { HashMap::new() };
         self.given = true;
+    }
+
+    /// Clip `clip`'s frame `frame` as drawn, if it is kept (marked read by this pass).
+    fn kept_frame(&mut self, clip: Id, frame: u32) -> Option<Raster> {
+        let pass = self.pass;
+        self.frames.get_mut(&(clip, frame)).map(|k| {
+            k.used = pass;
+            k.pixels.clone()
+        })
+    }
+
+    /// Marks clip `clip`'s frame `frame`, if kept, as shown by this pass.
+    fn touch_frame(&mut self, clip: Id, frame: u32) {
+        let pass = self.pass;
+        if let Some(k) = self.frames.get_mut(&(clip, frame)) {
+            k.used = pass;
+        }
+    }
+
+    /// Keeps clip `clip`'s frame `frame` drawn as `pixels`; while a pass makes pictures, past
+    /// [`FRAMES_MOST`] only those before it are let go (it needs its own to draw what holds them;
+    /// see [`SymbolPictures::trim_frames`]).
+    fn keep_frame(&mut self, clip: Id, frame: u32, pixels: Raster) {
+        let bytes = pixels.painted_bytes();
+        if let Some(old) = self.frames.insert((clip, frame), KeptFrame { pixels, used: self.pass }) {
+            self.frames_bytes = self.frames_bytes.saturating_sub(old.pixels.painted_bytes());
+        }
+        self.frames_bytes += bytes;
+        if self.frames_bytes > FRAMES_MOST {
+            self.let_go_down_to(FRAMES_MOST, true);
+        }
+    }
+
+    /// Before a pass makes pictures: the frames the last one drew or read (or a pass since showed)
+    /// are kept, those before them within [`FRAMES_BUDGET`] (the least recently used let go
+    /// first), and all within [`FRAMES_MOST`] (the largest of the last pass's let go first past
+    /// it).
+    fn trim_frames(&mut self) {
+        let pass = self.pass;
+        let recent: u64 = self.frames.values().filter(|k| k.used >= pass).map(|k| k.pixels.painted_bytes()).sum();
+        let target = FRAMES_BUDGET.saturating_add(recent).min(FRAMES_MOST);
+        if self.frames_bytes > target {
+            self.let_go_down_to(target, false);
+        }
+    }
+
+    /// Lets go of kept frames until they take `target` bytes at most: those before this pass first,
+    /// the least recently used first, then (unless `older_only`) this pass's, the largest first.
+    fn let_go_down_to(&mut self, target: u64, older_only: bool) {
+        let pass = self.pass;
+        let mut order: Vec<((Id, u32), bool, u64, u64)> = self
+            .frames
+            .iter()
+            .filter(|(_, k)| !(older_only && k.used >= pass))
+            .map(|(key, k)| (*key, k.used >= pass, k.used, k.pixels.painted_bytes()))
+            .collect();
+        order.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(if a.1 { b.3.cmp(&a.3) } else { a.2.cmp(&b.2) }));
+        for (key, _, _, bytes) in order {
+            if self.frames_bytes <= target {
+                break;
+            }
+            if self.frames.remove(&key).is_some() {
+                self.frames_bytes = self.frames_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+
+    /// How many of the clips' frames are kept, and the bytes they take.
+    pub fn frames_kept(&self) -> (usize, u64) {
+        (self.frames.len(), self.frames_bytes)
     }
 }
 
@@ -562,8 +674,8 @@ pub(crate) fn show_drawing(
     // (the shown clip's own layers, not those of clips drawn inside it)
     let top = chain.len() == 1;
     for l in d.layers.iter_mut() {
-        // (a project being read past its memory's limit: the rest drawn when shown)
-        if crate::memory::over_limit() {
+        // (a project being read past its memory's limit or its time: the rest drawn when shown)
+        if stop_drawing() {
             return;
         }
         show_layer_at(l, local, pictures, top);
@@ -572,6 +684,8 @@ pub(crate) fn show_drawing(
         let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
         let want = (u.clip, at, canvas);
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
+            // (its frame stays kept while it shows)
+            pictures.touch_frame(u.clip, at);
             continue;
         }
         // made away from the project for what it shows now
@@ -595,9 +709,10 @@ pub(crate) fn show_drawing(
         // only what is made already: a frame drawn of its canvas's size (anything else is left)
         if pictures.only_kept {
             let kept = match found {
-                Some(s) if !chain.contains(&u.clip) => {
-                    pictures.frames.get(&(s.clip.id, at)).is_some_and(|r| (r.width(), r.height()) == canvas)
-                }
+                Some(s) if !chain.contains(&u.clip) => pictures
+                    .frames
+                    .get(&(s.clip.id, at))
+                    .is_some_and(|k| (k.pixels.width(), k.pixels.height()) == canvas),
                 _ => true,
             };
             if !kept {
@@ -663,7 +778,7 @@ fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pi
         }
     }
     for d in clip.layers.iter_mut().filter(|r| r.video.is_none()).flat_map(|r| r.drawings.iter_mut()) {
-        if crate::memory::over_limit() {
+        if stop_drawing() {
             return;
         }
         if d.layers.iter().any(per_frame) {
@@ -687,12 +802,11 @@ fn clip_frame(
     pictures: &mut SymbolPictures,
     chain: &mut Vec<Id>,
 ) -> Raster {
-    let key = (s.clip.id, frame);
-    if let Some(r) = pictures.frames.get(&key) {
-        return r.clone();
+    if let Some(r) = pictures.kept_frame(s.clip.id, frame) {
+        return r;
     }
     let canvas = (s.width.max(1), s.height.max(1));
-    if crate::memory::over_limit() {
+    if stop_drawing() {
         pictures.pending = true;
         return Raster::new(canvas.0, canvas.1);
     }
@@ -715,11 +829,7 @@ fn clip_frame(
     if pending {
         return r;
     }
-    // a long symbol played through keeps its latest frames only
-    if pictures.frames.len() >= MOST_FRAMES_KEPT {
-        pictures.frames.clear();
-    }
-    pictures.frames.insert(key, r.clone());
+    pictures.keep_frame(s.clip.id, frame, r.clone());
     r
 }
 
@@ -745,8 +855,11 @@ impl Project {
         pictures.videos.clone_from(&self.videos);
         pictures.wait = false;
         pictures.pending = false;
-        // a pass making pictures keeps those it gives the shown clip (see `take_made`)
+        // a pass making pictures keeps those it gives the shown clip (see `take_made`), and starts
+        // with the frames kept trimmed (a pass giving only what is made reads them as they are)
         if !pictures.only_kept {
+            pictures.trim_frames();
+            pictures.pass += 1;
             pictures.ready.clear();
             pictures.drawn.clear();
             pictures.given = false;
@@ -797,10 +910,21 @@ impl Project {
     }
 
     /// Gives every symbol layer of every drawing in the project the picture of its drawing's first
-    /// frame (as a project is read), as far as the memory's limit allows (see
-    /// [`crate::memory::over_limit`]): past it the rest are left clear, each drawn when its frame
-    /// is shown.
+    /// frame (as a project is read), as far as the memory's limit (see
+    /// [`crate::memory::over_limit`]) and [`FIRST_PICTURES_TIME`] allow: past either the rest are
+    /// left clear, each drawn when its frame is shown.
     pub fn show_every_symbol(&mut self) {
+        self.show_every_symbol_within(FIRST_PICTURES_TIME);
+    }
+
+    /// As [`Project::show_every_symbol`], within `time`.
+    pub fn show_every_symbol_within(&mut self, time: Duration) {
+        UNTIL.with(|u| u.set(Some(Instant::now().checked_add(time).unwrap_or_else(Instant::now))));
+        self.show_first_pictures();
+        UNTIL.with(|u| u.set(None));
+    }
+
+    fn show_first_pictures(&mut self) {
         let mut pictures = SymbolPictures::of(&self.file);
         let canvas = (self.width, self.height);
         let Project { scenes, symbols, .. } = self;
@@ -808,7 +932,7 @@ impl Project {
             show_first_frames(symbols, clip, canvas, &mut pictures);
         }
         for i in 0..self.symbols.len() {
-            if crate::memory::over_limit() {
+            if stop_drawing() {
                 break;
             }
             let Some(s) = self.symbols.get_mut(i) else { continue };
@@ -1170,6 +1294,119 @@ mod tests {
         let l = &clip.layers[at].drawings[0].layers[0];
         assert_eq!((l.pixels.pixel(3, 7), l.pixels.pixel(4, 0)), ([0, 0, 255, 255], [0; 4]));
         assert_eq!(l.content_bounds(), IRect::new(0, 0, 4, 8));
+    }
+
+    /// A project whose first drawing shows `n` symbols, each its own clip with one pixel of red
+    /// `i` at its top left.
+    fn many_symbols(n: u8) -> Project {
+        let mut p = Project::new("s", 4, 4, 24);
+        let mut ids = Vec::new();
+        for i in 0..n {
+            let mut row = p.new_animation_layer("Part");
+            let mut d = p.new_drawing(1, 1);
+            d.layers[0].pixels.paste(0, 0, 1, 1, &[i, 0, 0, 255]);
+            row.drawings = vec![d];
+            ids.push(p.new_symbol(&format!("S{i}"), (4, 4), 24, vec![row]));
+        }
+        let layers: Vec<DrawingLayer> = ids.iter().map(|id| p.new_symbol_layer("Use", *id, Vec2::ZERO)).collect();
+        p.scenes[0].layers[0].drawings[0].layers = layers;
+        p
+    }
+
+    fn shows_its_own(p: &Project) -> bool {
+        p.scenes[0].layers[0].drawings[0]
+            .layers
+            .iter()
+            .enumerate()
+            .all(|(i, l)| l.pixels.pixel(0, 0) == [i as u8, 0, 0, 255])
+    }
+
+    /// A frame showing more symbols than were once kept (64) keeps every frame it drew, so the
+    /// next pass draws none again (a rig of many symbols drew each of its frames over and over).
+    #[test]
+    fn a_frame_showing_many_symbols_keeps_every_frame_it_drew() {
+        let mut p = many_symbols(100);
+        let mut pictures = SymbolPictures::of(&p.file);
+        p.show_symbols(0, None, 1, &mut pictures);
+        assert!(shows_its_own(&p));
+        assert_eq!(pictures.frames_kept().0, 100);
+        // drawn again for another copy: every frame read from what is kept
+        let mut again = p.clone();
+        for l in &mut again.scenes[0].layers[0].drawings[0].layers {
+            l.pixels = Raster::new(4, 4);
+        }
+        let kept = pictures.frames_kept();
+        pictures.shown.clear();
+        again.show_symbols(0, None, 1, &mut pictures);
+        assert!(shows_its_own(&again));
+        assert_eq!(pictures.frames_kept(), kept);
+    }
+
+    /// The frames kept are trimmed before each pass that makes pictures, never while one draws:
+    /// those the last pass drew or read stay (within [`FRAMES_MOST`], the largest let go first past
+    /// it), those before them within [`FRAMES_BUDGET`], the least recently used let go first.
+    #[test]
+    fn kept_frames_are_trimmed_between_passes_keeping_what_the_last_one_used() {
+        // a picture of 32 MB (its copies share its tiles, each counted whole)
+        let mut big = Raster::new(64 * 45, 64 * 45);
+        big.paste(0, 0, 64 * 45, 64 * 45, &[9, 9, 9, 255].repeat(64 * 45 * 64 * 45));
+        let each = big.painted_bytes();
+        assert!(each * 2 <= FRAMES_BUDGET && each * 3 > FRAMES_BUDGET, "{each}");
+        let mut pictures = SymbolPictures { pass: 1, ..SymbolPictures::default() };
+        // a pass drawing four keeps them all
+        for clip in 1..=4 {
+            pictures.keep_frame(clip, 1, big.clone());
+        }
+        assert_eq!(pictures.frames_kept(), (4, 4 * each));
+        // before the next: all four were the last pass's
+        pictures.trim_frames();
+        pictures.pass = 2;
+        assert_eq!(pictures.frames_kept(), (4, 4 * each));
+        // it reads 1 and draws 5; before the one after, 1 and 5 stay, and of 2 to 4 what fits the
+        // budget beyond them (two)
+        assert!(pictures.kept_frame(1, 1).is_some());
+        pictures.keep_frame(5, 1, big.clone());
+        assert_eq!(pictures.frames_kept(), (5, 5 * each));
+        pictures.trim_frames();
+        pictures.pass = 3;
+        assert_eq!(pictures.frames_kept(), (4, 4 * each));
+        assert!(pictures.frames.contains_key(&(1, 1)) && pictures.frames.contains_key(&(5, 1)));
+        // a pass using more than the most kept: while it draws, those before it go and its own stay;
+        // before the next, down to the most, its own largest first
+        let mut tiny = Raster::new(64, 64);
+        tiny.paste(0, 0, 1, 1, &[1, 1, 1, 255]);
+        pictures.keep_frame(99, 1, tiny.clone());
+        for clip in 10..30 {
+            pictures.keep_frame(clip, 1, big.clone());
+        }
+        assert_eq!(pictures.frames_kept().0, 21);
+        assert!(!pictures.frames.contains_key(&(1, 1)));
+        pictures.trim_frames();
+        pictures.pass = 4;
+        let (count, bytes) = pictures.frames_kept();
+        assert!(bytes <= FRAMES_MOST && bytes + each > FRAMES_MOST, "{bytes}");
+        assert_eq!(count as u64, bytes / each + 1);
+        assert!(pictures.frames.contains_key(&(99, 1)), "the small one stays");
+        pictures.forget();
+        assert_eq!(pictures.frames_kept(), (0, 0));
+    }
+
+    /// The open's first pictures stop at their time (here none), the rest left clear and drawn when
+    /// shown; given the time, all are drawn.
+    #[test]
+    fn the_first_pictures_stop_at_their_time_and_the_rest_are_drawn_when_shown() {
+        let p = many_symbols(5);
+        let clear = |p: &Project| p.scenes[0].layers[0].drawings[0].layers.iter().all(|l| l.pixels.is_clear());
+        let mut cut = p.clone();
+        cut.show_every_symbol_within(Duration::ZERO);
+        assert!(clear(&cut));
+        cut.show_symbols(0, None, 1, &mut SymbolPictures::of(&cut.file));
+        assert!(shows_its_own(&cut));
+        let mut whole = p.clone();
+        whole.show_every_symbol();
+        assert!(shows_its_own(&whole));
+        // (and drawing a frame afterwards has no time limit)
+        assert!(!stop_drawing());
     }
 
     #[test]

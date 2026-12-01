@@ -286,6 +286,59 @@ fn a_frame_made_away_from_the_session_shows_what_one_made_holding_it_does() {
     assert_eq!(drawn.0, drawn.1);
 }
 
+/// A move of the view alone (a pinch, a drag of the canvas, a glide) keeps the frame's pictures:
+/// the next frame's work copies and makes nothing, its composite is kept (the frame's revision
+/// stays) and it shows the same; a change to what it shows makes them again, and so does the
+/// next frame of the clip.
+#[test]
+fn a_move_of_the_view_alone_keeps_the_frames_pictures_and_composite() {
+    let mut p = blurred(256);
+    let mut row = p.new_animation_layer("Row 2");
+    row.drawings = (1..=4u32)
+        .map(|f| {
+            let mut d = p.new_drawing(f, 1);
+            d.layers[0].pixels.paste(20 * f as i32, 30, 50, 40, &[0, 90, 200, 255].repeat(50 * 40));
+            d
+        })
+        .collect();
+    p.scenes[0].layers.push(row);
+    let s = session_on(p);
+    s.with(|st| {
+        let e = &mut st.editor;
+        e.select_layer(1);
+        assert!(e.create_symbol_from_rows(1));
+        e.tap_tool(Tool::Pointer);
+        e.go_to_frame(3);
+    });
+    let (first, current) = gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+    assert!(current);
+    // moved, zoomed and turned: nothing to make, the same pictures and composite
+    let revision = s.revision();
+    s.move_view(120.0, 80.0, 14.0, -6.0, 1.2, 0.1);
+    assert_ne!(s.revision(), revision, "drawn again");
+    assert!(!s.with(|st| st.editor.frame_work().makes_pictures()));
+    let started = Instant::now();
+    let (moved, current) = gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+    let took = started.elapsed();
+    assert!(current);
+    assert_eq!(moved.revision, first.revision, "the composite kept");
+    assert_eq!(pictures(&moved), pictures(&first));
+    assert_ne!(moved.view, first.view);
+    println!("a frame after a move of the view: {took:?} (made in {:?})", moved.worked);
+    assert!(s.with(|st| st.drawn == st.editor.revision()));
+    // what it shows changed: made again, a new composite
+    touch_first_layer(&s, 30);
+    assert!(s.with(|st| st.editor.frame_work().makes_pictures()));
+    let (changed, current) = gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+    assert!(current);
+    assert_ne!(changed.revision, first.revision);
+    // the clip's next frame: made again
+    s.move_view(0.0, 0.0, 3.0, 0.0, 1.0, 0.0);
+    assert!(!s.with(|st| st.editor.frame_work().makes_pictures()));
+    s.with(|st| st.editor.go_to_frame(4));
+    assert!(s.with(|st| st.editor.frame_work().makes_pictures()));
+}
+
 /// The library opens the last project again at the next start only once a frame of it was drawn
 /// (an open that froze or crashed the app before isn't tried again): the session tells when.
 #[test]

@@ -49,13 +49,20 @@ impl Default for Kept {
     }
 }
 
+/// The open scene, symbol clip and frame a frame is drawn at.
+pub(crate) type Place = (usize, Option<Id>, u32);
+
 /// The pictures of a frame to make away from the session (see the module).
 #[derive(Debug, Default)]
 pub(crate) struct FrameWork {
     kept: Kept,
     revision: u64,
+    /// The editor's shown revision then (see `Editor::shown_revision`).
+    shown: u64,
+    /// The last frame's pictures were current for the same: nothing to make again.
+    reused: bool,
     /// The open scene, symbol clip and frame it was taken at.
-    place: (usize, Option<Id>, u32),
+    place: Place,
     pictures: Option<Pictures>,
     liquify: Option<LiquifyWork>,
     lift: Option<LiftWork>,
@@ -79,6 +86,12 @@ impl FrameWork {
     /// The session's revision the work was taken at: the frame drawn from it shows that one.
     pub(crate) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether it makes pictures (else the last frame's are all there for it).
+    #[cfg(test)]
+    pub(crate) fn makes_pictures(&self) -> bool {
+        self.pictures.is_some()
     }
 
     /// Makes the pictures: the slow part, with the session let go.
@@ -129,16 +142,22 @@ impl Editor {
     pub(crate) fn frame_work(&mut self) -> FrameWork {
         self.shape_flush();
         self.liquify_settle();
+        let place = (self.scene, self.open_symbol(), self.frame);
+        // the last frame's pictures all there for the same (the view moved since, or nothing):
+        // nothing to make, nor to copy the project for
+        let reused = self.pictures_current == Some((self.kept, self.shown_revision, place));
         let mut work = FrameWork {
             kept: self.kept,
             revision: self.revision,
-            place: (self.scene, self.open_symbol(), self.frame),
+            shown: self.shown_revision,
+            reused,
+            place,
             ..FrameWork::default()
         };
         let fx = self.effects_shown();
         let (symbols, effects) = self.clip().map_or((false, false), |c| (shows_per_frame(c), fx && has_effects(c)));
         let context = self.context_wanted();
-        if symbols || effects || context {
+        if (symbols || effects || context) && !reused {
             work.pictures = Some(Pictures {
                 project: self.project.frame_copy(self.scene),
                 open: self.open_symbol(),
@@ -162,16 +181,18 @@ impl Editor {
     /// it is up to date (else another is owed: something it shows wasn't made, or the clip has
     /// moved on).
     pub(crate) fn frame_after(&mut self, work: FrameWork) -> (Frame<'_>, bool) {
-        let FrameWork { kept, revision, place, pictures, liquify, lift } = work;
+        let FrameWork { kept, revision: _, shown, reused, place, pictures, liquify, lift } = work;
         let ours = kept.project == self.kept.project;
         let (scene, open, now) = (self.scene, self.open_symbol(), self.frame);
         let frame = if ours && (place.0, place.1) == (scene, open) { place.2 } else { now };
         let mut current = true;
-        let mut took_effects = false;
+        // (reused: the effects' pictures are those the last frame took)
+        let mut took_effects = reused && kept.effects == self.kept.effects;
         if let Some(p) = pictures.filter(|_| ours) {
             if let Some(made) = p.symbols.filter(|_| kept.symbols == self.kept.symbols) {
-                // keyed paths and text drawn for the copy fit the project only while nothing changed
-                self.symbol_pictures.take_made(made, revision == self.revision);
+                // keyed paths and text drawn for the copy fit the project only while nothing it
+                // shows changed
+                self.symbol_pictures.take_made(made, shown == self.shown_revision);
             }
             if let Some((cache, _)) = p.effects.filter(|_| kept.effects == self.kept.effects) {
                 self.effects = cache;
@@ -197,6 +218,9 @@ impl Editor {
             Some(true) => self.effects.set_aside(),
             _ => self.clear_effects(),
         }
+        // the next frame for the same needs nothing made
+        let same = ours && shown == self.shown_revision && place == (scene, open, now);
+        self.pictures_current = (current && same).then_some((self.kept, self.shown_revision, place));
         let this = &*self;
         (this.frame_layers_at(frame), current)
     }

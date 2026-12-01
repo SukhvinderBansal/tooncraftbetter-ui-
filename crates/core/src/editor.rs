@@ -899,6 +899,12 @@ pub struct Editor {
     /// The tool just picked from the bar, when, and a bone or mesh mode's own words.
     tool_banner: Option<(Tool, f64, Option<&'static str>)>,
     revision: u64,
+    /// Changes with what the frame shows, the view aside (see [`Editor::view_changed`]): a frame
+    /// drawn again for a move of the view alone keeps its pictures and its composite.
+    shown_revision: u64,
+    /// The pictures the last frame was given were all there for this: what they belong to, the
+    /// shown revision, and the scene, symbol clip and frame (see `frame_work`).
+    pictures_current: Option<(frame_work::Kept, u64, frame_work::Place)>,
 }
 
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
@@ -1094,6 +1100,8 @@ impl Editor {
             lq: liquify::LiquifyState::default(),
             tool_banner: None,
             revision: 1,
+            shown_revision: 1,
+            pictures_current: None,
         };
         e.fit();
         e
@@ -1109,6 +1117,13 @@ impl Editor {
         if self.tool == Tool::Mesh && self.mesh_host().is_none() {
             self.tool = Tool::Pointer;
         }
+        self.revision = self.revision.wrapping_add(1);
+        self.shown_revision = self.shown_revision.wrapping_add(1);
+    }
+
+    /// Only the view moved (a pinch, a drag of the canvas, a glide): the screen is drawn again,
+    /// what the frame shows stays as it is.
+    fn view_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -2470,7 +2485,7 @@ impl Editor {
         self.glide = None;
         self.view.gesture(pivot, pan, scale, rotation);
         self.fitted = false;
-        self.changed();
+        self.view_changed();
     }
 
     /// A two-finger gesture ended: with `refit` the canvas fits the screen again, upright; else a
@@ -2530,7 +2545,7 @@ impl Editor {
         g.shown = view;
         self.glide = if done { None } else { Some(g) };
         self.view = view;
-        self.changed();
+        self.view_changed();
         true
     }
 
@@ -2538,7 +2553,7 @@ impl Editor {
     pub fn gesture_cancelled(&mut self, before: View) {
         self.glide = None;
         self.view = before;
-        self.changed();
+        self.view_changed();
     }
 
     // ---- strokes ----
@@ -4937,7 +4952,7 @@ impl Editor {
                 paper_infinite: false,
                 layers: Vec::new(),
                 selection: None,
-                revision: self.revision,
+                revision: self.shown_revision,
             };
         };
         let length = clip.length();
@@ -5087,7 +5102,7 @@ impl Editor {
             paper_infinite: clip.background_infinite,
             layers,
             selection,
-            revision: self.revision,
+            revision: self.shown_revision,
         }
     }
 }

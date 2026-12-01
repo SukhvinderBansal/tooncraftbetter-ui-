@@ -2418,3 +2418,78 @@ fn left_handed_the_colour_button_opens_the_colour_popover_on_the_screen_right_of
         }
     }
 }
+
+/// Frames on a `w` × `h` screen with `events` fed one a frame, a sixtieth of a second apart (a
+/// phone's touch screen at 60 Hz).
+fn feed_60(ctx: &egui::Context, (w, h): (f32, f32), events: Vec<egui::Event>, mut run: impl FnMut(&mut egui::Ui)) {
+    for e in events {
+        let time = CLOCK.with(|c| {
+            c.set(c.get() + 1.0 / 60.0);
+            c.get()
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            time: Some(time),
+            events: vec![e],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
+    }
+}
+
+#[test]
+fn a_grip_dragged_as_the_testers_phone_did_retimes_with_the_finger_until_it_lifts() {
+    use tooncraft_core::chrome;
+    // the recording (8d0c3cf, a phone 1604 × 720 pixels at 1.26 a unit, 60 Hz): a drawing on
+    // frames 1-3, its end grip pressed 7 inside its end and dragged out to frame 7, back to frame 3
+    // and out again, let go over frame 4; 8d0c3cf's Android timeline lengthened it once (3 to 4)
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1604.0 / 1.26, 720.0 / 1.26);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    session.extend_drawing();
+    session.extend_drawing();
+    session.go_to_frame(1);
+    let tl = session.timeline();
+    let length = |s: &Session| s.timeline().rows[0].cells.iter().find(|c| c.start == 1).map_or(0, |c| c.length);
+    assert_eq!(length(&session), 3);
+    let markers = !tl.markers.is_empty();
+    let h =
+        chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, markers, tl.expanded, tl.dragged_height, screen.1);
+    let y = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(markers) + 37.0;
+    // the recording is 1070 pixels across for the screen's 1604, 30 a second (played at 60)
+    let track: [f32; 52] = [
+        381.0, 381.0, 381.0, 380.0, 384.0, 414.0, 457.0, 468.0, 480.0, 484.0, 484.0, 476.0, 458.0, 430.0, 405.0, 385.0,
+        381.0, 376.0, 368.0, 370.0, 400.0, 417.0, 467.0, 476.0, 500.0, 506.0, 517.0, 525.0, 529.0, 531.0, 533.0, 540.0,
+        547.0, 559.0, 589.0, 607.0, 600.0, 588.0, 553.0, 523.0, 498.0, 472.0, 447.0, 429.0, 424.0, 420.0, 420.0, 420.0,
+        420.0, 420.0, 420.0, 420.0,
+    ];
+    let at = |v: f32| egui::pos2(v * (1604.0 / 1070.0) / 1.26, y);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let first = at(track[0]);
+    feed_60(&ctx, screen, vec![egui::Event::PointerMoved(first), button(first, true)], |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    let mut seen: Vec<u32> = Vec::new();
+    for pair in track.windows(2) {
+        for v in [(pair[0] + pair[1]) / 2.0, pair[1]] {
+            feed_60(&ctx, screen, vec![egui::Event::PointerMoved(at(v))], |ui| ui::editor(ui, &session, &mut state));
+            let n = length(&session);
+            if seen.last() != Some(&n) {
+                seen.push(n);
+            }
+        }
+    }
+    let last = at(track[track.len() - 1]);
+    feed_60(&ctx, screen, vec![button(last, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(seen, vec![3, 4, 3, 2, 3, 4, 5, 6, 5, 4, 3]);
+    assert_eq!(state.timeline_scroll, 0.0);
+    assert_eq!(length(&session), 3);
+}

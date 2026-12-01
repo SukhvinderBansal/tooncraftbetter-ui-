@@ -102,8 +102,6 @@ pub struct UiState {
     pub renaming_scene: Option<(usize, String)>,
     /// The loop popover's field being typed into (0 Start, 1 End) and its text.
     pub loop_field: Option<(usize, String)>,
-    /// Where a retiming grip's drag began (x).
-    pub retime_from: Option<f32>,
     /// The menu row just picked.
     pub menu_pick: Option<String>,
     /// Where the menu's arrow points: the burger's (or, wide, Actions') middle at the bar's bottom.

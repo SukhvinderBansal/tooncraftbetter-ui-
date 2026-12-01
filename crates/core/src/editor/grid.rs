@@ -25,6 +25,13 @@
 //! where) and the current frame goes to the frame under the pointer; let go elsewhere, nothing moves.
 //! Keyframe mode is off while a cell is lifted. Near the grid's sides the grid scrolls by itself.
 //!
+//! A press on a grip of a selected cell (the chosen drawings', a selected group of rows' cell's:
+//! [`chrome::grip_hits`]) that moves past [`HOLD_SLOP`] before the hold lifts the cell retimes them:
+//! from then until it is let go the start grip takes the frame under the pointer as the first, the
+//! end grip the frame left of it as the last, near the sides the grid scrolling by itself, and the
+//! whole drag is one undo step. Held still on the grip, the cell under it lifts as anywhere else; a
+//! tap on it is a tap on what is under it.
+//!
 //! Places in the grid are in interface units: x from the cells' left with no scroll (frame `f`'s
 //! cell starts at [`chrome::frame_x`] of `f` with no scroll), y from the first row's top.
 
@@ -198,6 +205,15 @@ struct Held {
     grab: f32,
 }
 
+/// A selected cell's grip a press landed on: the drawing's id (or the group of rows' row's), its end
+/// grip (`end`) or its start grip, and the frame that edge was on (the cell's first, or its last).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gripped {
+    id: Id,
+    end: bool,
+    edge: u32,
+}
+
 /// Where a drag is: the row place and frame under the pointer, and what landing there would do
 /// (none: it can't).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -222,6 +238,8 @@ enum Phase {
     Dragging(Hover),
     /// Let go where nothing lands: the picture fading from `from`, drifting by `drift`.
     Cancelling { since: f64, from: Vec2, drift: Vec2 },
+    /// A selected cell's grip dragged: its edge follows the pointer.
+    Retiming(Gripped),
 }
 
 /// A press on the grid and what it has become.
@@ -243,6 +261,8 @@ pub(crate) struct GridPress {
     keyframes: Option<bool>,
     /// A key the press landed on, which a hold may lift (instead of a cell).
     key: Option<KeyDrag>,
+    /// A selected cell's grip the press landed on, which moving retimes.
+    grip: Option<Gripped>,
 }
 
 /// The grid's own state beside the press: the last tap (for a double tap), whether Select Multiple
@@ -540,6 +560,7 @@ impl Editor {
             }
             _ => None,
         };
+        let grip = if boxing { None } else { self.grip_at(at, fw) };
         self.grid.key_release = None;
         self.grid.press = Some(GridPress {
             start: at,
@@ -554,7 +575,59 @@ impl Editor {
             refused: false,
             keyframes: None,
             key,
+            grip,
         });
+    }
+
+    /// The grip of a selected cell under `at` (frames `fw` wide), if any: each end's handle of the
+    /// chosen drawings' cells and of the selected group of rows' cell, with its reach round it
+    /// ([`chrome::grip_hits`]). Where two meet, the one drawn last takes it: the lower row's, the
+    /// later cell's, a cell's end over its start.
+    fn grip_at(&self, at: Vec2, fw: f32) -> Option<Gripped> {
+        let clip = self.clip()?;
+        let (rows, _, _) = self.grid_rows();
+        // each cell with grips: its place among the grid's rows, id, first frame and length
+        let mut cells: Vec<(usize, Id, u32, u32)> = Vec::new();
+        for id in self.chosen_drawings() {
+            let Some(k) = self.row_of_drawing(id) else { continue };
+            let Some(d) = clip.layers.get(k).and_then(|r| r.drawings.get(r.drawing_index(id)?)) else { continue };
+            if let Some(place) = rows.iter().position(|r| r.index == k) {
+                cells.push((place, id, d.start, d.length));
+            }
+        }
+        if let Some(id) = self.selected_group_cell()
+            && let Some(k) = clip.layers.iter().position(|r| r.id == id)
+            && let Some(r) = clip.layers.get(k)
+            && let Some(place) = rows.iter().position(|g| g.index == k)
+        {
+            let (first, last) = group_span(clip, r);
+            cells.push((place, id, first, last.max(first) - first + 1));
+        }
+        cells.sort_by_key(|&(place, _, start, _)| (place, start));
+        let mut found = None;
+        for (place, id, start, length) in cells {
+            let Some(top) = rows.get(place).map(|r| r.top) else { continue };
+            let hits = chrome::grip_hits(chrome::frame_x(start, fw, 0.0), chrome::cell_width(length, fw), top);
+            for (end, hit) in [(false, hits.first()), (true, hits.get(1))] {
+                let inside = hit.is_some_and(|b| at.x >= b.x && at.x < b.right() && at.y >= b.y && at.y < b.bottom());
+                if inside {
+                    let edge = if end { start.saturating_add(length.max(1) - 1) } else { start };
+                    found = Some(Gripped { id, end, edge });
+                }
+            }
+        }
+        found
+    }
+
+    /// The grip held follows the pointer at `x` (kept inside `window`; frames `fw` wide): the start
+    /// grip takes the frame under it as the cell's first, the end grip the frame left of it as its
+    /// last (from frame 1).
+    fn retime_follow(&mut self, grip: Gripped, x: f32, fw: f32, window: GridWindow) {
+        let x = x.clamp(window.left, window.left + window.width.max(0.0));
+        let column = chrome::frame_at(x, fw, 0.0);
+        let to = if grip.end { column.saturating_sub(1).max(1) } else { column };
+        let frames = (i64::from(to) - i64::from(grip.edge)).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        self.retime_to(frames as i32);
     }
 
     /// The cell under `at` a hold could lift: a drawing on a row, or a group of rows' cell; none
@@ -693,6 +766,22 @@ impl Editor {
         let Some(p) = self.grid.press.as_mut() else { return };
         p.at = at;
         match p.phase {
+            // a selected cell's grip moved before the hold: it retimes them from here on
+            Phase::Pressed { boxing: false } if (at - p.start).length() > HOLD_SLOP && p.grip.is_some() => {
+                let (grip, fw, window) = (p.grip, p.frame_width, p.window);
+                let Some(g) = grip else { return };
+                let began = self.retime_drawing_begin(g.id, g.end);
+                if let Some(p) = self.grid.press.as_mut() {
+                    p.phase = if began { Phase::Retiming(g) } else { Phase::Scrolling };
+                }
+                if began {
+                    self.retime_follow(g, at.x, fw, window);
+                }
+            }
+            Phase::Retiming(g) => {
+                let (fw, window) = (p.frame_width, p.window);
+                self.retime_follow(g, at.x, fw, window);
+            }
             Phase::Pressed { boxing } if (at - p.start).length() > HOLD_SLOP => {
                 p.phase = if boxing { Phase::Selecting } else { Phase::Scrolling };
                 if boxing {
@@ -856,6 +945,12 @@ impl Editor {
                 self.grid.last_tap = None;
                 None
             }
+            Phase::Retiming(_) => {
+                self.grid.press = None;
+                self.grid.last_tap = None;
+                self.retime_end();
+                None
+            }
             Phase::Lifted { .. } if p.key.is_some() => {
                 self.grid.press = None;
                 self.grid.last_tap = None;
@@ -917,6 +1012,13 @@ impl Editor {
         self.restore_keyframes();
         self.grid.last_tap = None;
         let Some(p) = self.grid.press.as_mut() else { return };
+        // a grip dragged keeps where it went (one undo step)
+        if matches!(p.phase, Phase::Retiming(_)) {
+            self.grid.press = None;
+            self.retime_end();
+            self.changed();
+            return;
+        }
         // a key lifted or dragged goes back
         if p.key.is_some() && matches!(p.phase, Phase::Lifted { .. } | Phase::Dragging(_)) {
             self.grid.press = None;
@@ -1044,6 +1146,7 @@ impl Editor {
                 view.auto_scroll = auto_scroll(p.at.x, p.window);
             }
             Phase::Scrolling => view.scrolling = true,
+            Phase::Retiming(_) => view.auto_scroll = auto_scroll(p.at.x, p.window),
             Phase::Lifted { .. } => {
                 let t = progress(now, p.pressed + HOLD_SECONDS, ANIMATION_SECONDS);
                 view.lifted = held.map(|c| GridCell { scale: 1.0 + (LIFT_SCALE - 1.0) * ease_in_out(t), ..c });
@@ -1636,14 +1739,16 @@ mod tests {
         e.grid_move(at(1, 4), 0.15);
         assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling && v.selecting.is_none()));
         e.grid_release(0.2);
+        // (pressed in the drawing's middle: its grips, round its ends, would retime it)
+        let middle = at(0, 1) + Vec2::new(30.0, 0.0);
         tap(&mut e, at(0, 1), 1.0);
-        e.grid_press(at(0, 1), FW, WIN, 1.0 + DOUBLE_TAP_SECONDS + 0.1);
+        e.grid_press(middle, FW, WIN, 1.0 + DOUBLE_TAP_SECONDS + 0.1);
         e.grid_move(at(1, 4), 1.6);
         assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling));
         e.grid_release(1.7);
         e.set_double_tap_select(false);
         tap(&mut e, at(0, 1), 2.0);
-        e.grid_press(at(0, 1), FW, WIN, 2.1);
+        e.grid_press(middle, FW, WIN, 2.1);
         e.grid_move(at(1, 4), 2.15);
         assert!(e.grid_view(0.0).is_some_and(|v| v.scrolling));
         e.grid_release(2.2);
@@ -1968,5 +2073,185 @@ mod tests {
         assert_eq!((spans(&e)[0].len(), spans(&e)[1].len(), spans(&e)[2].len()), (4, 4, 3));
         // the selection beside dropped with the step
         assert_eq!(beside(&e), none());
+    }
+
+    /// One row with one drawing over frames 1 to `length`, chosen (the row selected on frame 1).
+    fn one_drawing(length: u32) -> Editor {
+        drawing_at(1, length)
+    }
+
+    /// One row with one drawing over `length` frames from `start`, the row selected on frame 1.
+    fn drawing_at(start: u32, length: u32) -> Editor {
+        let mut p = Project::new("t", 64, 64, 24);
+        let mut row = p.new_animation_layer("Layer 1");
+        let mut d = p.new_drawing(start, length);
+        d.layers = vec![p.new_drawing_layer("A")];
+        row.drawings = vec![d];
+        if let Some(c) = p.scenes.first_mut() {
+            c.layers = vec![row];
+        }
+        Editor::new(p)
+    }
+
+    /// The chosen drawing's first frame and length.
+    fn span(e: &Editor) -> (u32, u32) {
+        let row = e.clip().and_then(|c| c.layers.first());
+        row.and_then(|r| r.drawings.first()).map_or((0, 0), |d| (d.start, d.length))
+    }
+
+    /// A phone's touches replayed on the grid: the recording is 1070 pixels across for the screen's
+    /// 1604 (landscape), the interface drawn at 72 % (1.26 pixels a unit), the layer column 220
+    /// units wide, nothing scrolled. `x` in the recording's pixels, 30 a second, played at 60 a
+    /// second (each step halfway between); `y` the row's middle in the grid. Gives the drawing's
+    /// span after each step.
+    fn replay(e: &mut Editor, track: &[f32], start: f64) -> Vec<(u32, u32)> {
+        const RECORDING: f32 = 1604.0 / 1070.0;
+        const PIXELS_A_UNIT: f32 = 1.26;
+        let grid_x = |v: f32| v * RECORDING / PIXELS_A_UNIT - chrome::LAYER_COLUMN;
+        // the phone's grid on its screen: 1273 units across less the layer column
+        let window = GridWindow { left: 0.0, width: 1273.0 - chrome::LAYER_COLUMN, height: 200.0 };
+        let y = 37.0;
+        let mut spans = Vec::new();
+        let Some((&first, rest)) = track.split_first() else { return spans };
+        e.grid_press(Vec2::new(grid_x(first), y), FW, window, start);
+        let mut last = first;
+        let mut t = start;
+        for &v in rest {
+            for x in [(last + v) / 2.0, v] {
+                t += 1.0 / 60.0;
+                e.grid_move(Vec2::new(grid_x(x), y), t);
+                spans.push(span(e));
+            }
+            last = v;
+        }
+        e.grid_release(t + 1.0 / 60.0);
+        spans
+    }
+
+    /// The lengths a run of spans goes through, each once in a row.
+    fn lengths(spans: &[(u32, u32)]) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::new();
+        for &(_, n) in spans {
+            if out.last() != Some(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_grip_dragged_on_the_testers_phone_retimes_with_the_finger_until_it_lifts() {
+        // the recording's first press (8d0c3cf, a phone at 1.26 pixels a unit): the end grip of a
+        // drawing on frames 1-3, pressed 7 units inside its end, dragged out to frame 7, back to
+        // frame 3 and out again, let go over frame 4. That build lengthened it once (3 to 4) and
+        // then nothing for the rest of the press.
+        let mut e = one_drawing(3);
+        let steps = e.undo_steps();
+        let track = [
+            381.0, 381.0, 381.0, 380.0, 384.0, 414.0, 457.0, 468.0, 480.0, 484.0, 484.0, 476.0, 458.0, 430.0, 405.0,
+            385.0, 381.0, 376.0, 368.0, 370.0, 400.0, 417.0, 467.0, 476.0, 500.0, 506.0, 517.0, 525.0, 529.0, 531.0,
+            533.0, 540.0, 547.0, 559.0, 589.0, 607.0, 600.0, 588.0, 553.0, 523.0, 498.0, 472.0, 447.0, 429.0, 424.0,
+            420.0, 420.0, 420.0, 420.0, 420.0, 420.0, 420.0,
+        ];
+        let spans = replay(&mut e, &track, 0.0);
+        // the end follows the frame left of the finger the whole press: out to 4, back in to 2 (a
+        // frame shorter than it was), out to 6, and back to 3 where it was let go
+        assert_eq!(lengths(&spans), vec![3, 4, 3, 2, 3, 4, 5, 6, 5, 4, 3]);
+        assert!(spans.iter().all(|&(start, _)| start == 1));
+        // nothing scrolled the frames, nothing lifted; let go where it began, no undo step
+        assert!(e.grid_view(10.0).is_none());
+        assert_eq!(span(&e), (1, 3));
+        assert_eq!(e.undo_steps(), steps);
+        // let go further out (the same press ending over frame 6): one undo step, back to 3
+        let out = [381.0, 414.0, 457.0, 500.0, 559.0, 589.0, 589.0];
+        let spans = replay(&mut e, &out, 20.0);
+        assert_eq!(lengths(&spans), vec![3, 4, 5]);
+        assert_eq!(span(&e), (1, 5));
+        assert_eq!(e.undo_steps(), steps + 1);
+        assert!(e.undo());
+        assert_eq!(span(&e), (1, 3));
+    }
+
+    #[test]
+    fn a_grip_takes_a_press_round_its_handle_and_the_start_grip_takes_the_frame_under_the_finger() {
+        let fx = |f: u32| chrome::frame_x(f, FW, 0.0);
+        // a drawing on frames 2-4 chosen (the row selected on frame 2)
+        let mut e = drawing_at(2, 3);
+        e.go_to_frame(2);
+        assert!(e.current_drawing_id().is_some());
+        let y = 25.0;
+        // its start grip: 6 left of the outline to 18 into it (the handle 12 and 6 round it)
+        let outline = fx(2) - 1.0;
+        for (x, hit) in [(outline - 7.0, false), (outline - 5.0, true), (outline + 17.0, true), (outline + 19.0, false)]
+        {
+            e.grid_press(Vec2::new(x, y), FW, WIN, 0.0);
+            assert_eq!(e.grid.press.as_ref().and_then(|p| p.grip).is_some(), hit, "{x}");
+            e.grid_cancel(0.0);
+        }
+        // pressed and dragged left past the slop: the first frame is the one under the finger
+        // (frame 1 once the finger is in it), the end staying; right, it follows to the end
+        e.grid_press(Vec2::new(outline + 4.0, y), FW, WIN, 1.0);
+        e.grid_move(Vec2::new(outline - 8.0, y), 1.05);
+        assert_eq!(span(&e), (1, 4));
+        e.grid_move(Vec2::new(fx(3) + 40.0, y), 1.1);
+        assert_eq!(span(&e), (3, 2));
+        e.grid_move(Vec2::new(fx(9), y), 1.15);
+        assert_eq!(span(&e), (4, 1));
+        assert_eq!(e.grid_view(1.15).map(|v| v.scrolling), Some(false));
+        e.grid_release(1.2);
+        assert_eq!(span(&e), (4, 1));
+        // the end grip moved up or down, not across: it takes the frame left of the finger
+        // (the drawing's one frame kept); a tap on a grip is a tap on what is under it
+        assert!(e.undo());
+        assert_eq!(span(&e), (2, 3));
+        let end = fx(5) - 4.0;
+        assert_eq!(tap(&mut e, Vec2::new(end, y), 2.0), None);
+        assert_eq!(e.frame, 4);
+        e.grid_press(Vec2::new(end, y), FW, WIN, 3.0);
+        e.grid_move(Vec2::new(end, y + 20.0), 3.05);
+        assert_eq!(span(&e), (2, 2));
+        e.grid_release(3.1);
+    }
+
+    #[test]
+    fn a_grip_held_still_lifts_its_cell_as_anywhere_and_moved_first_retimes() {
+        let fx = |f: u32| chrome::frame_x(f, FW, 0.0);
+        let y = 25.0;
+        // held on the end's handle inside the cell for the hold: the drawing lifts and moves whole
+        let mut e = one_drawing(3);
+        let inside = fx(4) - 5.0;
+        e.grid_press(Vec2::new(inside, y), FW, WIN, 0.0);
+        e.grid_move(Vec2::new(inside, y), HOLD_SECONDS + 0.05);
+        assert!(e.grid_view(HOLD_SECONDS + 0.05).is_some_and(|v| v.lifted.is_some()));
+        e.grid_move(Vec2::new(inside + FW * 2.0, y), HOLD_SECONDS + 0.3);
+        e.grid_release(HOLD_SECONDS + 0.35);
+        assert_eq!(span(&e), (3, 3));
+        // held just past its end (nothing under the finger to lift), then dragged: it retimes
+        let mut e = one_drawing(3);
+        let past = fx(4) + 3.0;
+        e.grid_press(Vec2::new(past, y), FW, WIN, 0.0);
+        e.grid_move(Vec2::new(past, y), 1.0);
+        assert!(e.grid_view(1.0).is_some_and(|v| v.lifted.is_none()));
+        e.grid_move(Vec2::new(fx(6) + 10.0, y), 1.2);
+        e.grid_release(1.25);
+        assert_eq!(span(&e), (1, 5));
+    }
+
+    #[test]
+    fn a_grip_dragged_near_the_grids_side_scrolls_it_and_a_cancel_keeps_the_retiming() {
+        let mut e = one_drawing(3);
+        let fx = |f: u32| chrome::frame_x(f, FW, 0.0);
+        e.grid_press(Vec2::new(fx(4) - 4.0, 25.0), FW, WIN, 0.0);
+        e.grid_move(Vec2::new(WIN.width - 10.0, 25.0), 0.1);
+        let view = e.grid_view(0.1).unwrap();
+        assert!(view.auto_scroll > 0.0 && !view.scrolling, "{view:?}");
+        // the end follows to the frame left of the finger at the grid's right side
+        let column = chrome::frame_at(WIN.width - 10.0, FW, 0.0);
+        assert_eq!(span(&e), (1, column - 1));
+        let steps = e.undo_steps();
+        e.grid_cancel(0.2);
+        assert_eq!(span(&e), (1, column - 1));
+        assert_eq!(e.undo_steps(), steps + 1);
+        assert!(e.grid_view(0.3).is_none());
     }
 }

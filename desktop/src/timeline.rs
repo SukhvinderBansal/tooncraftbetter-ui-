@@ -270,8 +270,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             v.count,
         );
     }
-    // the grid's presses go to the core, but for the grips of the selected drawings (and of a
-    // selected group of rows' cell): each its row, id, first frame and length
+    // the grid's presses go to the core, the grips' too (it says what a press on one does); the
+    // selected drawings (and a selected group of rows' cell) are drawn with their grips: each its
+    // row, id, first frame and length
     let selected_cells: Vec<(usize, Grip)> = tl
         .rows
         .iter()
@@ -288,19 +289,17 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let cell_rect = |i: usize, start: u32, length: u32| {
         Rect::from_min_size(pos2(x_of(start), y_of(i)), vec2(chrome::cell_width(length, fw), chrome::TIMELINE_ROW))
     };
-    // where the grips take a press: each end's handle and a little round it (the core's)
+    // each end's handle and a little round it (the core's), where a group cell's grip mark is drawn
     let grips = |d: Rect| {
         let hits = chrome::grip_hits(d.left(), d.width(), d.top());
         let rect = |b: Option<&tooncraft_core::alert::Bounds>| {
             b.map_or(Rect::NOTHING, |b| Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height)))
         };
-        [(false, rect(hits.first())), (true, rect(hits.get(1)))]
+        [rect(hits.first()), rect(hits.get(1))]
     };
-    let blocked: Vec<Rect> =
-        selected_cells.iter().flat_map(|(i, c)| grips(cell_rect(*i, c.start, c.length)).map(|(_, r)| r)).collect();
     let grid = Rect::from_min_max(pos2(cells.left(), rows.top()), cells.max);
     let window = tooncraft_core::GridWindow { left: scroll, width: grid.width(), height: grid.height() };
-    let view = grid_input(ui, session, state, grid, &blocked, fw, window, rows_most);
+    let view = grid_input(ui, session, state, grid, fw, window, rows_most);
     let hidden = |id: u64| view.as_ref().is_some_and(|v| v.hidden.contains(&id));
     // the cells inside the rows' part (scrolled under the ruler, none over it)
     let clip = p.with_clip_rect(cells);
@@ -432,28 +431,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 clip.rect_filled(rect(g), m.grip_radius as u8, c(theme().retime));
             }
         }
-        for (end, handle) in grips(d) {
-            if marks.is_none() {
+        if marks.is_none() {
+            for handle in grips(d) {
                 let mark = handle.min + vec2(chrome::GRIP_REACH + chrome::GRIP_INSET, chrome::GRIP_TOP);
                 clip.rect_filled(
                     Rect::from_min_size(mark, vec2(chrome::GRIP_WIDTH, chrome::GRIP_HEIGHT)),
                     2,
                     c(theme().retime),
                 );
-            }
-            let response =
-                ui.interact(handle.intersect(grid), ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
-            if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
-                state.retime_from = response.interact_pointer_pos().map(|p| p.x);
-            }
-            if let (true, Some(from), Some(at)) =
-                (response.dragged(), state.retime_from, response.interact_pointer_pos())
-            {
-                session.retime_to(((at.x - from) / fw).round() as i32);
-            }
-            if response.drag_stopped() {
-                session.retime_end();
-                state.retime_from = None;
             }
         }
     }
@@ -1036,16 +1021,15 @@ fn paint_grid_cell(
 }
 
 /// Hands the frames grid's presses to the core: a press inside `grid` (the rows' part of it on the
-/// screen) and outside `blocked` starts one; its moves and let-go follow, and the grid scrolls when
-/// the core says so (up and down as far as `rows_most`). A tap may open the drawing menu. Returns
-/// what the grid shows now.
+/// screen) starts one; its moves and let-go follow, and the grid scrolls when the core says so (up
+/// and down as far as `rows_most`). A tap may open the drawing menu. Returns what the grid shows
+/// now.
 #[allow(clippy::too_many_arguments)]
 fn grid_input(
     ui: &Ui,
     session: &Session,
     state: &mut UiState,
     grid: Rect,
-    blocked: &[Rect],
     fw: f32,
     window: tooncraft_core::GridWindow,
     rows_most: f32,
@@ -1067,11 +1051,9 @@ fn grid_input(
     if pressed
         && !state.grid_press
         && state.list_press.is_none()
-        && state.retime_from.is_none()
         && let Some(p) = at
         && grid.contains(p)
         && ui.rect_contains_pointer(grid)
-        && !blocked.iter().any(|b| b.contains(p))
     {
         let (x, y) = local(p);
         session.grid_press(x, y, fw, window, now);

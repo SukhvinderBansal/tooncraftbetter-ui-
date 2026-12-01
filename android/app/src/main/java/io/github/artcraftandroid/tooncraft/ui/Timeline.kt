@@ -11,7 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -92,7 +91,6 @@ import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
-import io.github.artcraftandroid.tooncraft.core.gripHits
 import io.github.artcraftandroid.tooncraft.core.loopBand
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.labelGap
@@ -343,7 +341,11 @@ fun Timeline(
             // near the sides the grid scrolls by itself, the pointer staying put
             if (v.autoScroll != 0f) {
                 scroll = (scroll + v.autoScroll * dt).coerceAtLeast(0f)
-                gridPointer?.let { p -> s.gridMove(p.x / unit + scroll, p.y / unit - latestRulerH + latestVs, gridClock) }
+                gridPointer?.let { p ->
+                    val before = s.revision()
+                    s.gridMove(p.x / unit + scroll, p.y / unit - latestRulerH + latestVs, gridClock)
+                    if (s.revision() != before) vm.changed()
+                }
             }
         }
     }
@@ -390,6 +392,9 @@ fun Timeline(
                         }
                         return@awaitEachGesture
                     }
+                    // the cells: the core says what a press does (a selected cell's grip moved
+                    // retimes it, following the finger until it lifts; held, a cell lifts; moved
+                    // elsewhere, the frames scroll)
                     val grid = { p: Offset -> Pair(p.x / u + scroll, p.y / u - latestRulerH + latestVs) }
                     val (x, y) = grid(down.position)
                     s.gridPress(x, y, latestFrameWidth, latestWindow, nowSeconds())
@@ -435,7 +440,10 @@ fun Timeline(
                             change.consume()
                             gridPointer = change.position
                             val (mx, my) = grid(change.position)
+                            // (a grip dragged retimes as the finger goes: the cells are read again)
+                            val before = s.revision()
                             s.gridMove(mx, my, nowSeconds())
+                            if (s.revision() != before) vm.changed()
                             val scrolling = s.gridView(nowSeconds())?.scrolling == true
                             if (scrolling) {
                                 val dx = (change.position.x - change.previousPosition.x) / u
@@ -480,49 +488,6 @@ fun Timeline(
     ) {
         drawCells(s, tl, thumbs, measurer, scroll, vs, frameWidth, keys, gridView, rulerH, numbersTop)
         drawMarkerStrip(markerViews, markerLooks, measurer)
-    }
-
-    // the grips of the chosen drawing and those selected beside it (or of a selected group of rows'
-    // cell): dragging one retimes them all, one undo step a drag
-    for ((i, chosen) in gripCells(tl)) {
-        if (gridView?.hidden?.contains(chosen.id) == true) continue
-        val dx = z.layerColumn + frameX(chosen.start, frameWidth, scroll)
-        val dw = cellWidth(chosen.length, frameWidth)
-        val gy = rowsTop + rowTop(i) - vs
-        if (gy >= bottomTop || gy + z.timelineRow <= rowsTop) continue
-        // each end's handle and a little round it, so a finger just past the end still takes it
-        val hits = gripHits(dx, dw, 0f)
-        for (end in listOf(false, true)) {
-            val hit = hits.getOrNull(if (end) 1 else 0) ?: continue
-            // (kept off the layer column)
-            val gx = hit.x.coerceAtLeast(z.layerColumn)
-            val gw = hit.x + hit.width - gx
-            if (gw <= 0f || gx > w) continue
-            Box(
-                Modifier.offset(gx.dp, gy.dp).size(gw.dp, z.timelineRow.dp).pointerInput(end, chosen.id, chosen.start, chosen.length) {
-                    var moved = 0f
-                    detectDragGestures(
-                        onDragStart = {
-                            moved = 0f
-                            s.retimeDrawingBegin(chosen.id, end)
-                        },
-                        onDragEnd = {
-                            s.retimeEnd()
-                            vm.changed()
-                        },
-                        onDragCancel = {
-                            s.retimeEnd()
-                            vm.changed()
-                        },
-                    ) { change, drag ->
-                        change.consume()
-                        moved += drag.x / density
-                        s.retimeTo(kotlin.math.round(moved / latestFrameWidth).toInt())
-                        vm.changed()
-                    }
-                },
-            )
-        }
     }
 
     BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)

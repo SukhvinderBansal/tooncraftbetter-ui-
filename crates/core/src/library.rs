@@ -226,12 +226,14 @@ pub enum ProjectImport {
 }
 
 /// The file endings the projects screen's Import takes (and files other apps open with the app or
-/// share to it): projects, brushes, brush collections, `.abr` brushes, palettes, fonts and PSDs.
+/// share to it): projects, brushes and brush collections (ours, and other painting apps' brush
+/// files), palettes, fonts and PSDs.
 #[uniffi::export]
 pub fn projects_import_endings() -> Vec<String> {
-    [projfile::EXTENSION, "tsbrush", "tsbrushes", "abr", "palette", "otf", "ttf", "ttc", "psd", "psb"]
-        .iter()
-        .map(|e| (*e).to_owned())
+    std::iter::once(projfile::EXTENSION)
+        .chain(crate::library_import::BRUSH_ENDINGS)
+        .chain(["palette", "otf", "ttf", "ttc", "psd", "psb"])
+        .map(str::to_owned)
         .collect()
 }
 
@@ -1559,7 +1561,7 @@ impl ProjectLibrary {
 
     /// Import of one of `picked` files: a project file becomes a project in the open folder (its
     /// name as it is; an id the library already has gets one of its own), opened now as far as Last
-    /// Modified goes; brushes, brush collections and `.abr` files go to the brush library, fonts to
+    /// Modified goes; brushes, brush collections and other apps' brush files go to the brush library, fonts to
     /// the fonts the app keeps; a PSD becomes a new project at the library's top as Settings'
     /// Import › PSD say, opened when it was the only file picked (and opening a PSD from another
     /// app is one file picked). Anything else is refused.
@@ -1591,7 +1593,7 @@ impl ProjectLibrary {
             return self.import_psd(session, &file_name, &bytes, picked == 1, progress);
         }
         match ending.as_str() {
-            "tsbrush" | "tsbrushes" | "abr" => {
+            e if crate::library_import::BRUSH_ENDINGS.contains(&e) => {
                 return session
                     .import_brushes(bytes, file_name)
                     .map(|()| ProjectImport::Brushes)
@@ -2461,7 +2463,27 @@ mod tests {
         ));
         assert_eq!(
             projects_import_endings(),
-            ["tsproj", "tsbrush", "tsbrushes", "abr", "palette", "otf", "ttf", "ttc", "psd", "psb"]
+            [
+                "tsproj",
+                "tsbrush",
+                "tsbrushes",
+                "abr",
+                "brush",
+                "brushset",
+                "kpp",
+                "bundle",
+                "gbr",
+                "gih",
+                "vbr",
+                "sut",
+                "sutg",
+                "palette",
+                "otf",
+                "ttf",
+                "ttc",
+                "psd",
+                "psb"
+            ]
         );
         // damaged settings read as the defaults
         std::fs::write(dir.0.join(SETTINGS), b"{broken").unwrap();

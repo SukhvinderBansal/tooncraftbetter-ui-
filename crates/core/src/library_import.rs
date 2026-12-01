@@ -34,8 +34,10 @@ pub struct ImportReport {
 
 /// The pictures the importer reads, by the endings of their names.
 pub const PICTURE_ENDINGS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "tga"];
-/// The brushes and palettes it hands on.
-pub const BRUSH_ENDINGS: [&str; 3] = ["tsbrush", "tsbrushes", "abr"];
+/// The brushes and palettes it hands on: our own brushes and collections, and brush files made
+/// for other painting apps.
+pub const BRUSH_ENDINGS: [&str; 12] =
+    ["tsbrush", "tsbrushes", "abr", "brush", "brushset", "kpp", "bundle", "gbr", "gih", "vbr", "sut", "sutg"];
 pub const PALETTE_ENDINGS: [&str; 2] = ["palette", "json"];
 /// The app's own project files (taken into the open project whole).
 pub const PROJECT_ENDING: &str = "tsproj";
@@ -74,6 +76,12 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
         endings.push(PROJECT_ENDING);
     }
     endings.into_iter().map(str::to_owned).collect()
+}
+
+/// The endings of the brush files the brush library's Import takes (a file dialog's filter).
+#[uniffi::export]
+pub fn brush_import_endings() -> Vec<String> {
+    BRUSH_ENDINGS.iter().map(|s| (*s).to_owned()).collect()
 }
 
 /// The pictures' endings alone, SVG files with them (Add Layer › Image and Image Sequence).

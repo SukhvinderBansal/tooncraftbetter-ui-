@@ -18,8 +18,8 @@ pub(crate) mod json;
 mod kept;
 pub mod png;
 mod read;
-mod sqlite;
-mod sqlitewrite;
+pub(crate) mod sqlite;
+pub(crate) mod sqlitewrite;
 mod write;
 pub mod zip;
 

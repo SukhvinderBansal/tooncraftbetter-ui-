@@ -236,7 +236,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** A file another app opened with this one or shared to it (a project, PSD, brush, brush
-     *  collection, palette, .abr or font), taken in as the projects screen takes one picked. */
+     *  collection, palette, another app's brush file or font), taken in as the projects screen
+     *  takes one picked. */
     private fun openShared(intent: Intent?) {
         val uri: Uri = when (intent?.action) {
             Intent.ACTION_VIEW -> intent.data

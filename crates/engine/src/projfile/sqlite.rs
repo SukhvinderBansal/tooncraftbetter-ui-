@@ -23,6 +23,15 @@ impl Value {
         }
     }
 
+    pub fn as_real(&self) -> Option<f64> {
+        match self {
+            Value::Real(v) => Some(*v),
+            Value::Int(v) => Some(*v as f64),
+            Value::Text(t) => t.trim().parse().ok(),
+            _ => None,
+        }
+    }
+
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Value::Text(t) => Some(t),
@@ -49,7 +58,6 @@ pub struct Table {
 
 impl Table {
     /// The value of column `name` (any case) in `row`.
-    #[cfg(test)]
     pub fn get<'a>(&self, row: &'a [Value], name: &str) -> Option<&'a Value> {
         let at = self.columns.iter().position(|c| c.eq_ignore_ascii_case(name))?;
         row.get(at)

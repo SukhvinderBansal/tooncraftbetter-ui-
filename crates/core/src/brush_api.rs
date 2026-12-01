@@ -604,21 +604,39 @@ fn keep_library(st: &mut State) {
 }
 
 impl Session {
-    /// The brushes of a brush file of the common image editors' kind, as a collection named
-    /// `stem`; their tips become pictures (taken in with the brushes).
-    fn import_abr(&self, bytes: &[u8], stem: &str) -> Result<pack::Pack, BrushImportError> {
-        use tooncraft_engine::brush::abr;
-        let read = abr::read(bytes).map_err(|e| match e {
-            abr::AbrError::Unsupported { .. } => BrushImportError::OldFormat,
-            _ => BrushImportError::NoBrushes,
+    /// The brushes of a brush file made for another painting app (`.abr`, `.brush`, `.brushset`,
+    /// `.kpp`, `.bundle`, `.gbr`, `.gih`, `.vbr`, `.sut`) named `file_name`, as a collection named
+    /// after its set (else the file); their pictures taken in with the brushes.
+    fn import_other(&self, bytes: &[u8], file_name: &str) -> Result<pack::Pack, BrushImportError> {
+        use tooncraft_engine::brush::imports;
+        let mut ids = tooncraft_engine::projfile::random_uuid;
+        let made = imports::read(bytes, file_name, &brush_picture, &mut ids).map_err(|e| match e {
+            imports::ImportError::OldFormat => BrushImportError::OldFormat,
+            imports::ImportError::NoBrushes => BrushImportError::NoBrushes,
         })?;
-        let made = abr::brushes(&read, tooncraft_engine::projfile::random_uuid);
-        if made.brushes.is_empty() {
-            return Err(BrushImportError::NoBrushes);
+        if !made.missing.is_empty() {
+            log::info!("a brush file named pictures it doesn't hold: {}", made.missing.join(", "));
         }
-        let name = if stem.trim().is_empty() { "Unnamed".to_owned() } else { stem.trim().to_owned() };
-        Ok(pack::Pack { collection: Some(name), brushes: made.brushes, textures: made.textures })
+        Ok(pack::Pack { collection: Some(made.collection), brushes: made.brushes, textures: made.textures })
     }
+}
+
+/// The widest or tallest picture a brush file's shape or grain may be (larger ones are refused
+/// before they are decoded).
+const MOST_BRUSH_PICTURE: u32 = 8192;
+
+/// A picture a brush file holds (PNG, JPEG or another kind the importer reads), as straight RGBA;
+/// none if it can't be read or is too large.
+fn brush_picture(bytes: &[u8]) -> Option<tooncraft_engine::brush::imports::Picture> {
+    let format = image::guess_format(bytes).ok()?;
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MOST_BRUSH_PICTURE || h > MOST_BRUSH_PICTURE {
+        return None;
+    }
+    let rgba = image::load_from_memory_with_format(bytes, format).ok()?.to_rgba8();
+    let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+    Some(tooncraft_engine::brush::imports::Picture { width, height, rgba: rgba.into_raw() })
 }
 
 /// The shape and grain pictures a user needs first: those of the brushes the tools hold, and of the
@@ -801,9 +819,13 @@ impl Session {
     fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<(), BrushImportError> {
         let stem =
             std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let (held, at_top) = match pack::read(&bytes) {
+        // our own files, else another app's (told by what they hold first), else whatever of ours
+        // can be found in it
+        let ours = matches!(tooncraft_engine::brush::imports::ending(file_name).as_str(), "tsbrush" | "tsbrushes");
+        let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
+        let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
             Some(held) => (held, false),
-            None => (self.import_abr(&bytes, &stem)?, true),
+            None => (self.import_other(&bytes, file_name)?, true),
         };
         let dir = self.with(|st| st.brush_dir.clone());
         take_in_textures(dir.as_deref(), &held.textures);
@@ -1386,6 +1408,69 @@ mod tests {
             s.import_brushes(b"nothing here at all, really".to_vec(), "x.abr".into()),
             Err(BrushImportError::NoBrushes)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `.brush` (or, with `folder`, a set's brush) of our own making: a soft disc picture as its
+    /// shape, spaced 0.1, a pencil's size.
+    fn other_brush(zip: &mut tooncraft_engine::projfile::ZipWriter, folder: &str, name: &str) {
+        use tooncraft_engine::brush::imports::keyed::{Value, write};
+        let archive = write::archive(&[
+            ("name", Value::String(name.to_owned())),
+            ("plotSpacing", Value::Real(0.1)),
+            ("maxSize", Value::Real(0.1)),
+            ("dynamicsPressureSize", Value::Real(0.5)),
+        ]);
+        zip.file(&format!("{folder}Brush.archive"), &archive);
+        let grey: Vec<u8> = (0..32 * 32)
+            .map(|i| {
+                let (x, y) = ((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5);
+                if x * x + y * y < 140.0 { 255 } else { 0 }
+            })
+            .collect();
+        zip.file(&format!("{folder}Shape.png"), &tooncraft_engine::projfile::png::encode_grey(32, 32, &grey).unwrap());
+    }
+
+    #[test]
+    fn other_apps_brush_files_import_as_a_collection_named_after_their_set() {
+        use tooncraft_engine::projfile::ZipWriter;
+        let dir = std::env::temp_dir().join(format!("tooncraft-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_brush_folder(dir.to_string_lossy().into_owned());
+        let before = s.brush_library().collections.len();
+        // a single brush: a collection named after the file, at the top
+        let mut zip = ZipWriter::new(0);
+        other_brush(&mut zip, "", "Fine Liner");
+        s.import_brushes(zip.finish(), "Liners.brush".into()).unwrap();
+        // a set: named as its list says, its brushes in its order
+        let mut zip = ZipWriter::new(0);
+        let list = "<plist><dict><key>name</key><string>Night Inks</string>\
+                    <key>brushes</key><array><string>b</string><string>a</string></array></dict></plist>";
+        zip.file("brushset.plist", list.as_bytes());
+        other_brush(&mut zip, "a/", "Second");
+        other_brush(&mut zip, "b/", "First");
+        s.import_brushes(zip.finish(), "whatever.brushset".into()).unwrap();
+        s.open_brush_library();
+        let lib = s.brush_library();
+        assert_eq!(lib.collections.len(), before + 2);
+        assert_eq!((lib.collections[0].name.as_str(), lib.collections[1].name.as_str()), ("Night Inks", "Liners"));
+        s.show_brush_collection(0);
+        let names: Vec<String> = s.brush_library().brushes.iter().map(|b| b.name.clone()).collect();
+        assert_eq!(names, ["First", "Second"]);
+        // the brush draws with its own picture, taken in and kept in the folder
+        let b = s.edit(|e| e.library().get(0, 0).cloned()).unwrap();
+        let t = textures::find(&b.shape).unwrap();
+        assert_eq!((t.kind, t.source().0), (textures::TextureKind::Shape, 32));
+        assert!(std::fs::read_to_string(dir.join(TEXTURES).join(TEXTURE_LIST)).unwrap().contains(&b.shape));
+        // pressure takes it down to the least size at the size it starts at
+        let start = b.size_px(b.default_size);
+        assert_eq!(b.max_size, 26.0);
+        assert!((b.size_pressure - 0.5 * (1.0 - b.min_size / start)).abs() < 1e-4, "{}", b.size_pressure);
+        assert!(s.brush_preview(0, 0, 120, 40).is_some());
+        // a file that isn't one is refused as holding no brushes
+        assert_eq!(s.import_brushes(b"no".to_vec(), "x.brushset".into()), Err(BrushImportError::NoBrushes));
+        assert!(crate::library_import::brush_import_endings().contains(&"kpp".to_owned()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

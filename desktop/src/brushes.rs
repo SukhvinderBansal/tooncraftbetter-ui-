@@ -169,7 +169,8 @@ fn save_shared(file: Option<tooncraft_core::SharedFile>, ext: &str, st: &mut Bru
 
 /// Import: one brush or collection file from the system's picker.
 fn import_brushes(session: &Session, st: &mut BrushUi) {
-    let Some(path) = rfd::FileDialog::new().add_filter("Brushes", &["tsbrush", "tsbrushes", "abr"]).pick_file() else {
+    let endings = tooncraft_core::brush_import_endings();
+    let Some(path) = rfd::FileDialog::new().add_filter("Brushes", &endings).pick_file() else {
         return;
     };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

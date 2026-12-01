@@ -7,12 +7,14 @@
 //! - [`textures`] makes the shape and grain pictures (our own, drawn in code).
 //! - [`blend`] blends two values or colours by a blend mode.
 //! - [`file`] reads and writes a brush and a collection as JSON.
+//! - [`imports`] takes in brush files made for other painting apps.
 
 pub mod abr;
 pub mod atlas;
 pub mod blend;
 pub mod file;
 pub mod footprint;
+pub mod imports;
 pub mod pack;
 #[cfg(test)]
 mod replay;

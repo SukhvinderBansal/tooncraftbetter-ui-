@@ -26,3 +26,4 @@ unicode-bidi = { version = "0.3", default-features = false, features = ["std", "
 unicode-script = "0.5"
 # SVG files taken in as path layers: the file read into shapes (no text, no pictures, no fonts).
 usvg = { version = "0.50", default-features = false }
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }

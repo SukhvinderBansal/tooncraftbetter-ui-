@@ -835,8 +835,8 @@ fn select_bar(
     open
 }
 
-/// Import: the system's file picker (projects, brushes, brush collections, `.abr` files, fonts,
-/// PSDs), then the files picked taken in under the progress sheet.
+/// Import: the system's file picker (projects, brushes, brush collections, other apps' brush files,
+/// fonts, PSDs), then the files picked taken in under the progress sheet.
 fn import(library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) {
     let endings = library::projects_import_endings();
     let Some(files) = rfd::FileDialog::new().add_filter("Projects, brushes, fonts and PSDs", &endings).pick_files()

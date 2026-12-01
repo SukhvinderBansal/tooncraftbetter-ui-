@@ -3357,6 +3357,7 @@ dependencies = [
  "harfrust",
  "i_overlay",
  "miniz_oxide 0.8.9",
+ "roxmltree",
  "serde_json",
  "ttf-parser",
  "unicode-bidi",

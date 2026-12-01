@@ -266,7 +266,7 @@ fn tip(entry: &[u8], subversion: u16) -> Option<Tip> {
 /// Grey values `width` × `height` scaled down to fit [`MOST_PICTURE_SIDE`] each way, keeping
 /// their shape (each way by a Catmull-Rom cubic widened by the scale, as smoothly as the reference
 /// shrinks them); as they are when they already fit.
-fn fit(width: usize, height: usize, grey: Vec<u8>) -> (usize, usize, Vec<u8>) {
+pub(crate) fn fit(width: usize, height: usize, grey: Vec<u8>) -> (usize, usize, Vec<u8>) {
     let most = MOST_PICTURE_SIDE;
     if (width <= most && height <= most) || width == 0 || height == 0 || grey.len() < width * height {
         return (width, height, grey);

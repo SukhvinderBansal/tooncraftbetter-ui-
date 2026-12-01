@@ -268,6 +268,9 @@ pub struct SymbolPictures {
     ready: HashMap<Id, Made>,
     drawn: HashMap<Id, (i64, Raster)>,
     given: bool,
+    /// The symbol clip open for drawing in, as it shows inside itself (nothing): what symbol layers
+    /// showing it find in its place while its frame is made (see [`Project::show_symbols`]).
+    open: Option<Symbol>,
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
@@ -307,20 +310,25 @@ impl SymbolPictures {
         self.drawn.clear();
     }
 
-    /// Takes in what `made` (a copy of these, given to [`Project::show_symbols`] on a copy of the
+    /// Takes in what `made` (a copy of these, given to [`Project::make_symbols`] on a copy of the
     /// project, with nothing forgotten here since) made away from the project: the clips' frames
     /// drawn, and the pictures the shown clip's symbol layers were given, for the next
     /// [`Project::show_kept_symbols`] to give where they still fit; with `layers_drawn` (nothing
-    /// shown changed since the copy was taken) its keyed path and text layers' pictures too.
-    pub fn take_made(&mut self, made: SymbolPictures, layers_drawn: bool) {
+    /// shown changed since the copy was taken) its keyed path and text layers' pictures too. What
+    /// they take the place of comes back, to let go of where it costs nothing (it can be large).
+    pub fn take_made(&mut self, made: SymbolPictures, layers_drawn: bool) -> SymbolPictures {
         // (they began as a copy of these: what they hold now is the newer)
-        self.frames = made.frames;
+        let old = SymbolPictures {
+            frames: std::mem::replace(&mut self.frames, made.frames),
+            ready: std::mem::replace(&mut self.ready, made.ready),
+            drawn: std::mem::replace(&mut self.drawn, if layers_drawn { made.drawn } else { HashMap::new() }),
+            ..SymbolPictures::default()
+        };
         self.frames_bytes = made.frames_bytes;
         self.frames_peak = self.frames_peak.max(made.frames_peak);
         self.pass = self.pass.max(made.pass);
-        self.ready = made.ready;
-        self.drawn = if layers_drawn { made.drawn } else { HashMap::new() };
         self.given = true;
+        old
     }
 
     /// Clip `clip`'s frame `frame` as drawn, if it is kept (marked read by this pass).
@@ -731,6 +739,8 @@ pub(crate) fn show_drawing(
 ) {
     // (the shown clip's own layers, not those of clips drawn inside it)
     let top = chain.len() == 1;
+    // (a clip of nothing in the open clip's place: no heap of its own to copy)
+    let open = pictures.open.clone();
     for l in d.layers.iter_mut() {
         // (a project being read past its memory's limit or its time: the rest drawn when shown)
         if stop_drawing() {
@@ -738,7 +748,10 @@ pub(crate) fn show_drawing(
         }
         show_layer_at(l, local, pictures, top);
         let Some(u) = l.symbol.as_ref() else { continue };
-        let found = symbols.iter().find(|s| s.clip.id == u.clip);
+        let found = match open.as_ref() {
+            Some(open) if open.clip.id == u.clip => Some(open),
+            _ => symbols.iter().find(|s| s.clip.id == u.clip),
+        };
         let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
         let want = (u.clip, at, canvas);
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
@@ -978,21 +991,7 @@ impl Project {
     /// Gives every symbol layer showing at frame `frame` of scene `scene` (or, with `symbol`, of
     /// that symbol clip) the picture of its clip's frame there.
     pub fn show_symbols(&mut self, scene: usize, symbol: Option<Id>, frame: u32, pictures: &mut SymbolPictures) {
-        if pictures.ids != self.file {
-            pictures.ids = self.file.clone();
-        }
-        pictures.videos.clone_from(&self.videos);
-        pictures.wait = false;
-        pictures.pending = false;
-        // a pass making pictures keeps those it gives the shown clip (see `take_made`), and starts
-        // with the frames kept trimmed (a pass giving only what is made reads them as they are)
-        if !pictures.only_kept {
-            pictures.trim_frames();
-            pictures.pass += 1;
-            pictures.ready.clear();
-            pictures.drawn.clear();
-            pictures.given = false;
-        }
+        self.prepare_pass(pictures);
         match symbol {
             None => {
                 let canvas = (self.width, self.height);
@@ -1002,17 +1001,58 @@ impl Project {
                 }
             }
             Some(id) => {
-                let Some(i) = self.symbols.iter().position(|s| s.clip.id == id) else { return };
-                // taken out while it changes: inside itself it shows nothing
-                let Some(s) = self.symbols.get_mut(i) else { return };
-                let canvas = (s.width, s.height);
-                let mut clip = std::mem::replace(&mut s.clip, empty_clip(id));
-                show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
-                if let Some(s) = self.symbols.get_mut(i) {
+                if let Some(clip) = self.open_symbol_shown(id, frame, pictures)
+                    && let Some(s) = self.symbol_mut(id)
+                {
                     s.clip = clip;
                 }
             }
         }
+    }
+
+    /// [`Project::show_symbols`] on a copy of the project drawn away from it, whose pictures are
+    /// given back by [`SymbolPictures::take_made`]: an open symbol clip's own layers are left as
+    /// they are, so its symbols' list (shared with the project's) is only read, never copied.
+    pub fn make_symbols(&mut self, scene: usize, symbol: Option<Id>, frame: u32, pictures: &mut SymbolPictures) {
+        match symbol {
+            None => self.show_symbols(scene, None, frame, pictures),
+            Some(id) => {
+                self.prepare_pass(pictures);
+                let _ = self.open_symbol_shown(id, frame, pictures);
+            }
+        }
+    }
+
+    /// What a pass starts with: the file's ids and videos as the project has them; one making
+    /// pictures keeps those it gives the shown clip (see `take_made`), and starts with the frames
+    /// kept trimmed (a pass giving only what is made reads them as they are).
+    fn prepare_pass(&self, pictures: &mut SymbolPictures) {
+        if pictures.ids != self.file {
+            pictures.ids = self.file.clone();
+        }
+        pictures.videos.clone_from(&self.videos);
+        pictures.wait = false;
+        pictures.pending = false;
+        if !pictures.only_kept {
+            pictures.trim_frames();
+            pictures.pass += 1;
+            pictures.ready.clear();
+            pictures.drawn.clear();
+            pictures.given = false;
+        }
+    }
+
+    /// Symbol clip `id` (open), a copy of it with its symbol layers given their pictures at
+    /// `frame`: inside itself it shows nothing (a symbol layer showing it finds a clip of nothing in
+    /// its place, as when it was taken out while it changed).
+    fn open_symbol_shown(&self, id: Id, frame: u32, pictures: &mut SymbolPictures) -> Option<Clip> {
+        let s = self.symbol(id)?;
+        let canvas = (s.width, s.height);
+        let mut clip = s.clip.clone();
+        pictures.open = Some(Symbol { clip: empty_clip(id), width: s.width, height: s.height });
+        show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
+        pictures.open = None;
+        Some(clip)
     }
 
     /// [`Project::show_symbols`] giving only pictures made already (by [`SymbolPictures::take_made`]

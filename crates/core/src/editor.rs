@@ -887,6 +887,9 @@ pub struct Editor {
     kept: frame_work::Kept,
     /// The pictures of symbol clips' frames made for the symbol layers shown.
     symbol_pictures: tooncraft_engine::symbol::SymbolPictures,
+    /// The symbols' pictures a frame's made ones took the place of: let go of once the session is
+    /// (see [`Editor::take_let_go`]).
+    let_go: Option<tooncraft_engine::symbol::SymbolPictures>,
     /// Settings' symbol context (the clips a symbol was entered from, drawn behind it): shown,
     /// and how strongly; and its picture, made when it is first drawn.
     symbol_context: (bool, f32),
@@ -1094,6 +1097,7 @@ impl Editor {
             entered: Vec::new(),
             kept: frame_work::Kept::default(),
             symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default(),
+            let_go: None,
             symbol_context: (true, 0.5),
             context_picture: None,
             clip_library: clip_library::LibraryState::default(),

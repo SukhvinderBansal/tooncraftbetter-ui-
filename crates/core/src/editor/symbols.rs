@@ -150,6 +150,12 @@ impl Editor {
         }
     }
 
+    /// The symbols' pictures a frame's made ones took the place of, to let go of with the session
+    /// let go.
+    pub(crate) fn take_let_go(&mut self) -> Option<tooncraft_engine::symbol::SymbolPictures> {
+        self.let_go.take()
+    }
+
     /// What the symbol clips' frames kept take.
     pub(crate) fn symbol_frames_memory(&mut self) -> tooncraft_engine::symbol::FramesMemory {
         self.symbol_pictures.frames_memory()

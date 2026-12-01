@@ -69,10 +69,12 @@ pub(crate) struct FrameWork {
 }
 
 /// What the frame's symbols, effects and symbol context are made from: a copy of the project's
-/// part the frame shows (its open scene as the only one), and the pictures kept so far.
+/// part the frame shows (its open scene as the only one; its symbol clips shared with the
+/// project's), and the pictures kept so far. The copy is let go of once they are made, with the
+/// session let go.
 #[derive(Debug)]
 struct Pictures {
-    project: Project,
+    project: Option<Project>,
     open: Option<Id>,
     frame: u32,
     canvas: (u32, u32),
@@ -98,17 +100,21 @@ impl FrameWork {
     pub(crate) fn run(&mut self) {
         if let Some(p) = self.pictures.as_mut() {
             let Pictures { project, open, frame, canvas, symbols, effects, context, made_context } = p;
-            if let Some(pictures) = symbols.as_mut() {
-                project.show_symbols(0, *open, *frame, pictures);
+            if let Some(project) = project.as_mut() {
+                if let Some(pictures) = symbols.as_mut() {
+                    project.make_symbols(0, *open, *frame, pictures);
+                }
+                if let Some((cache, cap)) = effects.as_mut()
+                    && let Some(clip) = open_clip_of(project, 0, *open)
+                {
+                    cache.update(clip, *frame, *cap, &project.file);
+                }
+                if let Some(entered) = context.as_ref() {
+                    *made_context = context_picture(project, entered, 0, *canvas);
+                }
             }
-            if let Some((cache, cap)) = effects.as_mut()
-                && let Some(clip) = open_clip_of(project, 0, *open)
-            {
-                cache.update(clip, *frame, *cap, &project.file);
-            }
-            if let Some(entered) = context.as_ref() {
-                *made_context = context_picture(project, entered, 0, *canvas);
-            }
+            // (let go of here, not while the session is held)
+            *project = None;
         }
         if let Some(w) = self.liquify.as_mut() {
             w.run();
@@ -159,7 +165,7 @@ impl Editor {
         let context = self.context_wanted();
         if (symbols || effects || context) && !reused {
             work.pictures = Some(Pictures {
-                project: self.project.frame_copy(self.scene),
+                project: Some(self.project.frame_copy(self.scene)),
                 open: self.open_symbol(),
                 frame: self.frame,
                 canvas: self.canvas_size(),
@@ -192,7 +198,7 @@ impl Editor {
             if let Some(made) = p.symbols.filter(|_| kept.symbols == self.kept.symbols) {
                 // keyed paths and text drawn for the copy fit the project only while nothing it
                 // shows changed
-                self.symbol_pictures.take_made(made, shown == self.shown_revision);
+                self.let_go = Some(self.symbol_pictures.take_made(made, shown == self.shown_revision));
             }
             if let Some((cache, _)) = p.effects.filter(|_| kept.effects == self.kept.effects) {
                 self.effects = cache;

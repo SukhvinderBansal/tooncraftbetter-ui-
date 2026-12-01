@@ -1435,6 +1435,10 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
     st.drawn = if current { revision } else { revision.wrapping_sub(1) };
     g.took += taken;
     g.worked = worked;
+    // what the made pictures took the place of, let go of with the session let go
+    let replaced = st.editor.take_let_go();
+    drop(st);
+    drop(replaced);
     Some((g, current))
 }
 

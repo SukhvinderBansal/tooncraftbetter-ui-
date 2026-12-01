@@ -781,6 +781,68 @@ pub fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
     true
 }
 
+/// A project's symbol clips: shared between copies of the project (a frame drawn away from it,
+/// an undo step) until one of them changes them, which then takes a list of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Symbols(std::sync::Arc<Vec<Symbol>>);
+
+impl std::ops::Deref for Symbols {
+    type Target = Vec<Symbol>;
+
+    fn deref(&self) -> &Vec<Symbol> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Symbols {
+    fn deref_mut(&mut self) -> &mut Vec<Symbol> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for Symbols {
+    fn eq(&self, other: &Symbols) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl From<Vec<Symbol>> for Symbols {
+    fn from(list: Vec<Symbol>) -> Symbols {
+        Symbols(std::sync::Arc::new(list))
+    }
+}
+
+impl FromIterator<Symbol> for Symbols {
+    fn from_iter<I: IntoIterator<Item = Symbol>>(iter: I) -> Symbols {
+        Symbols::from(iter.into_iter().collect::<Vec<Symbol>>())
+    }
+}
+
+impl IntoIterator for Symbols {
+    type Item = Symbol;
+    type IntoIter = std::vec::IntoIter<Symbol>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::try_unwrap(self.0).unwrap_or_else(|shared| (*shared).clone()).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Symbols {
+    type Item = &'a Symbol;
+    type IntoIter = std::slice::Iter<'a, Symbol>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl Symbols {
+    /// Whether `other` is the same list, shared (neither changed since one was copied).
+    pub fn shares(&self, other: &Symbols) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A project: its name, canvas size and scenes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
@@ -789,7 +851,7 @@ pub struct Project {
     pub height: u32,
     pub scenes: Vec<Clip>,
     /// Its symbol clips (each with its own canvas), shown by symbol layers.
-    pub symbols: Vec<Symbol>,
+    pub symbols: Symbols,
     /// Its sound files, placed along the frames by sound rows.
     pub sounds: Vec<Sound>,
     /// Its videos, shown by video rows in their own clips.
@@ -836,7 +898,7 @@ impl Project {
     /// What drawing a frame of scene `scene` (or of a symbol clip) needs, to draw it away from the
     /// project: that scene alone (as the copy's only one), the symbol clips, the videos and the
     /// file's ids; its sounds, folders, guides and other scenes left out. Cheap: pictures share
-    /// their tiles, videos their bytes.
+    /// their tiles, videos their bytes, the symbol clips their list.
     pub fn frame_copy(&self, scene: usize) -> Project {
         Project {
             name: String::new(),
@@ -887,7 +949,7 @@ impl Project {
             width: width.clamp(MIN_SIDE, MAX_SIDE),
             height: height.clamp(MIN_SIDE, MAX_SIDE),
             scenes: Vec::new(),
-            symbols: Vec::new(),
+            symbols: Symbols::default(),
             sounds: Vec::new(),
             videos: Vec::new(),
             folders: Vec::new(),

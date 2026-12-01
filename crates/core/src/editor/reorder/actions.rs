@@ -2,10 +2,12 @@
 //! the timeline, Lock (or Unlock), Duplicate and Delete for a layer of the Layers panel, Rename,
 //! Duplicate and Delete for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
 //! [`super::SWIPE_STRIP`], the actions come out to their full width and stay; a tap on one runs it
-//! and the row slides back. In the Layers panel and the scenes popover one row shows its actions at
-//! a time, a press anywhere else in a list only sending it back; the timeline's rows stay out
-//! together, through presses elsewhere (another row picked, a tool, the canvas, the frames), until
-//! one is swiped back to the right or one of its actions is tapped.
+//! and the row slides back. While its actions show, the row itself takes no other press: one on it
+//! (beside its actions) only sends it back. In the Layers panel and the scenes popover one row
+//! shows its actions at a time, a press anywhere else in a list only sending it back; the
+//! timeline's rows stay out together, through presses elsewhere (another row picked, a tool, the
+//! canvas, the frames), until one is pressed, swiped back to the right or one of its actions is
+//! tapped.
 
 use tooncraft_engine::project::Id;
 
@@ -168,9 +170,9 @@ impl Editor {
 
     /// A press on row `index` (as it shows) of `list` at `at` across, the list `width` wide, while
     /// rows' actions show: on one of the pressed row's actions it runs (that row alone) and the row
-    /// slides back. Elsewhere a row of a list that shows them one at a time goes back (the press
-    /// taken by that alone), and the timeline's rows stay out (the press going on as any). True
-    /// when the press was taken so.
+    /// slides back; elsewhere on that row it only slides back. A press on another row sends back
+    /// a row of a list that shows them one at a time (the press taken by that alone), and leaves
+    /// the timeline's rows out (the press going on as any). True when the press was taken so.
     pub(super) fn swipe_press(&mut self, list: LayerList, index: usize, at_x: f32, width: f32, now: f64) -> bool {
         let pressed = self.list_items(list).get(index).map(|i| i.id);
         let on = self.reveals.iter().copied().find(|r| r.open() && r.list == list && Some(r.id) == pressed);
@@ -178,14 +180,14 @@ impl Editor {
             let acts = self.swipe_acts(r.list, r.id);
             let reach = acts.len() as f32 * SWIPE_BUTTON;
             let left = width - reach;
+            self.close_swipes_of(now, |o| (o.list, o.id) == (r.list, r.id));
             if at_x >= left && at_x <= width {
-                self.close_swipes_of(now, |o| (o.list, o.id) == (r.list, r.id));
                 let k = ((at_x - left) / SWIPE_BUTTON) as usize;
                 if let Some(a) = acts.get(k.min(acts.len().saturating_sub(1))) {
                     self.run_swipe(r.list, r.id, *a);
                 }
-                return true;
             }
+            return true;
         }
         if self.reveals.iter().any(|r| r.open() && !Self::several_out(r.list)) {
             self.close_swipes_of(now, |r| !Self::several_out(r.list));
@@ -333,14 +335,17 @@ mod tests {
         assert!(!e.list_press(LayerList::Rows, 2, Vec2::new(299.0, 10.0), 300.0, 400.0, 9.0));
         assert_eq!(rows(&e).len(), n - 1);
         assert_eq!(out(&mut e, 10.0), vec![(0, -2.0 * SWIPE_BUTTON)]);
-        // the first swiped back to the right: its actions go back, nothing more selected
+        // the first pressed beside its actions (or swiped back to the right from there): they go
+        // back, the press taken by that alone (nothing more selected, nothing picked)
         let beside = e.secondary_rows.clone();
-        assert!(e.list_press(LayerList::Rows, 0, Vec2::new(60.0, 10.0), 300.0, 400.0, 10.0));
+        let picked = e.layer;
+        assert!(!e.list_press(LayerList::Rows, 0, Vec2::new(60.0, 10.0), 300.0, 400.0, 10.0));
         for k in 1..=4 {
             e.list_move(Vec2::new(60.0 + 15.0 * k as f32, 10.0), 10.0 + 0.01 * k as f64);
         }
-        e.list_release(10.05);
+        assert!(!e.list_release(10.05));
         assert_eq!(e.secondary_rows, beside);
+        assert_eq!(e.layer, picked);
         assert!(out(&mut e, 11.0).is_empty());
         // the Layers panel's rows show theirs one at a time, a press elsewhere sending them back
         assert!(e.add_drawing_layer());
@@ -350,6 +355,35 @@ mod tests {
         // a short swipe left goes back by itself
         swipe_left(&mut e, LayerList::Rows, 0, 40.0, 10.0);
         assert!(e.swipe_view(10.1).is_none());
+    }
+
+    #[test]
+    fn a_press_on_a_row_beside_its_actions_only_sends_it_back() {
+        let mut e = editor();
+        let shown = |e: &mut Editor, list: LayerList, t: f64| {
+            e.swipe_views(t).iter().filter(|v| v.list == list).map(|v| (v.index, v.offset)).collect::<Vec<_>>()
+        };
+        // two timeline rows out together
+        swipe_left(&mut e, LayerList::Rows, 0, 150.0, 0.0);
+        swipe_left(&mut e, LayerList::Rows, 1, 150.0, 1.0);
+        let full = -2.0 * SWIPE_BUTTON;
+        assert_eq!(shown(&mut e, LayerList::Rows, 2.0), vec![(0, full), (1, full)]);
+        // a tap on the second beside its actions (before its eye): it goes back alone, the tap
+        // neither picks it nor opens its menu
+        let (picked, n) = (e.layer, rows(&e).len());
+        assert!(!e.list_press(LayerList::Rows, 1, Vec2::new(40.0, 10.0), 300.0, 400.0, 3.0));
+        assert!(!e.list_release(3.05));
+        assert_eq!((e.layer, rows(&e).len()), (picked, n));
+        assert!(e.swipe_views(3.1).iter().any(|v| v.index == 1 && v.animating));
+        assert_eq!(shown(&mut e, LayerList::Rows, 4.0), vec![(0, full)]);
+        // the same in the Layers panel: the layer stays, its actions go back
+        assert!(e.add_drawing_layer());
+        swipe_left(&mut e, LayerList::DrawingLayers, 0, 150.0, 5.0);
+        assert_eq!(shown(&mut e, LayerList::DrawingLayers, 6.0), vec![(0, -3.0 * SWIPE_BUTTON)]);
+        let layers = e.drawing_layers().len();
+        assert!(!e.list_press(LayerList::DrawingLayers, 0, Vec2::new(40.0, 10.0), 300.0, 400.0, 6.0));
+        assert_eq!(e.drawing_layers().len(), layers);
+        assert!(shown(&mut e, LayerList::DrawingLayers, 7.0).is_empty());
     }
 
     #[test]

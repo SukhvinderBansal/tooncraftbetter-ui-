@@ -14,6 +14,8 @@ pub mod blend;
 pub mod file;
 pub mod footprint;
 pub mod pack;
+#[cfg(test)]
+mod replay;
 pub mod smoothing;
 pub mod stroke;
 pub mod textures;

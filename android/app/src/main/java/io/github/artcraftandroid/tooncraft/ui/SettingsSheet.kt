@@ -66,6 +66,8 @@ import io.github.artcraftandroid.tooncraft.core.SettingsOutcome
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.core.settingsSizes
 import io.github.artcraftandroid.tooncraft.core.settingsTabs
+import io.github.artcraftandroid.tooncraft.core.SliderDrag
+import io.github.artcraftandroid.tooncraft.core.sliderDrag
 
 /** The sheet's colours, the theme's; its places, measured on the reference. */
 private object SettingsLook {
@@ -229,28 +231,37 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
     Box(Modifier.offset(20.dp, (top + 32.5f - 22f).dp).size(300.dp, 44.dp), contentAlignment = Alignment.CenterStart) {
         S("Settings", 34f, rgb(t.foreground), FontWeight.Bold)
     }
-    settingsTabs().forEachIndexed { i, info ->
-        val y = top + k.TABS_TOP + i * k.TAB_ROW
-        val on = info.tab == tab
-        Box(
-            Modifier.offset(19.dp, y.dp).size(176.dp, k.TAB_ROW.dp)
-                .background(if (on) k.tabChip else Color.Transparent, RoundedCornerShape(8.dp))
-                .tap {
-                    if (!on) {
-                        s.setSettingsTab(info.tab)
-                        tab = info.tab
-                        picker = null
-                        curve = false
-                        vm.settingsChanged(s)
+    // the tabs, in a column that scrolls when a short screen has less room than they take (10
+    // left under the last)
+    val tabsTop = top + k.TABS_TOP
+    Box(Modifier.offset(0.dp, tabsTop.dp).size(k.CONTENT_X.dp, (h - tabsTop).coerceAtLeast(0f).dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            settingsTabs().forEach { info ->
+                val on = info.tab == tab
+                Box(Modifier.size(k.CONTENT_X.dp, k.TAB_ROW.dp)) {
+                    Box(
+                        Modifier.offset(19.dp, 0.dp).size(176.dp, k.TAB_ROW.dp)
+                            .background(if (on) k.tabChip else Color.Transparent, RoundedCornerShape(8.dp))
+                            .tap {
+                                if (!on) {
+                                    s.setSettingsTab(info.tab)
+                                    tab = info.tab
+                                    picker = null
+                                    curve = false
+                                    vm.settingsChanged(s)
+                                }
+                            },
+                    )
+                    val colour = if (on) rgb(t.selectedForeground) else k.tabOff
+                    At(44f - 20f, k.TAB_ROW / 2f - 20f, 40f, 40f) {
+                        Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) k.tabChip else rgb(t.background3)) }
                     }
-                },
-        )
-        val colour = if (on) rgb(t.selectedForeground) else k.tabOff
-        At(44f - 20f, y + k.TAB_ROW / 2f - 20f, 40f, 40f) {
-            Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) k.tabChip else rgb(t.background3)) }
-        }
-        Box(Modifier.offset(74.5f.dp, y.dp).size(140.dp, k.TAB_ROW.dp), contentAlignment = Alignment.CenterStart) {
-            S(info.label, 19f, colour, FontWeight.SemiBold)
+                    Box(Modifier.offset(74.5f.dp, 0.dp).size(140.dp, k.TAB_ROW.dp), contentAlignment = Alignment.CenterStart) {
+                        S(info.label, 19f, colour, FontWeight.SemiBold)
+                    }
+                }
+            }
+            Box(Modifier.height(10.dp))
         }
     }
     val shownAlert = alert
@@ -262,7 +273,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         val contentH = (h - contentTop).coerceAtLeast(0f)
         val shown = picker
         if (shown != null) {
-            Picker(s, vm, shown, k.CARD_X, contentTop, cardW) { picker = null }
+            Picker(s, vm, shown, k.CARD_X, contentTop, cardW, contentH) { picker = null }
         } else {
             val page = remember(vm.version, tab) { s.settingsPage(tab) }
             val scroll = rememberScrollState()
@@ -276,7 +287,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
                 Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
                     page.cards.forEachIndexed { n, card ->
                         if (n > 0) Box(Modifier.height(gap.dp))
-                        Card(s, vm, card, onPicker = { picker = it }, onCurve = { curve = true }, onOutcome = onOutcome)
+                        Card(s, vm, card, onPicker = { picker = it }, onCurve = { curve = true }, onOutcome = onOutcome, canScroll = { scroll.maxValue > 0 })
                     }
                     Box(Modifier.height(20.dp))
                 }
@@ -301,7 +312,7 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
 
 /** One card: its parts (a title, or a line and a title) and rows. */
 @Composable
-private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit) {
+private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit, canScroll: () -> Boolean) {
     val k = SettingsLook
     val sizes = settingsSizes()
     Column(Modifier.fillMaxWidth().height(card.height.dp).background(k.card, RoundedCornerShape(10.dp))) {
@@ -317,19 +328,20 @@ private fun Card(s: Session, vm: CanvasViewModel, card: SettingsCard, onPicker: 
                     }
                 }
             }
-            group.rows.forEach { row -> RowView(s, vm, row, onPicker, onCurve, onOutcome) }
+            group.rows.forEach { row -> RowView(s, vm, row, onPicker, onCurve, onOutcome, canScroll) }
         }
     }
 }
 
 /** One row of a card. */
 @Composable
-private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit) {
+private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker: (SettingsControl) -> Unit, onCurve: () -> Unit, onOutcome: (SettingsOutcome) -> Unit, canScroll: () -> Boolean) {
     val t = Look.theme
     val k = SettingsLook
     val inset = k.INSET
     val rowModifier = Modifier.fillMaxWidth().height(row.height.dp)
     val control by rememberUpdatedState(row.control)
+    val scrolls by rememberUpdatedState(canScroll)
     when (val kind = row.kind) {
         is SettingsKind.Slider -> {
             var dragging by remember { mutableStateOf(false) }
@@ -344,17 +356,38 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                     Modifier.fillMaxSize().pointerInput(Unit) {
                         val x0 = (inset + k.THUMB) * density
                         fun at(x: Float) = ((x - x0) / (size.width - 2 * x0).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        fun set(x: Float) {
+                            s.settingsSlider(control, at(x))
+                            vm.settingsChanged(s)
+                        }
+                        // a press waits for the way it goes (the core's rule, as the Properties
+                        // cards' sliders): up or down, the cards scroll (it is left to them, the
+                        // value kept); across, the knob follows the finger; let go before either,
+                        // a tap: the knob goes there
                         awaitEachGesture {
                             val down = awaitFirstDown()
-                            dragging = true
-                            s.settingsSlider(control, at(down.position.x))
-                            vm.settingsChanged(s)
-                            drag(down.id) {
-                                s.settingsSlider(control, at(it.position.x))
-                                vm.settingsChanged(s)
-                                it.consume()
+                            var way = SliderDrag.UNDECIDED
+                            try {
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (way == SliderDrag.UNDECIDED) set(down.position.x)
+                                        break
+                                    }
+                                    if (way == SliderDrag.UNDECIDED) {
+                                        val d = change.position - down.position
+                                        way = sliderDrag(d.x / density, d.y / density, scrolls())
+                                        if (way == SliderDrag.SCROLL) break
+                                    }
+                                    if (way == SliderDrag.SLIDER) {
+                                        dragging = true
+                                        set(change.position.x)
+                                        change.consume()
+                                    }
+                                }
+                            } finally {
+                                dragging = false
                             }
-                            dragging = false
                         }
                     },
                 ) {
@@ -504,30 +537,32 @@ private fun FieldRow(s: Session, vm: CanvasViewModel, row: SettingsItem, kind: S
 
 /** A choice row's list pushed over the cards: a way back, then its items. */
 @Composable
-private fun Picker(s: Session, vm: CanvasViewModel, control: SettingsControl, left: Float, top: Float, width: Float, onBack: () -> Unit) {
+private fun Picker(s: Session, vm: CanvasViewModel, control: SettingsControl, left: Float, top: Float, width: Float, height: Float, onBack: () -> Unit) {
     val t = Look.theme
     val k = SettingsLook
     val choices = remember(vm.version, control) { s.settingsChoices(control) }
-    Row(
-        Modifier.offset(left.dp, top.dp).size(120.dp, 44.dp).tap(onBack),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Canvas(Modifier.size(24.dp, 40.dp)) { drawIcon(Icon.BACK, k.back, rgb(t.background3)) }
-        S(choices.back, 17f, k.back)
-    }
-    choices.items.forEachIndexed { i, item ->
-        val y = top + 44f + i * (k.PICKER_ROW + 1f)
-        val on = choices.chosen == i.toUInt()
-        Box(
-            Modifier.offset(left.dp, y.dp).size(width.dp, k.PICKER_ROW.dp).background(if (on) k.pickerSelected else rgb(t.background3))
-                .clickable {
-                    s.settingsChoose(control, i.toUInt())
-                    vm.settingsChanged(s)
-                    onBack()
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) { Box(Modifier.padding(start = 16.dp)) { S(item, 16f, rgb(t.text)) } }
-        Box(Modifier.offset(left.dp, (y + k.PICKER_ROW).dp).size(width.dp, 1.dp).background(rgb(t.background4)))
+    // the way back and the items scroll together when the list is longer than the room
+    Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.coerceAtLeast(0f).dp)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Row(Modifier.size(120.dp, 44.dp).tap(onBack), verticalAlignment = Alignment.CenterVertically) {
+                Canvas(Modifier.size(24.dp, 40.dp)) { drawIcon(Icon.BACK, k.back, rgb(t.background3)) }
+                S(choices.back, 17f, k.back)
+            }
+            choices.items.forEachIndexed { i, item ->
+                val on = choices.chosen == i.toUInt()
+                Box(
+                    Modifier.size(width.dp, k.PICKER_ROW.dp).background(if (on) k.pickerSelected else rgb(t.background3))
+                        .clickable {
+                            s.settingsChoose(control, i.toUInt())
+                            vm.settingsChanged(s)
+                            onBack()
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) { Box(Modifier.padding(start = 16.dp)) { S(item, 16f, rgb(t.text)) } }
+                Box(Modifier.size(width.dp, 1.dp).background(rgb(t.background4)))
+            }
+            Box(Modifier.height(10.dp))
+        }
     }
 }
 

@@ -83,6 +83,12 @@ pub struct ExportUi {
 
 impl ExportUi {
     /// Opens the page on the project as it is.
+    /// How far the cards are scrolled (for tests).
+    #[cfg(test)]
+    pub(crate) fn scrolled(&self) -> f32 {
+        self.scroll
+    }
+
     pub fn open(&mut self, session: &Session) {
         session.export_open();
         self.opened();
@@ -459,7 +465,10 @@ fn tabs(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, sc
 
 fn cards(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, page: &ExportPage, column: Rect) {
     let most = (page.height - column.height() + 80.0).max(0.0);
-    if ui.rect_contains_pointer(column) {
+    // the wheel over the cards (the page's own sink lies over its layer, so the pointer is checked
+    // against the column itself), not while the progress or an alert shows
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| column.contains(at));
+    if over && st.running.is_none() && st.alert.is_none() {
         st.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
     st.scroll = st.scroll.clamp(0.0, most);

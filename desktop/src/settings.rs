@@ -11,6 +11,8 @@ use tooncraft_core::{
 
 use crate::icons::{self, Icon};
 use crate::ui::{bold, c, semibold};
+use tooncraft_core::chrome::cards::{SliderDrag, slider_drag};
+use tooncraft_core::chrome::scroll_within;
 
 /// The sheet's top (below the screen's top), its corners, the tabs' column and the cards' place.
 const SHEET_TOP: f32 = 54.0;
@@ -35,6 +37,28 @@ const CURVE_RESET_OUT: f32 = 5.5;
 const CURVE_REACH: f32 = 14.0;
 /// A slider thumb's radius at rest.
 const THUMB: f32 = 6.0;
+/// How far the sheet is pulled down (by its title, or by its tabs or cards from their top) before
+/// it closes when let go, and the room left under the last tab.
+const PULL_TO_CLOSE: f32 = 80.0;
+const TABS_BOTTOM: f32 = 10.0;
+
+/// The sheet's parts that scroll: the tabs' column and the right side (the cards, or a pushed list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Tabs,
+    Cards,
+}
+
+/// A press in a part that scrolls, kept between frames: where it went down and was last, and the way
+/// it goes (the core's `slider_drag`: up or down scrolls the part, or pulls the sheet down from its
+/// top; across is a slider's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SheetPress {
+    part: Part,
+    start: Pos2,
+    last: Pos2,
+    way: SliderDrag,
+}
 
 /// The sheet's own state between frames.
 #[derive(Default)]
@@ -46,7 +70,12 @@ pub struct SettingsUi {
     picker: Option<SettingsControl>,
     curve: bool,
     scroll: f32,
+    /// How far the tabs' column and a pushed list are scrolled.
+    tabs_scroll: f32,
+    list_scroll: f32,
     pull: f32,
+    /// A press in the tabs or the right side, which may scroll them or pull the sheet.
+    press: Option<SheetPress>,
     dragging: Option<SettingsControl>,
     /// A field being typed into, with its text.
     editing: Option<(SettingsControl, String)>,
@@ -98,6 +127,12 @@ impl SettingsUi {
     #[cfg(test)]
     pub(crate) fn showing(&self) -> (bool, bool, Option<String>) {
         (self.confirm.is_some(), self.working.is_some(), self.notice.as_ref().map(|n| n.0.clone()))
+    }
+
+    /// How far the chosen tab's cards, the tabs' column and a pushed list are scrolled (for tests).
+    #[cfg(test)]
+    pub(crate) fn scrolled(&self) -> (f32, f32, f32) {
+        (self.scroll, self.tabs_scroll, self.list_scroll)
     }
 
     /// The title of the alert shown, if any.
@@ -193,6 +228,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect) 
             st.curve_menu = None;
         } else if st.picker.is_some() || st.curve {
             st.picker = None;
+            st.list_scroll = 0.0;
             st.curve = false;
         } else {
             session.settings_stop_recording();
@@ -250,52 +286,65 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     if pull.dragged() {
         st.pull += pull.drag_delta().y;
     } else if pull.drag_stopped() {
-        if st.pull > 80.0 {
+        if st.pull > PULL_TO_CLOSE {
             return false;
         }
         st.pull = 0.0;
     }
     let x = screen.left();
     text(&p, pos2(x + 20.0, top + 32.5), Align2::LEFT_CENTER, "Settings", bold(34.0), theme().foreground);
-    for (i, t) in settings_tabs().iter().enumerate() {
-        let y = top + TABS_TOP + i as f32 * TAB_ROW;
+    let card_x0 = x + CARD_X;
+    let card_x1 = screen.right() - CARD_RIGHT_GAP;
+    let content = Rect::from_min_max(pos2(card_x0, top + CARD_TOP), pos2(card_x1, sheet.bottom()));
+    let tabs_view = Rect::from_min_max(pos2(x, top + TABS_TOP), pos2(x + CONTENT_X, sheet.bottom()));
+    // a press in the tabs or the cards (nothing over the sheet): it may scroll them or pull the sheet
+    let free = st.alert.is_none() && st.confirm.is_none() && st.notice.is_none() && st.working.is_none();
+    if !watch_press(ui, st, free && !st.curve, [(Part::Tabs, tabs_view), (Part::Cards, content)]) {
+        return false;
+    }
+    let tabs = settings_tabs();
+    let tabs_height = tabs.len() as f32 * TAB_ROW + TABS_BOTTOM;
+    st.tabs_scroll = scroll_part(ui, st, Part::Tabs, tabs_view, st.tabs_scroll, tabs_height, free);
+    let pt = p.with_clip_rect(tabs_view);
+    for (i, t) in tabs.iter().enumerate() {
+        let y = tabs_view.top() + i as f32 * TAB_ROW - st.tabs_scroll;
         let on = t.tab == tab;
         let row = Rect::from_min_max(pos2(x + 19.0, y), pos2(x + 195.0, y + TAB_ROW));
+        if row.bottom() <= tabs_view.top() || row.top() >= tabs_view.bottom() {
+            continue;
+        }
         let under = if on { theme().chosen } else { theme().background3 };
         if on {
-            p.rect_filled(row, 8, c(theme().chosen));
+            pt.rect_filled(row, 8, c(theme().chosen));
         }
         let colour = if on { theme().selected_foreground } else { theme().tab_text };
         let icon = Rect::from_center_size(pos2(x + 44.0, y + TAB_ROW / 2.0), vec2(40.0, 40.0));
-        icons::draw_on(&p, icon, t.icon, c(colour), c(under));
-        text(&p, pos2(x + 74.5, y + TAB_ROW / 2.0), Align2::LEFT_CENTER, &t.label, semibold(19.0), colour);
-        if hit(ui, ui.scope_id().with(("settings tab", i)), row, Sense::click()).clicked() && !on {
+        icons::draw_on(&pt, icon, t.icon, c(colour), c(under));
+        text(&pt, pos2(x + 74.5, y + TAB_ROW / 2.0), Align2::LEFT_CENTER, &t.label, semibold(19.0), colour);
+        let tapped = hit(ui, ui.scope_id().with(("settings tab", i)), row.intersect(tabs_view), Sense::click());
+        if tapped.clicked() && !on {
             session.set_settings_tab(t.tab);
+            // the tabs' column stays where it was scrolled
+            let tabs_scroll = st.tabs_scroll;
             st.open(t.tab, false);
+            st.tabs_scroll = tabs_scroll;
         }
     }
     if st.curve {
         curve_page(ui, session, st, &p, Rect::from_min_max(pos2(x + CONTENT_X, top), sheet.max));
         return true;
     }
-    let card_x0 = x + CARD_X;
-    let card_x1 = screen.right() - CARD_RIGHT_GAP;
-    let content = Rect::from_min_max(pos2(card_x0, top + CARD_TOP), pos2(card_x1, sheet.bottom()));
     let pc = p.with_clip_rect(content);
     if let Some(control) = st.picker {
-        picker(ui, session, st, &pc, content, control);
+        picker(ui, session, st, &pc, content, control, free);
         return true;
     }
     let page = session.settings_page(tab);
-    let most = (page.height - content.height() + 20.0).max(0.0);
+    let height = page.height + 20.0;
     if std::mem::take(&mut st.to_fill) {
-        st.scroll = page.fill_top.unwrap_or(0.0).min(most);
+        st.scroll = scroll_within(page.fill_top.unwrap_or(0.0), height, content.height());
     }
-    if ui.rect_contains_pointer(content) {
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        st.scroll -= wheel;
-    }
-    st.scroll = st.scroll.clamp(0.0, most);
+    st.scroll = scroll_part(ui, st, Part::Cards, content, st.scroll, height, free);
     let mut y = content.top() - st.scroll;
     for (k, card) in page.cards.iter().enumerate() {
         let r = Rect::from_min_max(pos2(card_x0, y), pos2(card_x1, y + card.height));
@@ -305,6 +354,57 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
         y += card.height + tooncraft_core::settings_sizes().card_gap;
     }
     true
+}
+
+/// Follows the pointer's press over the sheet's scrolling `parts` (`free`: nothing lies over the
+/// sheet): a press begun in one is kept, the way it goes told once it has gone far enough (the
+/// core's `slider_drag`); let go with the sheet pulled down past [`PULL_TO_CLOSE`], false (it
+/// closes).
+fn watch_press(ui: &Ui, st: &mut SettingsUi, free: bool, parts: [(Part, Rect); 2]) -> bool {
+    let (pressed, down, at) =
+        ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
+    if pressed {
+        let part = at.filter(|_| free).and_then(|p| parts.iter().find(|(_, r)| r.contains(p)).map(|(k, _)| (*k, p)));
+        st.press = part.map(|(part, p)| SheetPress { part, start: p, last: p, way: SliderDrag::Undecided });
+    }
+    if let (Some(press), Some(q)) = (st.press.as_mut(), at)
+        && press.way == SliderDrag::Undecided
+    {
+        press.way = slider_drag(q.x - press.start.x, q.y - press.start.y, true);
+    }
+    if !down && st.press.take().is_some() {
+        if st.pull > PULL_TO_CLOSE {
+            return false;
+        }
+        st.pull = 0.0;
+    }
+    true
+}
+
+/// Scrolls `part` (`scroll` of its `content` tall, shown in `view`): by the wheel over it, and by a
+/// press begun in it going up or down, which at its top pulls the sheet down instead (as a sheet's
+/// list does). Returns the scroll, kept within the content.
+fn scroll_part(ui: &Ui, st: &mut SettingsUi, part: Part, view: Rect, scroll: f32, content: f32, free: bool) -> f32 {
+    let mut scroll = scroll;
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| view.contains(at));
+    if over && free {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    let at = ui.input(|i| i.pointer.interact_pos());
+    if let (Some(press), Some(q)) = (st.press.as_mut(), at)
+        && press.part == part
+    {
+        if press.way == SliderDrag::Scroll {
+            let dy = q.y - press.last.y;
+            if st.pull > 0.0 || (scroll <= 0.0 && dy > 0.0) {
+                st.pull = (st.pull + dy).max(0.0);
+            } else {
+                scroll -= dy;
+            }
+        }
+        press.last = q;
+    }
+    scroll_within(scroll, content, view.height())
 }
 
 fn draw_card(
@@ -364,7 +464,9 @@ fn draw_row(
             let ty = r.top() + 43.5;
             let response = area(ui, r, Sense::click_and_drag(), 0);
             let mut pos = position.clamp(0.0, 1.0);
-            if (response.dragged() || response.clicked())
+            // a press going up or down scrolls the cards (or pulls the sheet): the slider stays
+            let across = st.press.is_none_or(|p| p.way == SliderDrag::Slider);
+            if ((response.dragged() && across) || response.clicked())
                 && let Some(at) = response.interact_pointer_pos()
             {
                 pos = ((at.x - x0 - THUMB) / (x1 - x0 - 2.0 * THUMB).max(1.0)).clamp(0.0, 1.0);
@@ -527,9 +629,14 @@ fn picker(
     p: &egui::Painter,
     content: Rect,
     control: SettingsControl,
+    free: bool,
 ) {
     let (x0, x1) = (content.left(), content.right());
     let choices = session.settings_choices(control);
+    // the list scrolls when it is longer than the room (its way back with it)
+    let height = 44.0 + choices.items.len() as f32 * (PICKER_ROW + 1.0) + TABS_BOTTOM;
+    st.list_scroll = scroll_part(ui, st, Part::Cards, content, st.list_scroll, height, free);
+    let content = content.translate(vec2(0.0, -st.list_scroll));
     let head = Rect::from_min_size(content.min, vec2(content.width(), 44.0));
     icons::draw_on(
         p,
@@ -547,8 +654,9 @@ fn picker(
         theme().secondary_label,
     );
     let back = Rect::from_min_size(head.min, vec2(120.0, head.height()));
-    if hit(ui, ui.scope_id().with("settings back"), back, Sense::click()).clicked() {
+    if hit(ui, ui.scope_id().with("settings back"), back.intersect(p.clip_rect()), Sense::click()).clicked() {
         st.picker = None;
+        st.list_scroll = 0.0;
         return;
     }
     let mut y = head.bottom();
@@ -561,9 +669,10 @@ fn picker(
             [pos2(x0, row.bottom() + 0.5), pos2(x1, row.bottom() + 0.5)],
             Stroke::new(1.0, c(theme().background4)),
         );
-        if hit(ui, ui.scope_id().with(("settings pick", i)), row, Sense::click()).clicked() {
+        if hit(ui, ui.scope_id().with(("settings pick", i)), row.intersect(p.clip_rect()), Sense::click()).clicked() {
             session.settings_choose(control, i as u32);
             st.picker = None;
+            st.list_scroll = 0.0;
         }
         y += PICKER_ROW + 1.0;
     }

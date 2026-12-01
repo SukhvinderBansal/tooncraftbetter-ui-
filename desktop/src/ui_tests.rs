@@ -2419,6 +2419,20 @@ fn left_handed_the_colour_button_opens_the_colour_popover_on_the_screen_right_of
     }
 }
 
+/// The wheel turned `dy` points with the pointer at `at`.
+fn wheel_at(at: egui::Pos2, dy: f32) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
 /// Frames on a `w` × `h` screen with `events` fed one a frame, a sixtieth of a second apart (a
 /// phone's touch screen at 60 Hz).
 fn feed_60(ctx: &egui::Context, (w, h): (f32, f32), events: Vec<egui::Event>, mut run: impl FnMut(&mut egui::Ui)) {
@@ -2435,6 +2449,199 @@ fn feed_60(ctx: &egui::Context, (w, h): (f32, f32), events: Vec<egui::Event>, mu
         };
         ctx.run_ui(raw, |ui| run(ui)).textures_delta.clear();
     }
+}
+
+/// Where Settings' row `label` is on `tab`'s page with the cards scrolled `scroll`, on a screen
+/// whose cards start at `content_top` (the sheet's top and the cards' gap above them).
+fn settings_row(
+    session: &Session,
+    tab: tooncraft_core::SettingsTab,
+    label: &str,
+    content_top: f32,
+    scroll: f32,
+) -> Option<egui::Rect> {
+    let page = session.settings_page(tab);
+    let gap = tooncraft_core::settings_sizes().card_gap;
+    let mut y = content_top - scroll;
+    for card in &page.cards {
+        let mut ry = y;
+        for group in &card.groups {
+            ry += group.top;
+            for row in &group.rows {
+                if row.label == label {
+                    return Some(egui::Rect::from_min_max(egui::pos2(221.0, ry), egui::pos2(600.0, ry + row.height)));
+                }
+                ry += row.height;
+            }
+        }
+        y += card.height + gap;
+    }
+    None
+}
+
+#[test]
+fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_size_and_scale() {
+    use tooncraft_core::{Pref, SettingsControl, SettingsTab};
+    let ctx = context();
+    let interface = SettingsControl::Pref { pref: Pref::InterfaceSize };
+    // the sheet's top (54), the cards 11 under it, the tabs 65 under it, 50 a tab and 10 after
+    // the last; a pushed list's way back 44 and 44 a row (43 and a line)
+    let (cards_top, tabs_top) = (54.0 + 11.0, 54.0 + 65.0);
+    let mut checked = 0;
+    // 100 %, 150 % and 200 % in the window's least size, a small laptop's, its first size and a
+    // large monitor's (an oversized interface leaves as little as 640 × 480 points)
+    for size in [3u32, 6, 8] {
+        for window in [(640.0, 480.0), (1024.0, 600.0), (1440.0, 900.0), (2560.0, 1440.0)] {
+            let session = Session::new();
+            session.settings_choose(interface, size);
+            let s = ui::follow_interface_size(&ctx, &session, window, window, 1.0);
+            let screen = (s.width, s.height);
+            let label = format!("{size} {window:?} at {screen:?}");
+            let mut state = UiState::default();
+            let open = |state: &mut UiState, tab: SettingsTab| {
+                state.settings.open(tab, false);
+                state.popover = Some(Popover::Settings);
+            };
+            // every tab's cards: the wheel takes them to their end (the last card's bottom 20 above
+            // the screen's) and back; a drag up scrolls them as far as the finger goes
+            for tab in SettingsTab::ALL {
+                open(&mut state, tab);
+                frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+                let most = (session.settings_page(tab).height + 20.0 - (screen.1 - cards_top)).max(0.0);
+                let over = egui::pos2(screen.0 * 0.7, screen.1 * 0.6);
+                feed_at(&ctx, screen, wheel_at(over, -100_000.0), |ui| ui::editor(ui, &session, &mut state));
+                frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+                let (cards, _, _) = state.settings.scrolled();
+                assert!((cards - most).abs() < 0.5, "{label} {tab:?}: {cards} of {most}");
+                feed_at(&ctx, screen, wheel_at(over, 100_000.0), |ui| ui::editor(ui, &session, &mut state));
+                frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+                assert_eq!(state.settings.scrolled().0, 0.0, "{label} {tab:?}");
+                feed_at(&ctx, screen, drag_events(over, over - egui::vec2(0.0, 120.0)), |ui| {
+                    ui::editor(ui, &session, &mut state)
+                });
+                let (cards, _, _) = state.settings.scrolled();
+                assert!((cards - most.min(120.0)).abs() < 0.5, "{label} {tab:?}: dragged {cards} of {most}");
+                assert_eq!(state.popover, Some(Popover::Settings), "{label} {tab:?}");
+                if most > 0.0 {
+                    checked += 1;
+                }
+            }
+            // the tabs' column, shorter than its tabs on a short screen: the wheel takes it to the
+            // last tab, which then takes a click
+            open(&mut state, SettingsTab::General);
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            let tabs_most = (8.0 * 50.0 + 10.0 - (screen.1 - tabs_top)).max(0.0);
+            feed_at(&ctx, screen, wheel_at(egui::pos2(100.0, screen.1 - 30.0), -10_000.0), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+            let (_, tabs, _) = state.settings.scrolled();
+            assert!((tabs - tabs_most).abs() < 0.5, "{label}: tabs {tabs} of {tabs_most}");
+            let info = egui::pos2(100.0, tabs_top + 7.0 * 50.0 + 25.0 - tabs);
+            assert!(info.y < screen.1, "{label}: {info:?}");
+            feed_at(&ctx, screen, click_at(info), |ui| ui::editor(ui, &session, &mut state));
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(session.settings_tab(), SettingsTab::Info, "{label}");
+            // the Interface Size list (its nine sizes): scrolled to its last, which takes a click
+            open(&mut state, SettingsTab::Appearance);
+            state.settings.show_choices(interface);
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            let list_most = (44.0 + 9.0 * 44.0 + 10.0 - (screen.1 - cards_top)).max(0.0);
+            let over = egui::pos2(screen.0 * 0.7, screen.1 * 0.6);
+            feed_at(&ctx, screen, wheel_at(over, -10_000.0), |ui| ui::editor(ui, &session, &mut state));
+            frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+            let (_, _, list) = state.settings.scrolled();
+            assert!((list - list_most).abs() < 0.5, "{label}: list {list} of {list_most}");
+            let last = egui::pos2(screen.0 * 0.7, cards_top - list + 44.0 + 8.0 * 44.0 + 21.5);
+            assert!(last.y < screen.1, "{label}: {last:?}");
+            feed_at(&ctx, screen, click_at(last), |ui| ui::editor(ui, &session, &mut state));
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(session.interface_size_index(), 8, "{label}");
+            // the cards at their top pulled down: the sheet follows and, let go 80 down, closes
+            open(&mut state, SettingsTab::General);
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            let over = egui::pos2(screen.0 * 0.7, cards_top + 40.0);
+            feed_at(&ctx, screen, drag_events(over, over + egui::vec2(0.0, 60.0)), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(state.popover, Some(Popover::Settings), "{label}: 60 down stays");
+            feed_at(&ctx, screen, drag_events(over, over + egui::vec2(0.0, 120.0)), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(state.popover, None, "{label}: 120 down closes");
+            // and Escape closes it
+            open(&mut state, SettingsTab::General);
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            feed_at(&ctx, screen, key_tap(egui::Key::Escape, egui::Modifiers::NONE), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            assert_eq!(state.popover, None, "{label}: Escape");
+        }
+    }
+    ctx.options_mut(|o| o.zoom_factor = 1.0);
+    // most sizes have tabs longer than the screen (8d0c3cf's wheel and drags scrolled none of them)
+    assert!(checked > 40, "{checked}");
+}
+
+#[test]
+fn a_settings_slider_pressed_and_dragged_up_or_down_scrolls_the_cards_and_across_moves_it() {
+    use tooncraft_core::{SettingsKind, SettingsTab};
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let screen = (640.0, 480.0);
+    state.settings.open(SettingsTab::Tools, false);
+    state.popover = Some(Popover::Settings);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let position = |session: &Session| {
+        let page = session.settings_page(SettingsTab::Tools);
+        let rows = page.cards.iter().flat_map(|c| c.groups.iter()).flat_map(|g| g.rows.iter());
+        rows.filter(|r| r.label == "Minimum Smoothing")
+            .find_map(|r| match r.kind {
+                SettingsKind::Slider { position, .. } => Some(position),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let before = position(&session);
+    // the row brought up to 150 under the screen's top by the wheel (60 more left to scroll)
+    let row = settings_row(&session, SettingsTab::Tools, "Minimum Smoothing", 65.0, 0.0).unwrap();
+    let most = session.settings_page(SettingsTab::Tools).height + 20.0 - (screen.1 - 65.0);
+    let want = (row.top() - 150.0).clamp(0.0, most - 60.0);
+    feed_at(&ctx, screen, wheel_at(egui::pos2(400.0, 300.0), -want), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+    let scrolled = state.settings.scrolled().0;
+    assert!((scrolled - want).abs() < 0.5, "{scrolled} of {want}");
+    let row = settings_row(&session, SettingsTab::Tools, "Minimum Smoothing", 65.0, scrolled).unwrap();
+    assert!(row.top() > 65.0 && row.bottom() < screen.1, "{row:?}");
+    // up: the cards scroll as far, the slider stays
+    let on = egui::pos2(400.0, row.top() + 43.5);
+    feed_at(&ctx, screen, drag_events(on, on - egui::vec2(0.0, 60.0)), |ui| ui::editor(ui, &session, &mut state));
+    let (dragged, _, _) = state.settings.scrolled();
+    assert!((dragged - scrolled - 60.0).abs() < 0.5, "{dragged} from {scrolled}");
+    assert_eq!(position(&session), before);
+    // across: it follows the finger
+    let row =
+        settings_row(&session, SettingsTab::Tools, "Minimum Smoothing", 65.0, state.settings.scrolled().0).unwrap();
+    let on = egui::pos2(300.0, row.top() + 43.5);
+    feed_at(&ctx, screen, drag_events(on, on + egui::vec2(150.0, 0.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert!(position(&session) > before + 0.2, "{} from {before}", position(&session));
+}
+
+#[test]
+fn the_export_pages_cards_scroll_under_the_wheel() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let screen = (640.0, 480.0);
+    state.export.open(&session);
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    // over the cards' column (left of the preview), down: they go up (8d0c3cf's stayed at 0)
+    feed_at(&ctx, screen, wheel_at(egui::pos2(150.0, 300.0), -100_000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.export.scrolled() > 50.0, "{}", state.export.scrolled());
 }
 
 #[test]

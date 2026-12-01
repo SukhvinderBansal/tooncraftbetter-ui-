@@ -278,7 +278,7 @@ pub fn lay(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
                 }
                 let under = d.map(|v| f32::from(v) / 255.0);
                 let over = s.map(|v| f32::from(v) / 255.0 * o);
-                *d = blend_pixel(under, over, mode).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+                *d = blend_pixel(under, over, mode).map(|v| crate::raster::round_u8(v * 255.0));
             }
         }
     }

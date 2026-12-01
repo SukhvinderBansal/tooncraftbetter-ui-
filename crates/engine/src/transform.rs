@@ -329,6 +329,12 @@ pub fn sample(src: &Raster, x: f32, y: f32, nearest: bool) -> [f32; 4] {
         }
         src.pixel(ix as u32, iy as u32).map(f32::from)
     };
+    sample_by(get, x, y, nearest)
+}
+
+/// As [`sample`], the pixels read by `get` (whole pixels' places in, premultiplied channels out).
+#[inline]
+fn sample_by(get: impl Fn(i64, i64) -> [f32; 4], x: f32, y: f32, nearest: bool) -> [f32; 4] {
     if !x.is_finite() || !y.is_finite() {
         return [0.0; 4];
     }
@@ -474,6 +480,7 @@ fn place_into(src: &Raster, m: Affine, out: &mut Raster, area: IRect, nearest: b
 /// `area` clear); whether any has ink.
 fn place_tile(src: &Raster, inv: Affine, (tx, ty): (i32, i32), area: IRect, nearest: bool, block: &mut [u8]) -> bool {
     let o = tile_rect(tx, ty);
+    let reader = src.reader();
     let mut ink = false;
     for (i, px) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (o.x0 + (i as u32 % TILE) as i32, o.y0 + (i as u32 / TILE) as i32);
@@ -482,9 +489,9 @@ fn place_tile(src: &Raster, inv: Affine, (tx, ty): (i32, i32), area: IRect, near
             continue;
         }
         let q = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
-        let s = sample(src, q.x, q.y, nearest);
+        let s = sample_by(|ix, iy| reader.at(ix, iy).map(f32::from), q.x, q.y, nearest);
         if s[3] > 0.0 {
-            *px = s.map(|v| v.round().clamp(0.0, 255.0) as u8);
+            *px = s.map(crate::raster::round_u8);
             ink |= px[3] > 0;
         }
     }
@@ -552,6 +559,51 @@ mod tests {
         println!("{w}×{h} placed: shared {took_shared:?}, one thread {took_one:?}");
         assert!(!shared.is_clear());
         assert!(shared == one);
+    }
+
+    /// A place reads its picture through a reader taking its tiles once: each pixel what sampling
+    /// the picture pixel by pixel gives (its edges, past its canvas, packed or not, turned, scaled,
+    /// moved by part of a pixel, nearest or blended).
+    #[test]
+    fn a_place_reads_what_sampling_the_picture_pixel_by_pixel_reads() {
+        let (w, h) = (150, 100);
+        let mut src = Raster::new(w, h);
+        let (cols, rows) = src.grid();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let Some(tile) = src.tile_mut(tx, ty) else { continue };
+                for (i, px) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let v = ((i as u32 * 13 + tx * 31 + ty * 7) % 256) as u8;
+                    *px = [v / 2, v / 3, v / 4, v];
+                }
+            }
+        }
+        // pixels past its canvas too
+        if let Some(t) = src.tile_mut_at(-1, -1) {
+            for px in t.px.as_chunks_mut::<4>().0 {
+                *px = [10, 20, 30, 200];
+            }
+        }
+        for m in [
+            Affine::translate(Vec2::new(-75.0, -50.0))
+                .then(Affine::rotate(0.3))
+                .then(Affine::translate(Vec2::new(80.0, 60.0))),
+            Affine::scale(1.7).then(Affine::translate(Vec2::new(10.3, -4.6))),
+            Affine::translate(Vec2::new(30.4, 20.6)),
+        ] {
+            for nearest in [false, true] {
+                let placed = place_exact(&src, m, w, h, nearest);
+                let inv = m.inverse().unwrap();
+                for y in 0..h {
+                    for x in 0..w {
+                        let q = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+                        let s = sample(&src, q.x, q.y, nearest);
+                        let want = if s[3] > 0.0 { s.map(|v| v.round().clamp(0.0, 255.0) as u8) } else { [0; 4] };
+                        assert_eq!(placed.pixel(x, y), want, "({x}, {y}) {m:?} nearest {nearest}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

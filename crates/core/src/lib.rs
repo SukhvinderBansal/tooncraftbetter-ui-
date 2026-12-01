@@ -1018,6 +1018,17 @@ pub(crate) struct Shared {
     pub(crate) shown: Mutex<applog::interface::Shown>,
     /// What the GPU holds, as last told (for the log).
     pub(crate) gpu_memory: Mutex<applog::gpu_memory::GpuMemoryWatch>,
+    /// The last frame's times: holding the session, making its pictures away from it, and
+    /// sending and drawing it.
+    last_frame: Mutex<FrameTimes>,
+}
+
+/// A frame's times (see [`Session::last_frame_times`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameTimes {
+    pub held: std::time::Duration,
+    pub worked: std::time::Duration,
+    pub drawn: std::time::Duration,
 }
 
 impl Shared {
@@ -1025,6 +1036,7 @@ impl Shared {
     /// slow one goes in the log (see [`SlowFrames`]).
     pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
         self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
+        *self.last_frame.lock() = FrameTimes { held: g.took, worked: g.worked, drawn };
         let line = self.slow.lock().look(g.took, drawn, g);
         if let Some(line) = line {
             applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
@@ -1064,6 +1076,16 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// The last frame drawn's times (to measure: the log tells slow ones).
+    pub fn last_frame_times(&self) -> FrameTimes {
+        *self.shared.last_frame.lock()
+    }
+
+    /// What the symbol clips' frames kept take (to measure; see `SymbolPictures::frames_memory`).
+    pub fn symbol_frames_memory(&self) -> tooncraft_engine::symbol::FramesMemory {
+        self.edit(|e| e.symbol_frames_memory())
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
         let out = f(&mut st);
@@ -1649,6 +1671,7 @@ impl Session {
                 drawn_opens: std::sync::atomic::AtomicU64::new(0),
                 shown: Mutex::new(applog::interface::Shown::default()),
                 gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
+                last_frame: Mutex::new(FrameTimes::default()),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),

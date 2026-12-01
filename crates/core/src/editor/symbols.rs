@@ -150,6 +150,11 @@ impl Editor {
         }
     }
 
+    /// What the symbol clips' frames kept take.
+    pub(crate) fn symbol_frames_memory(&mut self) -> tooncraft_engine::symbol::FramesMemory {
+        self.symbol_pictures.frames_memory()
+    }
+
     /// What symbols hold may have changed: their pictures are made again.
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();

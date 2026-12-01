@@ -47,6 +47,16 @@ fn wait_for_frame(s: &Session) -> bool {
     true
 }
 
+/// FNV-1a over `bytes`, from `h`.
+fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
 /// The times' median and slowest, and their sum, ms.
 fn stats(times: &[f64]) -> (f64, f64, f64) {
     let mut sorted = times.to_vec();
@@ -94,6 +104,33 @@ fn the_named_project_draws_in_time() {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut renderer = Renderer::new(&gpu.device, format);
+    // the screen read back, hashed (the rows 256-byte aligned: 1920 × 4 is)
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(w) * u64::from(h) * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let screen_hash = || {
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([enc.finish()]);
+        let slice = readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = slice.get_mapped_range().unwrap();
+        let hash = fnv(FNV_START, &mapped);
+        drop(mapped);
+        readback.unmap();
+        hash
+    };
     let mut draw = || {
         let started = Instant::now();
         let commands = s.render(&mut renderer, &gpu.device, &gpu.queue, &view, SCREEN);
@@ -130,14 +167,66 @@ fn the_named_project_draws_in_time() {
         })
         .collect();
     report("turned 1.1° a draw", &turned);
+    let mut held = Vec::new();
+    let mut hashes = Vec::new();
+    let mut memory = Vec::new();
     let frames: Vec<f64> = (2..=49)
         .map(|frame| {
             s.go_to_frame(frame);
             assert!(wait_for_frame(&s), "frame {frame}");
-            draw()
+            let took = draw();
+            held.push(s.last_frame_times().held.as_secs_f64() * 1000.0);
+            hashes.push(screen_hash());
+            memory.push(s.symbol_frames_memory());
+            took
         })
         .collect();
     report("frames 2 to 49, one a draw", &frames);
     let each: Vec<String> = frames.iter().map(|t| format!("{t:.0}")).collect();
     println!("  each, ms: {}", each.join(" "));
+    report("  of which holding the session", &held);
+    let all = hashes.iter().fold(FNV_START, |h, x| fnv(h, &x.to_le_bytes()));
+    println!("  the screens' hash, frames 2 to 49: {all:016x}");
+    let mb = |b: u64| b as f64 / MB as f64;
+    let peak = memory.iter().map(|m| m.peak).max().unwrap_or(0);
+    let steady: Vec<f64> = memory.iter().map(|m| mb(m.bytes)).collect();
+    let once: Vec<f64> = memory.iter().map(|m| mb(m.once)).collect();
+    let (lo, hi) = (steady.iter().copied().fold(f64::MAX, f64::min), steady.iter().copied().fold(0.0, f64::max));
+    let (olo, ohi) = (once.iter().copied().fold(f64::MAX, f64::min), once.iter().copied().fold(0.0, f64::max));
+    println!(
+        "  symbols' frames kept between frames: {lo:.0}–{hi:.0} MB counted ({olo:.0}–{ohi:.0} MB with shared tiles once),          {} frames at most; the most counted while a frame was made: {:.0} MB",
+        memory.iter().map(|m| m.frames).max().unwrap_or(0),
+        mb(peak)
+    );
+}
+
+/// The named project's scene drawn on the processor as an export draws it, frame after frame (its
+/// symbols' frames kept between frames, as the canvas keeps them), each frame hashed and timed: the
+/// same file gives the same hashes while what is drawn doesn't change. `TC_BIG_PROJECT=… cargo
+/// test -p tooncraft-core --test big_project_frames -- --ignored --nocapture drawn_alike`.
+#[test]
+#[ignore]
+fn the_named_projects_frames_are_drawn_alike() {
+    use tooncraft_engine::effects::render as fx;
+    use tooncraft_engine::export::render::{self, Resampling};
+    let Ok(path) = std::env::var("TC_BIG_PROJECT") else { return };
+    let mut p = tooncraft_engine::projfile::read_path(std::path::Path::new(&path)).unwrap().project;
+    let canvas = (p.width, p.height);
+    let cap = fx::cap(fx::DEFAULT_QUALITY);
+    let mut pictures = p.waiting_pictures();
+    let (mut all, mut times) = (FNV_START, Vec::new());
+    for frame in 1..=49 {
+        let started = Instant::now();
+        p.show_symbols(0, None, frame, &mut pictures);
+        let px = render::frame(&p.scenes[0], &p.file, frame, canvas, canvas.0, canvas.1, Resampling::Standard, cap);
+        times.push(started.elapsed().as_secs_f64() * 1000.0);
+        let h = fnv(FNV_START, &px);
+        all = fnv(all, &h.to_le_bytes());
+        print!("{frame}:{:08x} ", h >> 32);
+    }
+    println!();
+    let (median, slowest, sum) = stats(&times);
+    println!(
+        "frames 1 to 49 drawn on the processor: median {median:.0} ms, slowest {slowest:.0} ms, {sum:.0} ms in all; hash {all:016x}"
+    );
 }

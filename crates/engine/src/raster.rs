@@ -52,7 +52,71 @@ impl Tile {
     }
 }
 
+/// `v` rounded half away from zero and kept within 0 to 255: what `v.round().clamp(0.0, 255.0)
+/// as u8` gives (NaN 0), without the slow rounding call. The whole part is cut off (negative and
+/// NaN give 0, too large saturates), then one added when the rest is a half or more: for a value
+/// under 2^24 that rest is exact, and past 255 either way gives 255.
+#[inline]
+pub fn round_u8(v: f32) -> u8 {
+    let whole = v as u32;
+    let up = u32::from(v - whole as f32 >= 0.5);
+    whole.saturating_add(up).min(255) as u8
+}
+
+/// `top`'s pixels laid over `under`'s (premultiplied, one tile's or a row's) at `opacity` (0 to
+/// 1), each channel the upper's at the opacity and the lower's at what the upper leaves, rounded:
+/// an opaque pixel at full strength is the upper's own and a clear one leaves the lower's (the
+/// same sums, done quicker).
+#[inline]
+pub fn lay_pixels_over(under: &mut [u8], top: &[u8], opacity: f32) {
+    let full = opacity >= 1.0;
+    for (d, s) in under.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks::<4>().0) {
+        if full && s[3] == 255 {
+            *d = *s;
+            continue;
+        }
+        if *s == [0; 4] {
+            continue;
+        }
+        let keep = 1.0 - f32::from(s[3]) / 255.0 * opacity;
+        for (d, s) in d.iter_mut().zip(s) {
+            *d = round_u8(f32::from(*s) * opacity + f32::from(*d) * keep);
+        }
+    }
+}
+
 type Tiles = Arc<Vec<Option<Arc<Tile>>>>;
+
+/// A picture's pixels read by place (see [`Raster::reader`]).
+pub struct Reader {
+    tiles: Tiles,
+    beyond: Option<Beyond>,
+    cols: u32,
+    rows: u32,
+}
+
+impl Reader {
+    /// The pixel at `x`, `y` (premultiplied; past the canvas as far as the picture holds pixels
+    /// there), clear where nothing is.
+    #[inline]
+    pub fn at(&self, x: i64, y: i64) -> [u8; 4] {
+        let t = i64::from(TILE);
+        let (gw, gh) = (i64::from(self.cols) * t, i64::from(self.rows) * t);
+        let read = |tile: Option<&Arc<Tile>>, at: usize| match tile.and_then(|t| t.px.get(at..at + 4)) {
+            Some(&[r, g, b, a]) => [r, g, b, a],
+            _ => [0; 4],
+        };
+        let at = ((y.rem_euclid(t) * t + x.rem_euclid(t)) * 4) as usize;
+        if x < 0 || y < 0 || x >= gw || y >= gh {
+            let (Some(b), Ok(_), Ok(_)) = (self.beyond.as_ref(), i32::try_from(x), i32::try_from(y)) else {
+                return [0; 4];
+            };
+            return read(b.get(&(x.div_euclid(t) as i32, y.div_euclid(t) as i32)), at);
+        }
+        let i = ((y / t) * i64::from(self.cols) + x / t) as usize;
+        read(self.tiles.get(i).and_then(Option::as_ref), at)
+    }
+}
 
 /// The tiles painted past the canvas's grid, by their column and row (either may be negative).
 pub type Beyond = Arc<std::collections::BTreeMap<(i32, i32), Arc<Tile>>>;
@@ -598,6 +662,17 @@ impl Raster {
         Some(tile)
     }
 
+    /// A reader of its pixels by place, for reading many (a picture resampled): its tiles taken
+    /// once, each read as [`Raster::pixel_at`] reads it.
+    pub fn reader(&self) -> Reader {
+        let tiles = match &self.packed {
+            Some(p) => Packed::tiles(p),
+            None => Arc::clone(&self.tiles),
+        };
+        let beyond = if self.has_beyond() { self.beyond_tiles() } else { None };
+        Reader { tiles, beyond, cols: self.cols, rows: self.rows }
+    }
+
     /// The pixel at `x`, `y` (premultiplied; past the canvas too), clear where nothing is.
     pub fn pixel_at(&self, x: i32, y: i32) -> [u8; 4] {
         if let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y))
@@ -860,6 +935,17 @@ impl Raster {
     }
 
     /// The bytes its painted tiles take (none while it is still packed).
+    /// Each of its painted tiles' address (the same for a tile it shares with another picture),
+    /// none while it is packed: memory counted once however many pictures share a tile.
+    pub fn tile_addresses(&self) -> Vec<usize> {
+        if !self.is_unpacked() {
+            return Vec::new();
+        }
+        let mut out: Vec<usize> = self.tiles().iter().flatten().map(|t| Arc::as_ptr(t) as usize).collect();
+        out.extend(self.beyond_tiles().iter().flat_map(|b| b.values()).map(|t| Arc::as_ptr(t) as usize));
+        out
+    }
+
     pub fn painted_bytes(&self) -> u64 {
         if !self.is_unpacked() {
             return 0;
@@ -967,18 +1053,16 @@ impl Raster {
             return;
         }
         self.past_edge |= upper.past_edge;
-        let lay = |tile: &mut Tile, top: &Tile| {
-            for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
-                let sa = f32::from(s[3]) / 255.0 * o;
-                for (d, s) in d.iter_mut().zip(s) {
-                    let v = f32::from(*s) * o + f32::from(*d) * (1.0 - sa);
-                    *d = v.round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        };
+        let lay = |tile: &mut Tile, top: &Tile| lay_pixels_over(&mut tile.px, &top.px, o);
         for ty in 0..rows {
             for tx in 0..cols {
                 let Some(top) = upper.tile(tx, ty) else { continue };
+                // over nothing at full strength each pixel comes out as the upper's: its tile is
+                // shared rather than copied
+                if o >= 1.0 && self.tile(tx, ty).is_none() {
+                    self.set_tile(tx, ty, Some(top));
+                    continue;
+                }
                 let Some(tile) = self.tile_mut(tx, ty) else { continue };
                 lay(tile, &top);
             }
@@ -1080,6 +1164,91 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick rounding gives what rounding half away from nothing and keeping within 0 to 255
+    /// does: every value from a quarter to 300, those round the halves and the ends, odd ones.
+    #[test]
+    fn the_quick_rounding_gives_what_rounding_and_clamping_give() {
+        let slow = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let mut v = 0.25f32;
+        while v < 300.0 {
+            assert_eq!(round_u8(v), slow(v), "{v}");
+            v = f32::from_bits(v.to_bits() + 1);
+        }
+        let odd =
+            [0.0, -0.0, 1e-30, 0.1, 0.249_999_98, 0.499_999_97, 0.5, -0.4, -0.5, -0.6, -1.0, -300.0, 254.5, 255.499_98];
+        let more =
+            [255.5, 256.0, 1e7, 3e9, 5e9, f32::MAX, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MIN_POSITIVE];
+        for v in odd.into_iter().chain(more) {
+            assert_eq!(round_u8(v), slow(v), "{v}");
+        }
+    }
+
+    /// Laying a picture over another quickly gives the sums laying them pixel by pixel gives (each
+    /// channel the upper's at the opacity and the lower's at what is left, rounded): opaque, clear,
+    /// half clear and clear-but-coloured pixels, at full strength and less; a tile laid over none
+    /// at full strength is the upper's own.
+    #[test]
+    fn laying_over_quickly_gives_the_same_sums() {
+        let slow = |d: [u8; 4], s: [u8; 4], o: f32| -> [u8; 4] {
+            let sa = f32::from(s[3]) / 255.0 * o;
+            let mut out = d;
+            for (d, s) in out.iter_mut().zip(s) {
+                *d = (f32::from(s) * o + f32::from(*d) * (1.0 - sa)).round().clamp(0.0, 255.0) as u8;
+            }
+            out
+        };
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        let pixel = |next: &mut dyn FnMut() -> u8| -> [u8; 4] {
+            match next() % 5 {
+                0 => [0; 4],
+                1 => {
+                    let a = 255;
+                    [next() % 128 + 64, next(), 0, a]
+                }
+                2 => [next() % 3, 1, 0, 0],
+                _ => {
+                    let a = next();
+                    [next().min(a), next().min(a), next().min(a), a]
+                }
+            }
+        };
+        for o in [1.0, 0.999, 0.5, 0.1] {
+            let (mut under, mut top) = (vec![0u8; TILE_BYTES], vec![0u8; TILE_BYTES]);
+            for (d, s) in under.as_chunks_mut::<4>().0.iter_mut().zip(top.as_chunks_mut::<4>().0) {
+                *d = pixel(&mut next);
+                *s = pixel(&mut next);
+            }
+            let want: Vec<u8> = under
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(top.as_chunks::<4>().0)
+                .flat_map(|(d, s)| slow(*d, *s, o))
+                .collect();
+            let mut got = under.clone();
+            lay_pixels_over(&mut got, &top, o);
+            assert_eq!(got, want, "opacity {o}");
+            // the same through whole pictures, one with a tile where the lower has none
+            let mut lower = Raster::new(100, 70);
+            lower.paste(0, 0, 64, 64, &under);
+            let mut upper = Raster::new(100, 70);
+            upper.paste(0, 0, 64, 64, &top);
+            upper.paste(64, 0, 36, 64, &top[..36 * 64 * 4]);
+            lower.composite_over(&upper, o);
+            assert_eq!(lower.read_rect(IRect::new(0, 0, 64, 64)), want, "opacity {o}");
+            let alone: Vec<u8> =
+                top[..36 * 64 * 4].as_chunks::<4>().0.iter().flat_map(|s| slow([0; 4], *s, o)).collect();
+            assert_eq!(lower.read_rect(IRect::new(64, 0, 100, 64)), alone, "opacity {o}: over nothing");
+            if o >= 1.0 {
+                assert!(Arc::ptr_eq(&lower.tile(1, 0).unwrap(), &upper.tile(1, 0).unwrap()), "shared, not copied");
+            }
+        }
+    }
 
     #[test]
     fn a_rect_read_and_the_painted_bounds_are_as_pixel_by_pixel() {

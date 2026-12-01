@@ -22,7 +22,7 @@ use crate::group_loop::RowTime;
 use crate::layered::{Layered, clip_part, drawing_part, group_picture, grouped, lay, row_items};
 use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, round_u8};
 use crate::symbol::FILL_EVERYWHERE;
 use crate::transform::{is_identity, place, place_exact, snapped};
 use crate::vector::VectorArt;
@@ -145,6 +145,218 @@ pub fn jitters(passes: usize) -> Vec<(f32, f32)> {
         out.push((0.49 * angle.cos(), 0.49 * angle.sin()));
     }
     out
+}
+
+/// As [`frame`], as a picture: drawn into tiles, only where its pictures lie (the page's paper
+/// filling them where it shows), when it is drawn at its canvas's size (or its camera's); the same
+/// pixels as [`frame`]'s.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_picture(
+    clip: &Clip,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    cap: u32,
+) -> Raster {
+    let mut fx = EffectCache::default();
+    fx.update(clip, frame, cap, ids);
+    if let Some(r) = draw_tiles(clip, &fx, frame, canvas, width, height) {
+        return r;
+    }
+    let (w, h) = (width.max(1), height.max(1));
+    let (bytes, _) = draw_once(clip, &fx, frame, canvas, w, h, Resampling::Standard, (0.0, 0.0));
+    let mut r = Raster::new(w, h);
+    r.paste(0, 0, w, h, &bytes);
+    r.drop_clear_tiles();
+    r
+}
+
+/// [`draw_once`] drawn into tiles (Standard, not shifted), when the frame is drawn at its canvas's
+/// size: each picture laid only over the tiles it has, a tile it lays whole at full strength over
+/// nothing shared rather than copied (none when the size differs: then it is brought to size).
+fn draw_tiles(
+    clip: &Clip,
+    fx: &EffectCache,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+) -> Option<Raster> {
+    let (w, h) = (width.max(1), height.max(1));
+    let page = canvas;
+    let (canvas, view, camera) =
+        match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
+            Some((size, view)) => (size, view, true),
+            None => (canvas, Affine::IDENTITY, false),
+        };
+    if canvas != (w, h) {
+        return None;
+    }
+    let mut out = Raster::new(w, h);
+    let paper = clip.paper_colour_at(frame).premultiplied_bytes();
+    let paper_page = clip.background_visible && camera && !clip.background_infinite;
+    if clip.background_visible && !paper_page {
+        fill(&mut out, paper);
+    }
+    let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
+    let put = |part: &Part<'_>, out: &mut Raster| {
+        let matrix = part.matrix;
+        let moved = !is_identity(matrix);
+        let placed;
+        let pixels = if moved && part.vector.is_none() {
+            placed = place(part.pixels, matrix, cw, ch, false);
+            &placed
+        } else {
+            part.pixels
+        };
+        match part.vector {
+            Some(art) if moved => {
+                let drawn = art.mapped(matrix.then(Affine { a: 1.0, d: 1.0, ..Affine::IDENTITY })).render(w, h);
+                over_tiles(out, &drawn, part.opacity, part.blend);
+            }
+            _ => over_tiles(out, pixels, part.opacity, part.blend),
+        }
+    };
+    let leaf = |part: &Part<'_>, dst: &mut Raster| {
+        if is_identity(part.matrix) {
+            lay(dst, part.pixels, part.opacity, part.blend);
+        } else {
+            lay(dst, &place(part.pixels, part.matrix, cw, ch, false), part.opacity, part.blend);
+        }
+    };
+    let like = Raster::new(cw, ch);
+    if paper_page {
+        let mut sheet = Raster::new(page.0.max(1), page.1.max(1));
+        sheet.paste(0, 0, page.0.max(1), page.1.max(1), &paper.repeat(page.0.max(1) as usize * page.1.max(1) as usize));
+        put(&Part { pixels: &sheet, vector: None, opacity: 1.0, blend: BlendMode::Normal, matrix: view }, &mut out);
+    }
+    for item in parts(clip, frame, fx, view) {
+        match group_picture(&item, &like, &leaf) {
+            Some((together, blend)) => {
+                let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
+                put(&group, &mut out);
+            }
+            None => {
+                if let Layered::One(part) = &item {
+                    put(part, &mut out);
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
+    Some(out)
+}
+
+/// Every pixel of `out` (within its size; its tiles' parts past it left clear) set to `px`.
+fn fill(out: &mut Raster, px: [u8; 4]) {
+    let (w, h) = (out.width(), out.height());
+    let whole = std::sync::Arc::new(crate::raster::Tile {
+        px: px.repeat(crate::raster::TILE_BYTES / 4).into_boxed_slice(),
+        version: crate::raster::next_version(),
+    });
+    let (cols, rows) = out.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let (x0, y0) = (tx * TILE, ty * TILE);
+            let (n, m) = (TILE.min(w - x0), TILE.min(h - y0));
+            if (n, m) == (TILE, TILE) {
+                out.set_tile(tx, ty, Some(whole.clone()));
+                continue;
+            }
+            let Some(tile) = out.tile_mut(tx, ty) else { continue };
+            for row in tile.px.as_chunks_mut::<{ (TILE * 4) as usize }>().0.iter_mut().take(m as usize) {
+                for p in row.as_chunks_mut::<4>().0.iter_mut().take(n as usize) {
+                    *p = px;
+                }
+            }
+        }
+    }
+}
+
+/// A picture laid over this many tiles or more is laid on several threads (fewer aren't worth
+/// their start).
+const OVER_SHARED_FROM: usize = 16;
+
+/// `src`'s tiles over `dst`'s (pictures from the same corner), pixel for pixel, with `mode`, as
+/// [`over_raster`] lays them on a whole frame's pixels: cut to both pictures' sizes. A tile laid
+/// whole, at full strength, normally, over none, with no clear pixel that holds colour, is shared;
+/// the others are laid on up to eight threads when there are many.
+fn over_tiles(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
+    let (cols, rows) = src.grid();
+    let (dw, dh) = (dst.width(), dst.height());
+    let row_bytes = (TILE * 4) as usize;
+    // each tile to lay: where, the upper's, the lower's, and how much of it across and down
+    let mut work = Vec::new();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(tile) = src.tile(tx, ty) else { continue };
+            let (x0, y0) = (tx * TILE, ty * TILE);
+            let n = TILE.min(src.width().saturating_sub(x0)).min(dw.saturating_sub(x0)) as usize;
+            let m = TILE.min(src.height().saturating_sub(y0)).min(dh.saturating_sub(y0)) as usize;
+            if n == 0 || m == 0 {
+                continue;
+            }
+            let under = dst.tile(tx, ty);
+            let whole = n == TILE as usize && m == TILE as usize;
+            if whole
+                && opacity == 1.0
+                && mode == BlendMode::Normal
+                && under.is_none()
+                && tile.px.as_chunks::<4>().0.iter().all(|p| p[3] > 0 || *p == [0; 4])
+            {
+                dst.set_tile(tx, ty, Some(tile));
+                continue;
+            }
+            work.push((tx, ty, tile, under, n, m));
+        }
+    }
+    let lay = |(_, _, top, under, n, m): &(
+        u32,
+        u32,
+        std::sync::Arc<crate::raster::Tile>,
+        Option<std::sync::Arc<crate::raster::Tile>>,
+        usize,
+        usize,
+    )| {
+        let mut px = under.as_ref().map_or_else(|| vec![0u8; crate::raster::TILE_BYTES], |t| t.px.to_vec());
+        for r in 0..*m {
+            let at = r * row_bytes;
+            if let (Some(d), Some(s)) = (px.get_mut(at..at + n * 4), top.px.get(at..at + n * 4)) {
+                over(d, s, opacity, mode);
+            }
+        }
+        px
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(8);
+    let made: Vec<Vec<u8>> = if work.len() >= OVER_SHARED_FROM && threads >= 2 {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut made: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(job) = work.get(i) else { break };
+                            mine.push((i, lay(job)));
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            workers.into_iter().filter_map(|w| w.join().ok()).flatten().collect()
+        });
+        made.sort_unstable_by_key(|(i, _)| *i);
+        made.into_iter().map(|(_, px)| px).collect()
+    } else {
+        work.iter().map(lay).collect()
+    };
+    for ((tx, ty, ..), px) in work.iter().zip(made) {
+        let tile = crate::raster::Tile { px: px.into_boxed_slice(), version: crate::raster::next_version() };
+        dst.set_tile(*tx, *ty, Some(std::sync::Arc::new(tile)));
+    }
 }
 
 /// As [`frame`], smoothed as `aa` says.
@@ -286,7 +498,7 @@ fn holds_moved(item: &Layered<Part<'_>>) -> bool {
 
 /// One channel of `s` over `d` at `opacity`, `keep` being what is left of `d`.
 fn blend(d: u8, s: u8, opacity: f32, keep: f32) -> u8 {
-    (f32::from(s) * opacity + f32::from(d) * keep).round().clamp(0.0, 255.0) as u8
+    round_u8(f32::from(s) * opacity + f32::from(d) * keep)
 }
 
 fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32, mode: BlendMode) {
@@ -296,7 +508,12 @@ fn over_pixel(d: &mut [u8; 4], s: &[u8; 4], opacity: f32, mode: BlendMode) {
     if mode != BlendMode::Normal {
         let under = d.map(|v| f32::from(v) / 255.0);
         let top = s.map(|v| f32::from(v) / 255.0 * opacity);
-        *d = blend_pixel(under, top, mode).map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
+        *d = blend_pixel(under, top, mode).map(|v| round_u8(v * 255.0));
+        return;
+    }
+    // opaque at full strength: nothing of `d` is left (the sums below give `s` itself)
+    if s[3] == 255 && opacity == 1.0 {
+        *d = *s;
         return;
     }
     let keep = 1.0 - f32::from(s[3]) / 255.0 * opacity;
@@ -404,7 +621,7 @@ pub(crate) fn resample(src: &Raster, width: u32, height: u32, nearest: bool, out
             }
         }
         for (p, v) in px.iter_mut().zip(sum) {
-            *p = v.round().clamp(0.0, 255.0) as u8;
+            *p = round_u8(v);
         }
     }
 }
@@ -563,6 +780,88 @@ mod tests {
         clip.background_infinite = true;
         let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
         assert_eq!((at(&f, 100, 20, 40), at(&f, 100, 80, 40)), ([0, 0, 255, 255], [0, 0, 255, 255]));
+    }
+
+    /// A frame drawn into tiles has the pixels the frame drawn whole has (pasted into a picture):
+    /// plain, moved, turned and vector layers, see-through ones, a mode, a mask, a row at half
+    /// strength, clear pixels holding colour, the paper shown or not, through a camera or not, on a
+    /// canvas whose edges cut its last tiles.
+    #[test]
+    fn a_frame_drawn_into_tiles_has_the_whole_frames_pixels() {
+        use crate::blending::Blend;
+        use crate::brush::BlendMode;
+        use crate::geom::Vec2;
+        let (w, h) = (300u32, 200u32);
+        let mut p = Project::new("t", w, h, 24);
+        let rows: Vec<AnimationLayer> = (0..5).map(|i| p.new_animation_layer(&format!("row {i}"))).collect();
+        let mut vector = p.new_vector_layer("v");
+        let tri = vec![vec![Vec2::new(20.0, 30.0), Vec2::new(150.0, 60.0), Vec2::new(60.0, 170.0)]];
+        vector.vector = Some(VectorArt { shapes: vec![VectorShape::filled(&tri, Rgba::new(0.2, 0.6, 0.1, 0.8))] });
+        vector.redraw();
+        vector.transform = Transform { position: Vec2::new(30.0, -10.0), ..Transform::default() };
+        let clip = &mut p.scenes[0];
+        clip.layers.splice(0..0, rows);
+        // an opaque block across tiles, and a soft one with clear pixels holding colour
+        fn pic(l: &mut AnimationLayer) -> &mut Raster {
+            &mut l.drawings[0].layers[0].pixels
+        }
+        paint(pic(&mut clip.layers[5]), 0, 0, 300, 130, [200, 10, 10, 255]);
+        paint(pic(&mut clip.layers[5]), 64, 64, 128, 128, [12, 30, 40, 0]);
+        paint(pic(&mut clip.layers[4]), 40, 20, 260, 190, [60, 60, 100, 128]);
+        // turned, at 70 %
+        paint(pic(&mut clip.layers[3]), 100, 50, 220, 160, [0, 90, 200, 255]);
+        clip.layers[3].drawings[0].layers[0].transform = Transform { rotation: 0.4, ..Transform::default() };
+        clip.layers[3].drawings[0].layers[0].opacity = 0.7;
+        // multiplied
+        paint(pic(&mut clip.layers[2]), 0, 100, 300, 200, [128, 200, 128, 255]);
+        clip.layers[2].drawings[0].layers[0].blend = Blend::Mode(BlendMode::Multiply);
+        // the vector layer moved, and over it a layer clipped to it, the row at half strength
+        let top = {
+            let mut t = clip.layers[1].drawings[0].layers[0].clone();
+            t.id = 9_999;
+            paint(&mut t.pixels, 0, 0, 300, 200, [250, 250, 0, 255]);
+            t.masking.clipped = true;
+            t
+        };
+        clip.layers[1].drawings[0].layers = vec![top, vector];
+        clip.layers[1].opacity = 0.5;
+        // moved by whole pixels
+        paint(pic(&mut clip.layers[0]), 10, 10, 70, 90, [5, 5, 5, 255]);
+        clip.layers[0].drawings[0].layers[0].transform =
+            Transform { position: Vec2::new(-30.0, 75.0), ..Transform::default() };
+        let ids = FileIds::default();
+        let whole = |clip: &Clip, (cw, ch): (u32, u32)| {
+            let bytes = frame(clip, &ids, 1, (w, h), cw, ch, Resampling::Standard, 2048);
+            let mut r = Raster::new(cw, ch);
+            r.paste(0, 0, cw, ch, &bytes);
+            r.drop_clear_tiles();
+            r
+        };
+        let same = |a: &Raster, b: &Raster, what: &str| {
+            assert_eq!((a.width(), a.height()), (b.width(), b.height()), "{what}");
+            assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "{what}: the pixels");
+            let (cols, rows) = a.grid();
+            for ty in 0..rows {
+                for tx in 0..cols {
+                    assert_eq!(a.tile(tx, ty).is_some(), b.tile(tx, ty).is_some(), "{what}: tile {tx}, {ty}");
+                }
+            }
+        };
+        for shown in [true, false] {
+            clip.background_visible = shown;
+            let tiled = frame_picture(clip, &ids, 1, (w, h), w, h, 2048);
+            same(&tiled, &whole(clip, (w, h)), &format!("paper {shown}"));
+        }
+        // through a camera of its own size (a symbol's clip drawn through its camera)
+        let mut cam = p.new_camera_row((150, 100));
+        cam.transform = cam.camera.unwrap().placed_on((300, 200));
+        let clip = &mut p.scenes[0];
+        clip.layers.insert(0, cam);
+        let tiled = frame_picture(clip, &ids, 1, (w, h), 150, 100, 2048);
+        same(&tiled, &whole(clip, (150, 100)), "through the camera");
+        // asked for another size: brought to it as the frame is
+        let tiled = frame_picture(clip, &ids, 1, (w, h), 75, 50, 2048);
+        same(&tiled, &whole(clip, (75, 50)), "another size");
     }
 
     #[test]

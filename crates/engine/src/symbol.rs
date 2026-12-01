@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crate::colour::Rgba;
 use crate::easing::EaseKind;
-use crate::export::render::{self, Resampling};
+use crate::export::render;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::keyframes::{KeyValue, Keyframes};
 use crate::playback::LoopMode;
@@ -238,6 +238,8 @@ pub struct SymbolPictures {
     /// take, and the pass making pictures now (see [`FRAMES_BUDGET`]).
     frames: HashMap<(Id, u32), KeptFrame>,
     frames_bytes: u64,
+    /// The most `frames_bytes` reached since [`SymbolPictures::frames_memory`] last told it.
+    frames_peak: u64,
     pass: u64,
     /// The clip, frame and canvas each symbol layer's picture shows, by the layer's id.
     shown: HashMap<Id, (Id, u32, (u32, u32))>,
@@ -274,6 +276,15 @@ struct Made {
     pending: bool,
 }
 
+/// What the symbol clips' frames kept take (see [`SymbolPictures::frames_memory`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FramesMemory {
+    pub frames: usize,
+    pub bytes: u64,
+    pub once: u64,
+    pub peak: u64,
+}
+
 impl SymbolPictures {
     /// None drawn yet, for a project whose objects `ids` names.
     pub fn of(ids: &FileIds) -> SymbolPictures {
@@ -299,6 +310,7 @@ impl SymbolPictures {
         // (they began as a copy of these: what they hold now is the newer)
         self.frames = made.frames;
         self.frames_bytes = made.frames_bytes;
+        self.frames_peak = self.frames_peak.max(made.frames_peak);
         self.pass = self.pass.max(made.pass);
         self.ready = made.ready;
         self.drawn = if layers_drawn { made.drawn } else { HashMap::new() };
@@ -331,6 +343,7 @@ impl SymbolPictures {
             self.frames_bytes = self.frames_bytes.saturating_sub(old.pixels.painted_bytes());
         }
         self.frames_bytes += bytes;
+        self.frames_peak = self.frames_peak.max(self.frames_bytes);
         if self.frames_bytes > FRAMES_MOST {
             self.let_go_down_to(FRAMES_MOST, true);
         }
@@ -373,6 +386,22 @@ impl SymbolPictures {
     /// How many of the clips' frames are kept, and the bytes they take.
     pub fn frames_kept(&self) -> (usize, u64) {
         (self.frames.len(), self.frames_bytes)
+    }
+
+    /// The kept frames' memory: how many, their bytes as counted, those bytes with each tile
+    /// shared between frames counted once, and the most counted since this was last asked.
+    pub fn frames_memory(&mut self) -> FramesMemory {
+        let mut seen = std::collections::HashSet::new();
+        for k in self.frames.values() {
+            seen.extend(k.pixels.tile_addresses());
+        }
+        let peak = std::mem::replace(&mut self.frames_peak, self.frames_bytes);
+        FramesMemory {
+            frames: self.frames.len(),
+            bytes: self.frames_bytes,
+            once: seen.len() as u64 * crate::raster::TILE_BYTES as u64,
+            peak: peak.max(self.frames_bytes),
+        }
     }
 }
 
@@ -815,17 +844,18 @@ fn clip_frame(
     // its paper on its page (or its camera's frame); one filling everything goes under it instead
     let (shows, everywhere) = paper_in_symbol(&s.clip, frame);
     clip.background_visible = shows && !everywhere;
+    // its own pictures there unpacked on the workers while what it holds is drawn, then waited for
+    let packed = packed_at(&clip, frame);
+    crate::unpack::unpack_soon(packed.clone(), true);
     chain.push(s.clip.id);
     let was = std::mem::replace(&mut pictures.pending, false);
     show_in(symbols, &mut clip, frame, canvas, pictures, chain);
     chain.pop();
+    crate::unpack::unpack_now(packed);
     let pending = pictures.pending;
     pictures.pending |= was;
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-    let bytes = render::frame(&clip, &pictures.ids, frame, canvas, w, h, Resampling::Standard, cap);
-    let mut r = Raster::new(w, h);
-    r.paste(0, 0, w, h, &bytes);
-    r.drop_clear_tiles();
+    let r = render::frame_picture(&clip, &pictures.ids, frame, canvas, w, h, cap);
     if pending {
         return r;
     }
@@ -833,15 +863,62 @@ fn clip_frame(
     r
 }
 
-/// `picture` made `canvas`'s size: what lies inside it from the top left, unscaled.
+/// The pictures of `clip`'s layers showing at its frame `frame` still packed.
+fn packed_at(clip: &Clip, frame: u32) -> Vec<std::sync::Arc<crate::raster::Packed>> {
+    let mut out = Vec::new();
+    for (row, time) in clip.layers.iter().zip(clip.row_times(frame)) {
+        let Some(time) = time else { continue };
+        let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+        out.extend(d.layers.iter().filter_map(|l| l.pixels.packed_part()).filter(|p| !p.is_unpacked()));
+    }
+    out
+}
+
+/// `picture` made `canvas`'s size: what lies inside it from the top left, unscaled (its painted
+/// part, cut to the canvas). Tile by tile: a tile wholly inside both is shared, the others' parts
+/// copied.
 fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
     if (picture.width(), picture.height()) == canvas {
         return picture;
     }
     let mut out = Raster::new(canvas.0, canvas.1);
-    if let Some((r, bytes)) = picture.cropped() {
-        out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+    if picture.has_beyond() {
+        if let Some((r, bytes)) = picture.cropped() {
+            out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+        }
+        return out;
     }
+    let ink = picture.content_bounds().intersect(out.bounds());
+    if ink.is_empty() {
+        return out;
+    }
+    let t = crate::raster::TILE;
+    let row = (t * 4) as usize;
+    let (cols, rows) = picture.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(tile) = picture.tile(tx, ty) else { continue };
+            let (ox, oy) = ((tx * t) as i32, (ty * t) as i32);
+            let whole = IRect::new(ox, oy, ox + t as i32, oy + t as i32);
+            let part = whole.intersect(ink);
+            if part.is_empty() {
+                continue;
+            }
+            if part == whole {
+                out.set_tile(tx, ty, Some(tile));
+                continue;
+            }
+            let Some(d) = out.tile_mut(tx, ty) else { continue };
+            let (from, len) = ((part.x0 - ox) as usize * 4, part.width() as usize * 4);
+            for y in part.y0..part.y1 {
+                let at = (y - oy) as usize * row + from;
+                if let (Some(d), Some(s)) = (d.px.get_mut(at..at + len), tile.px.get(at..at + len)) {
+                    d.copy_from_slice(s);
+                }
+            }
+        }
+    }
+    out.drop_clear_tiles();
     out
 }
 
@@ -1016,6 +1093,55 @@ mod tests {
     use crate::easing::Easing;
     use crate::keyframes::{Channel, INT, Key};
 
+    /// A symbol's frame cut to another canvas tile by tile has what pasting its painted part did:
+    /// canvases smaller, larger and of other shapes, pictures painted at their edges, across tiles,
+    /// with clear pixels holding colour; a tile wholly inside both is shared.
+    #[test]
+    fn a_frame_cut_to_a_canvas_by_tiles_is_as_its_painted_part_pasted() {
+        let old = |picture: &Raster, canvas: (u32, u32)| {
+            if (picture.width(), picture.height()) == canvas {
+                return picture.clone();
+            }
+            let mut out = Raster::new(canvas.0, canvas.1);
+            if let Some((r, bytes)) = picture.cropped() {
+                out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+            }
+            out
+        };
+        let mut seed = 11u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        for (w, h) in [(200, 150), (130, 64), (64, 64), (333, 97)] {
+            let mut picture = Raster::new(w, h);
+            for _ in 0..6 {
+                let (x, y) = ((next() % w) as i32, (next() % h) as i32);
+                let (pw, ph) = (next() % 90 + 1, next() % 70 + 1);
+                let a = (next() % 256) as u8;
+                let px = if next() % 4 == 0 { [7, 3, 1, 0] } else { [a / 2, a / 3, a, a] };
+                picture.paste(x, y, pw, ph, &px.repeat((pw * ph) as usize));
+            }
+            for canvas in [(w, h), (w / 2, h), (w + 70, h + 3), (64, 200), (w, h / 3 + 1), (1, 1)] {
+                let new = fitted(picture.clone(), canvas);
+                let want = old(&picture, canvas);
+                assert_eq!((new.width(), new.height()), canvas);
+                assert_eq!(new.read_rect(new.bounds()), want.read_rect(want.bounds()), "{w}×{h} to {canvas:?}");
+                let (cols, rows) = new.grid();
+                for ty in 0..rows {
+                    for tx in 0..cols {
+                        assert_eq!(new.tile(tx, ty).is_some(), want.tile(tx, ty).is_some(), "{w}×{h} to {canvas:?}");
+                    }
+                }
+            }
+        }
+        // inside both: the frame's own tile
+        let mut p = Raster::new(200, 200);
+        p.paste(0, 0, 128, 128, &[9, 9, 9, 255].repeat(128 * 128));
+        let cut = fitted(p.clone(), (150, 300));
+        assert!(std::sync::Arc::ptr_eq(&cut.tile(1, 1).unwrap(), &p.tile(1, 1).unwrap()));
+    }
+
     fn keyed(keys: &[(i64, i64, EaseKind)]) -> Keyframes {
         let mut c = Channel::new(TIME, INT);
         c.keys = keys
@@ -1118,7 +1244,7 @@ mod tests {
         let shown = |p: &Project| {
             let c = p.with_symbols_at(&p.scenes[0], 1, (8, 8));
             let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, Resampling::Nearest, cap);
+            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, render::Resampling::Nearest, cap);
             let at = |x: usize, y: usize| f[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].to_vec();
             (at(2, 2), at(6, 6))
         };
@@ -1150,7 +1276,7 @@ mod tests {
         let shown = |p: &Project| {
             let c = p.with_symbols_at(&p.scenes[0], 1, (8, 8));
             let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, Resampling::Nearest, cap);
+            let f = render::frame(&c, &p.file, 1, (8, 8), 8, 8, render::Resampling::Nearest, cap);
             let at = |x: usize, y: usize| f[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].to_vec();
             (at(1, 1), at(5, 5))
         };

@@ -63,27 +63,62 @@ fn the_screen_the_layout_is_measured_on_is_drawn_as_measured_on_every_kind() {
     }
 }
 
+/// The automatic factor and the pixels an interface unit takes for a window on a monitor `w` ×
+/// `h` pixels at the system's `scale`.
+fn on_monitor(window: (f32, f32), (w, h): (f32, f32), scale: f32) -> (f32, f32) {
+    let s = interface_scale_on(window.0, window.1, (w, h), scale, DESKTOP, None);
+    (s.factor, s.density)
+}
+
 #[test]
-fn a_desktop_window_grows_the_interface_with_it_over_the_monitors_own_scale() {
-    // 1920 × 1080 at 100 %: 1080 of 744 is 1.45
-    let s = auto(1920.0, 1080.0, 1.0, DESKTOP);
-    assert!(near(s.factor, 1.45) && near(s.density, 1.45));
-    // the same at 150 %: 1280 × 720 points, smaller than the layout, so as measured (at 1.5)
-    let s = auto(1920.0, 1080.0, 1.5, DESKTOP);
-    assert!(near(s.factor, 1.0) && near(s.density, 1.5) && near(s.width, 1280.0));
-    // 2560 × 1440 at 100 %: 1.935 down to its step
-    assert!(near(auto(2560.0, 1440.0, 1.0, DESKTOP).factor, 1.9));
-    // 3840 × 2160 at 150 % (2560 × 1440 points) and at 200 % (1920 × 1080)
-    let s = auto(3840.0, 2160.0, 1.5, DESKTOP);
-    assert!(near(s.factor, 1.9) && near(s.density, 2.85));
-    let s = auto(3840.0, 2160.0, 2.0, DESKTOP);
-    assert!(near(s.factor, 1.45) && near(s.density, 2.9));
-    // 3840 × 2160 at 100 %: 2.9 to fit, held to the most
-    assert!(near(auto(3840.0, 2160.0, 1.0, DESKTOP).factor, DESKTOP_MOST));
-    // never larger than the layout fits: a wide, short window grows by its height
-    assert!(near(auto_interface_factor(3000.0, 800.0, DESKTOP), 1.05));
-    // a tall, narrow one by its width (900 of 744)
-    assert!(near(auto_interface_factor(900.0, 1400.0, DESKTOP), 1.2));
+fn a_desktop_monitor_with_more_points_than_a_usual_one_grows_the_interface_by_as_much() {
+    // the usual monitor (1920 × 1080 points) and fewer: as measured over the system's scale, as
+    // every other program; more: grown by as much, up to twice
+    let table = [
+        // Full HD at 100, 125, 150 and 200 %: the system's scale alone (200 % leaves 960 × 540
+        // points, room for 1.1 at most: 1.0 fits)
+        ((1920.0, 1080.0), [(1.0, 1.0), (1.0, 1.25), (1.0, 1.5), (1.0, 2.0)]),
+        // QHD: 2560 × 1440 points at 100 % (1440 of 1080: 1.33, its step 1.30), 2048 × 1152 at 125 %
+        ((2560.0, 1440.0), [(1.3, 1.3), (1.05, 1.3125), (1.0, 1.5), (1.0, 2.0)]),
+        // 4K: about two pixels a unit at every scale (100 % held to the most)
+        ((3840.0, 2160.0), [(2.0, 2.0), (1.6, 2.0), (1.3, 1.95), (1.0, 2.0)]),
+        // a laptop's 1366 × 768 and a 1920 × 1200 monitor: as measured (the laptop at 200 % has
+        // 683 × 384 points: shrunk to keep 640 × 480 units)
+        ((1366.0, 768.0), [(1.0, 1.0), (1.0, 1.25), (1.0, 1.5), (0.8, 1.6)]),
+        ((1920.0, 1200.0), [(1.0, 1.0), (1.0, 1.25), (1.0, 1.5), (1.0, 2.0)]),
+        // an ultrawide 3440 × 1440 at 100 %: by its height, 1.3
+        ((3440.0, 1440.0), [(1.3, 1.3), (1.05, 1.3125), (1.0, 1.5), (1.0, 2.0)]),
+    ];
+    for (monitor, rows) in table {
+        for (scale, (factor, density)) in [1.0, 1.25, 1.5, 2.0].into_iter().zip(rows) {
+            // the window filling the monitor, and a smaller one on it with room for the size: the
+            // same size
+            let smaller = (monitor.0 * 0.6, monitor.1 * 0.7);
+            let room =
+                (smaller.0 / scale / factor) >= LEAST_ROOM_LONG && (smaller.1 / scale / factor) >= LEAST_ROOM_SHORT;
+            for window in std::iter::once(monitor).chain(room.then_some(smaller)) {
+                let (f, d) = on_monitor(window, monitor, scale);
+                assert!(near(f, factor) && near(d, density), "{monitor:?} at {scale}: {f} ({d} px), {window:?}");
+            }
+        }
+    }
+    // the pixels a unit takes on a monitor at its usual scale: never less than the system asks,
+    // never above twice it, and about the same across monitors bought for a desk
+    for (monitor, scale) in [((1920.0, 1080.0), 1.0), ((2560.0, 1440.0), 1.25), ((3840.0, 2160.0), 1.5)] {
+        let (_, d) = on_monitor(monitor, monitor, scale);
+        assert!(d >= scale - 1e-4 && d <= 2.0 * scale + 1e-4, "{monitor:?} {scale}: {d}");
+    }
+    // the window's own size when the monitor's isn't known (none, zero or not a number)
+    for bad in [(0.0, 0.0), (f32::NAN, 1440.0), (-1.0, -1.0)] {
+        let (f, _) = on_monitor((2560.0, 1440.0), bad, 1.0);
+        assert!(near(f, 1.3), "{bad:?}: {f}");
+    }
+    // a window too small for the monitor's size keeps the least room (640 × 480 units)
+    let s = interface_scale_on(800.0, 600.0, (3840.0, 2160.0), 1.0, DESKTOP, None);
+    assert!(near(s.factor, 1.25) && s.width >= LEAST_ROOM_LONG && s.height >= LEAST_ROOM_SHORT);
+    // never larger than the room on a wide or a tall screen: by its shorter side
+    assert!(near(auto_interface_factor(3000.0, 800.0, DESKTOP), 1.0));
+    assert!(near(auto_interface_factor(1200.0, 2400.0, DESKTOP), 1.1));
 }
 
 #[test]
@@ -96,14 +131,14 @@ fn the_automatic_factor_holds_to_its_bounds_and_takes_no_bad_numbers() {
     // a tiny phone (320 × 568): the room would want 0.66, the finger's floor wins
     assert!(near(auto(320.0, 568.0, 1.0, PHONE).factor, TOUCH_FLOOR));
     // steps of 5 %, rounded down
-    assert!(near(auto_interface_factor(1200.0, 1000.0, DESKTOP), 1.05));
+    assert!(near(auto_interface_factor(2200.0, 1240.0, DESKTOP), 1.1));
     for bad in [f32::NAN, f32::INFINITY, 0.0, -5.0] {
         assert!(near(auto_interface_factor(bad, 800.0, PHONE), 1.0));
         let s = auto(1920.0, bad, 1.0, DESKTOP);
         assert!(near(s.factor, 1.0) && s.width.is_finite() && s.height.is_finite());
         // a bad display scale is taken as 1
-        let s = auto(1920.0, 1080.0, bad, DESKTOP);
-        assert!(near(s.factor, 1.45) && near(s.density, 1.45));
+        let s = auto(2560.0, 1440.0, bad, DESKTOP);
+        assert!(near(s.factor, 1.3) && near(s.density, 1.3));
     }
 }
 
@@ -242,12 +277,12 @@ fn the_interface_size_row_is_on_the_appearance_page_and_its_choice_is_kept() {
 #[test]
 fn the_size_keys_step_from_the_size_shown_and_go_back_to_automatic() {
     let s = Session::new();
-    // Automatic on a 1920 × 1080 monitor at 100 %: 145 %
-    assert!(near(s.interface_scale(1920.0, 1080.0, 1.0, DESKTOP).factor, 1.45));
-    // ctrl, shift and = (which types a plus with shift): one size up from 145
+    // Automatic on a 2560 × 1440 monitor at 100 %: 130 %
+    assert!(near(s.interface_scale(2560.0, 1440.0, 1.0, DESKTOP).factor, 1.3));
+    // ctrl, shift and = (which types a plus with shift): one size up from 130
     assert_eq!(s.key("+".into(), true, true, false), Some(Shortcut::LargerInterface));
     assert_eq!(s.interface_size_index(), 6);
-    assert!(near(s.interface_scale(1920.0, 1080.0, 1.0, DESKTOP).factor, 1.5));
+    assert!(near(s.interface_scale(2560.0, 1440.0, 1.0, DESKTOP).factor, 1.5));
     assert_eq!(s.key("-".into(), true, true, false), Some(Shortcut::SmallerInterface));
     assert_eq!(s.key("-".into(), true, true, false), Some(Shortcut::SmallerInterface));
     assert_eq!(s.interface_size_index(), 4);
@@ -259,7 +294,7 @@ fn the_size_keys_step_from_the_size_shown_and_go_back_to_automatic() {
     assert_eq!(s.key("0".into(), true, true, false), Some(Shortcut::AutomaticInterface));
     assert_eq!(s.interface_size_index(), 0);
     // (the next frame works Automatic out again)
-    assert!(near(s.interface_scale(1920.0, 1080.0, 1.0, DESKTOP).factor, 1.45));
+    assert!(near(s.interface_scale(2560.0, 1440.0, 1.0, DESKTOP).factor, 1.3));
     // ctrl and = alone still zoom the canvas, leaving the interface alone
     assert_eq!(s.key("=".into(), true, false, false), Some(Shortcut::ZoomIn));
     assert_eq!(s.interface_size_index(), 0);

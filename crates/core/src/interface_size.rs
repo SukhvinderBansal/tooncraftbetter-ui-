@@ -1,8 +1,9 @@
 //! The interface's size: one factor every interface unit is drawn at, on top of the system's own
 //! scale (the display's pixels per point on the desktop, the density on Android). The layout is
 //! measured on a screen [`DESIGN_SHORT`] × [`DESIGN_LONG`] points; Automatic shrinks it to fit a
-//! phone, keeps it as measured on a tablet and grows it with a desktop window, and Settings ›
-//! Appearance › Interface Size can pick a size instead. Only the interface is scaled: the bars,
+//! phone, keeps it as measured on a tablet and on a desktop grows it with a monitor that has more
+//! points than a usual one ([`DESKTOP_SHORT`] × [`DESKTOP_LONG`]), and Settings › Appearance ›
+//! Interface Size can pick a size instead. Only the interface is scaled: the bars,
 //! panels, popovers, menus, cards and the timeline. The canvas keeps its pixels.
 //!
 //! Both interfaces ask [`Session::interface_scale`] for the screen units per interface unit and
@@ -25,7 +26,16 @@ pub const LEAST_ROOM_SHORT: f32 = 480.0;
 pub const LEAST_TOUCH_TARGET: f32 = 36.0;
 pub const TOUCH_FLOOR: f32 = LEAST_TOUCH_TARGET / crate::chrome::BUTTON;
 
-/// The most a desktop window grows the interface by itself.
+/// A usual desktop monitor in points (Full HD at the system's 100 %): on it, or on any with fewer
+/// points (a smaller one, or one the system scales up), a desktop draws the layout as measured,
+/// the system's scale doing the rest as for every other program. A monitor with more points (a
+/// large one at a small scale) grows the interface by as much, so it keeps about one size on every
+/// monitor. The monitor's, not the window's: a desktop program keeps its size as its window is
+/// made smaller or larger.
+pub const DESKTOP_SHORT: f32 = 1080.0;
+pub const DESKTOP_LONG: f32 = 1920.0;
+
+/// The most a desktop monitor grows the interface by itself.
 pub const DESKTOP_MOST: f32 = 2.0;
 
 /// The automatic factor goes in steps of this many percent (rounded down), so a window being
@@ -89,6 +99,13 @@ fn fit(width: f32, height: f32) -> f32 {
     (short / DESIGN_SHORT).min(long / DESIGN_LONG)
 }
 
+/// How far a desktop monitor `width` × `height` (points) goes past a usual one: its shorter side
+/// against [`DESKTOP_SHORT`], its longer against [`DESKTOP_LONG`].
+fn desktop_fit(width: f32, height: f32) -> f32 {
+    let (short, long) = (width.min(height), width.max(height));
+    (short / DESKTOP_SHORT).min(long / DESKTOP_LONG)
+}
+
 /// The most any size may be in a window `width` × `height`: what leaves it the least room.
 fn most(width: f32, height: f32) -> f32 {
     let (short, long) = (width.min(height), width.max(height));
@@ -99,12 +116,12 @@ fn usable(v: f32) -> bool {
     v.is_finite() && v > 0.0
 }
 
-/// The automatic factor in a window `width` × `height` (interface units at factor 1, the system's
-/// scale already taken):
+/// The automatic factor on a screen `width` × `height` (interface units at factor 1, the system's
+/// scale already taken: a phone's or tablet's window, a desktop's monitor):
 /// - a phone's or a tablet's: as measured (1) where the layout fits, else shrunk to fit, but
 ///   never below [`TOUCH_FLOOR`] (the buttons stay a finger's size);
-/// - a desktop's: grown with the window as far as the layout fits it, from 1 to
-///   [`DESKTOP_MOST`].
+/// - a desktop's: as measured on a usual monitor or a smaller one, grown on one with more points
+///   by as much as it has more ([`DESKTOP_SHORT`] × [`DESKTOP_LONG`]), up to [`DESKTOP_MOST`].
 ///
 /// In steps of [`STEP_PERCENT`], rounded down.
 #[uniffi::export]
@@ -112,21 +129,35 @@ pub fn auto_interface_factor(width: f32, height: f32, kind: DeviceKind) -> f32 {
     if !(usable(width) && usable(height)) {
         return 1.0;
     }
-    let f = percent(stepped(fit(width, height)));
     match kind {
-        DeviceKind::Phone | DeviceKind::Tablet => f.clamp(TOUCH_FLOOR, 1.0),
-        DeviceKind::Desktop => f.clamp(1.0, DESKTOP_MOST),
+        DeviceKind::Phone | DeviceKind::Tablet => percent(stepped(fit(width, height))).clamp(TOUCH_FLOOR, 1.0),
+        DeviceKind::Desktop => percent(stepped(desktop_fit(width, height))).clamp(1.0, DESKTOP_MOST),
     }
 }
 
 /// How the interface is drawn in a window `width_px` × `height_px` (screen pixels) at the
 /// system's `display_scale` (pixels per point or dp) on `kind`: at `size` percent, or Automatic
 /// (none). No size leaves the window less than the least room in interface units, except that on
-/// a touch screen the factor never goes below [`TOUCH_FLOOR`].
+/// a touch screen the factor never goes below [`TOUCH_FLOOR`]. Automatic as for a screen the size
+/// of the window (see [`interface_scale_on`]).
 #[uniffi::export]
 pub fn interface_scale_for(
     width_px: f32,
     height_px: f32,
+    display_scale: f32,
+    kind: DeviceKind,
+    size: Option<u32>,
+) -> InterfaceScale {
+    interface_scale_on(width_px, height_px, (width_px, height_px), display_scale, kind, size)
+}
+
+/// [`interface_scale_for`] for a window on a screen `screen_px` (its width and height in screen
+/// pixels: a desktop's monitor), which Automatic goes by (the window's own size when the screen's
+/// is unknown).
+pub fn interface_scale_on(
+    width_px: f32,
+    height_px: f32,
+    screen_px: (f32, f32),
     display_scale: f32,
     kind: DeviceKind,
     size: Option<u32>,
@@ -144,8 +175,10 @@ pub fn interface_scale_for(
         };
     }
     let room = percent(stepped(most(w, h)));
+    let (sw, sh) = (screen_px.0 / scale, screen_px.1 / scale);
+    let screen = if usable(sw) && usable(sh) { (sw, sh) } else { (w, h) };
     let mut factor = match size {
-        None => auto_interface_factor(w, h, kind),
+        None => auto_interface_factor(screen.0, screen.1, kind),
         Some(p) => percent(p),
     }
     .min(room);
@@ -230,8 +263,23 @@ impl Session {
         display_scale: f32,
         kind: DeviceKind,
     ) -> InterfaceScale {
+        self.interface_scale_on_screen(width_px, height_px, width_px, height_px, display_scale, kind)
+    }
+
+    /// [`Session::interface_scale`] for a window on a screen `screen_width_px` × `screen_height_px`
+    /// (a desktop's monitor, in screen pixels), which Automatic goes by.
+    pub fn interface_scale_on_screen(
+        &self,
+        width_px: f32,
+        height_px: f32,
+        screen_width_px: f32,
+        screen_height_px: f32,
+        display_scale: f32,
+        kind: DeviceKind,
+    ) -> InterfaceScale {
         self.with(|st| {
-            let s = interface_scale_for(width_px, height_px, display_scale, kind, st.interface_size());
+            let screen = (screen_width_px, screen_height_px);
+            let s = interface_scale_on(width_px, height_px, screen, display_scale, kind, st.interface_size());
             if s.factor != st.interface_factor {
                 let how = if s.automatic { "automatic" } else { "picked" };
                 log::info!(

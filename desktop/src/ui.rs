@@ -1898,16 +1898,19 @@ pub fn prepare(ctx: &egui::Context) {
 }
 
 /// Draws the interface at the size the core works out for a window `width` × `height` pixels on
-/// a monitor of `scale` pixels per point: egui's zoom is the factor on the monitor's scale, so
-/// every interface unit (each panel, popover, menu, card and the timeline) is drawn at the
-/// core's density, text and icons made at it. The canvas keeps its pixels.
+/// a monitor `screen` pixels (Automatic goes by it) of `scale` pixels per point: egui's zoom is
+/// the factor on the monitor's scale, so every interface unit (each panel, popover, menu, card and
+/// the timeline) is drawn at the core's density, text and icons made at it. The canvas keeps its
+/// pixels.
 pub fn follow_interface_size(
     ctx: &egui::Context,
     session: &Session,
     (width, height): (f32, f32),
+    screen: (f32, f32),
     scale: f32,
 ) -> tooncraft_core::interface_size::InterfaceScale {
-    let s = session.interface_scale(width, height, scale, tooncraft_core::interface_size::DeviceKind::Desktop);
+    let desktop = tooncraft_core::interface_size::DeviceKind::Desktop;
+    let s = session.interface_scale_on_screen(width, height, screen.0, screen.1, scale, desktop);
     // (set at once, not at the next frame: the input taken next is in the new points)
     if ctx.zoom_factor() != s.factor {
         ctx.options_mut(|o| o.zoom_factor = s.factor);

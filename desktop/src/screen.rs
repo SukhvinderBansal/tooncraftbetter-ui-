@@ -125,7 +125,11 @@ impl Screen {
         // the interface's size for the window as it is now (before its input is taken in points)
         let size = self.window.inner_size();
         let scale = self.window.scale_factor() as f32;
-        crate::ui::follow_interface_size(self.egui.egui_ctx(), session, (size.width as f32, size.height as f32), scale);
+        let window = (size.width as f32, size.height as f32);
+        // the monitor it is on (Automatic goes by it; the window's own size when the system won't say)
+        let monitor = self.window.current_monitor().map(|m| m.size()).filter(|m| m.width > 0 && m.height > 0);
+        let screen = monitor.map_or(window, |m| (m.width as f32, m.height as f32));
+        crate::ui::follow_interface_size(self.egui.egui_ctx(), session, window, screen, scale);
         let picked = session.interface_size_index();
         #[allow(unused_mut)]
         let mut raw = self.egui.take_egui_input(&self.window);

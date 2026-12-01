@@ -695,6 +695,8 @@ pub enum FileError {
     Damaged { reason: String },
     /// The system couldn't read or write the file.
     Io { reason: String },
+    /// The device hasn't the memory free that the project takes.
+    NotEnoughMemory { reason: String },
 }
 
 impl std::fmt::Display for FileError {
@@ -704,6 +706,7 @@ impl std::fmt::Display for FileError {
             FileError::Unsupported { reason } => write!(f, "made by a newer version: {reason}"),
             FileError::Damaged { reason } => write!(f, "damaged: {reason}"),
             FileError::Io { reason } => write!(f, "{reason}"),
+            FileError::NotEnoughMemory { reason } => write!(f, "not enough memory: {reason}"),
         }
     }
 }
@@ -715,6 +718,7 @@ impl From<projfile::Error> for FileError {
             projfile::Error::Unsupported(reason) => FileError::Unsupported { reason },
             projfile::Error::Damaged(reason) => FileError::Damaged { reason },
             projfile::Error::Io(reason) => FileError::Io { reason },
+            projfile::Error::Memory(reason) => FileError::NotEnoughMemory { reason },
         }
     }
 }
@@ -825,6 +829,34 @@ pub(crate) fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// What the system said of the device's memory (bytes), as far as it said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MemoryFacts {
+    pub(crate) total: Option<u64>,
+    pub(crate) available: Option<u64>,
+    /// The most the system means the app to take.
+    pub(crate) app: Option<u64>,
+}
+
+impl MemoryFacts {
+    /// As the system says them itself, where it does (Android and Linux).
+    fn read() -> MemoryFacts {
+        MemoryFacts { total: editor::memory_total(), available: editor::memory_available(), app: None }
+    }
+
+    /// The budget of the pictures unpacked (see `editor::ahead::pictures_budget`).
+    fn pictures_budget(&self) -> u64 {
+        editor::ahead::pictures_budget(self.total, self.available, self.app)
+    }
+}
+
+/// How many frames ahead of the one shown their pictures are unpacked while playing.
+pub const PLAY_AHEAD: u32 = 3;
+
+/// A project file is opened only when the memory free is at least this many times its size (its
+/// pictures stay packed in memory as the file has them, beside the rest it reads).
+pub const OPEN_SHARE: u64 = 2;
+
 pub(crate) struct State {
     pub(crate) editor: Editor,
     touches: touch::Touches,
@@ -839,8 +871,11 @@ pub(crate) struct State {
     /// How many pictures had been unpacked when the screen was last drawn (one unpacked since: it
     /// is drawn again, in place of the clear one shown meanwhile).
     pub(crate) unpacked_seen: u64,
-    /// The memory pictures are unpacked into ahead as a project opens (none: the device's share).
-    pub(crate) unpack_budget: Option<u64>,
+    /// What the system said of the device's memory (see [`Session::set_memory`]).
+    pub(crate) memory: MemoryFacts,
+    /// How often unpacking a picture had been refused for want of memory when the screen was last
+    /// drawn (more since: a notice says so).
+    pub(crate) refusals_seen: u64,
     /// How many projects have been opened (each open's frames tell which open they show).
     pub(crate) opens: u64,
     /// The project file the open project was opened from, and the project as it was last read or
@@ -1017,6 +1052,15 @@ impl Session {
 }
 
 impl Session {
+    /// The memory free now (bytes): the least of what the system says now and what it last told.
+    fn memory_free(&self) -> Option<u64> {
+        let told = self.with(|st| st.memory.available);
+        match (editor::memory_available(), told) {
+            (Some(now), Some(told)) => Some(now.min(told)),
+            (now, told) => now.or(told),
+        }
+    }
+
     /// Opens what was read, from the file at `file` if it came from one (saving goes back there).
     fn open_read(&self, opened: projfile::Opened, file: Option<std::path::PathBuf>) -> OpenedProject {
         let report = OpenedProject {
@@ -1043,10 +1087,10 @@ impl Session {
         self.with(|st| {
             st.opens += 1;
             st.editor.open(opened.project, &opened.state);
-            // the pictures likeliest wanted unpacked ahead, on worker threads
-            let budget = st.unpack_budget.unwrap_or_else(|| editor::ahead::ahead_budget(editor::memory_total()));
-            tooncraft_engine::unpack::unpack_soon(st.editor.pictures_ahead(budget), false);
             st.saved = file.is_some().then(|| (st.editor.project.clone(), st.editor.edit_state()));
+            // the pictures likeliest wanted unpacked ahead, on worker threads, within the budget
+            // (what the project before held let go of by now)
+            tooncraft_engine::unpack::unpack_soon(st.editor.pictures_ahead(tooncraft_engine::unpack::room()), false);
             st.autosave = autosave::Autosave::default();
             if file.is_some() {
                 st.autosave.open(now);
@@ -1277,6 +1321,7 @@ impl Gathered {
 /// to `time`), its heavy pictures made here too: the session is held for all of it (see
 /// [`gather_away`]).
 pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
+    tooncraft_engine::unpack::next_frame();
     gather_frame(st, time, None).0
 }
 
@@ -1289,6 +1334,8 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
 /// session has moved on since or its pictures came short).
 pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> bool) -> Option<(Gathered, bool)> {
     let started = Instant::now();
+    // the pictures read from here on are this frame's: kept unpacked until the next
+    tooncraft_engine::unpack::next_frame();
     let mut work = {
         let mut st = shared.state.lock();
         if !ok(&st) {
@@ -1316,6 +1363,21 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
 /// [`gather_away`]); whether the frame is up to date.
 fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::FrameWork>) -> (Gathered, bool) {
     let started = Instant::now();
+    // pictures there was no memory to unpack (they show clear): said once
+    let refused = tooncraft_engine::unpack::short_of_memory();
+    if refused != st.refusals_seen {
+        st.refusals_seen = refused;
+        st.editor.memory_short();
+        log::warn!(
+            "pictures couldn't be unpacked for want of memory ({refused} times so far; {} MB of {} MB unpacked)",
+            tooncraft_engine::unpack::held_bytes() >> 20,
+            tooncraft_engine::unpack::budget() >> 20
+        );
+    }
+    // playing: the next frames' pictures unpacked ahead (the frame itself waits for its own)
+    if st.editor.playing() {
+        tooncraft_engine::unpack::unpack_soon(st.editor.pictures_next(PLAY_AHEAD), false);
+    }
     let grid = appearance::background_grid(st);
     let editor = &mut st.editor;
     let m = editor.shown_view();
@@ -1478,6 +1540,9 @@ impl Session {
         init_android_log();
         let project = Project::new("Unnamed", width, height, fps);
         log::info!("session on a {}×{} project at {} fps", project.width, project.height, fps);
+        // the pictures' budget as the system says the memory is (the interface tells more after)
+        let memory = MemoryFacts::read();
+        tooncraft_engine::unpack::set_budget(memory.pictures_budget());
         let state = State {
             editor: Editor::new(project),
             touches: touch::Touches::default(),
@@ -1486,7 +1551,8 @@ impl Session {
             stop: false,
             drawn: 0,
             unpacked_seen: 0,
-            unpack_budget: None,
+            memory,
+            refusals_seen: tooncraft_engine::unpack::short_of_memory(),
             opens: 0,
             file: None,
             saved: None,
@@ -1553,8 +1619,14 @@ impl Session {
             st.editor.trim_caches();
             st.media.deck.let_go_of_pictures()
         });
-        log::warn!("the system is short of memory (level {level}): {} MB of video pictures let go of", freed >> 20);
-        u64::try_from(freed).unwrap_or(u64::MAX)
+        // the project's pictures not on the screen: unpacked again when next wanted
+        let pictures = tooncraft_engine::unpack::let_go_unused();
+        log::warn!(
+            "the system is short of memory (level {level}): {} MB of video pictures and {} MB of the project's pictures let go of",
+            freed >> 20,
+            pictures >> 20
+        );
+        u64::try_from(freed).unwrap_or(u64::MAX).saturating_add(pictures)
     }
 
     // ---- the screen ----
@@ -2547,10 +2619,20 @@ impl Session {
         let read = if folder {
             projfile::read_folder(at).map_err(FileError::from).map(|opened| (opened, None, 0))
         } else {
-            std::fs::read(at).map_err(|e| FileError::Io { reason: format!("{path}: {e}") }).and_then(|bytes| {
-                let opened = projfile::read(&bytes)?;
-                Ok((opened, Some(at.to_path_buf()), bytes.len()))
-            })
+            // read a piece at a time, never whole; one the memory free can't hold isn't tried
+            let len = std::fs::metadata(at).map_or(0, |m| m.len());
+            match self.memory_free() {
+                Some(free) if len > free / OPEN_SHARE => Err(FileError::NotEnoughMemory {
+                    reason: format!(
+                        "the project takes {} MB and the device has {} MB free",
+                        len.div_ceil(1 << 20),
+                        free >> 20
+                    ),
+                }),
+                _ => projfile::read_path(at)
+                    .map_err(FileError::from)
+                    .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX))),
+            }
         };
         let (opened, file, bytes) = read.inspect_err(|e| {
             let why = applog::work::hidden(&e.to_string(), &path);
@@ -2561,12 +2643,51 @@ impl Session {
             );
         })?;
         let report = self.open_read(opened, file);
+        // the current frame's pictures unpacked before the open is over: it shows whole at once
+        let now = self.with(|st| st.editor.pictures_now());
+        let shown = now.len();
+        tooncraft_engine::unpack::unpack_now(now);
         applog::work::told(
             "open",
             false,
-            &format!("{what} read in {} ms ({} KB)", started.elapsed().as_millis(), bytes / 1024),
+            &format!(
+                "{what} read in {} ms ({} KB; {shown} pictures unpacked for the first frame; pictures packed {} MB, unpacked {} MB of {} MB)",
+                started.elapsed().as_millis(),
+                bytes / 1024,
+                tooncraft_engine::unpack::packed_bytes() >> 20,
+                tooncraft_engine::unpack::held_bytes() >> 20,
+                tooncraft_engine::unpack::limit() >> 20
+            ),
         );
         Ok(report)
+    }
+
+    /// What the system says of the device's memory (bytes; 0 where it doesn't say): all of it,
+    /// what is free now, and the most it means the app to take. The pictures a project's file left
+    /// packed are unpacked within a budget made from them (see `editor::ahead::pictures_budget`),
+    /// and a project file too big for what is free isn't opened (the open says why).
+    pub fn set_memory(&self, total: u64, available: u64, app: u64) {
+        let known = |n: u64| (n > 0).then_some(n);
+        let facts = MemoryFacts { total: known(total), available: known(available), app: known(app) };
+        let budget = facts.pictures_budget();
+        self.with(|st| st.memory = facts);
+        tooncraft_engine::unpack::set_budget(budget);
+        log::info!(
+            "memory: {} MB, {} MB free, the app's share {} MB: pictures unpacked within {} MB",
+            facts.total.unwrap_or(0) >> 20,
+            facts.available.unwrap_or(0) >> 20,
+            facts.app.unwrap_or(0) >> 20,
+            budget >> 20
+        );
+    }
+
+    /// Whether every picture the current frame shows is unpacked (those that aren't are asked for
+    /// first: a clear picture shows in their place meanwhile).
+    pub fn frame_pictures_ready(&self) -> bool {
+        let now = self.with(|st| st.editor.pictures_now());
+        let ready = now.is_empty();
+        tooncraft_engine::unpack::unpack_soon(now, true);
+        ready
     }
 
     /// Whether a frame of the project opened last has been drawn: until then an open isn't over

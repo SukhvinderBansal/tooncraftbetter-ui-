@@ -1,14 +1,84 @@
 //! Zip archives as the project file uses them: reading entries (stored or deflated, Zip64 or
 //! not) and writing stored ones, folders included. No encryption or multi-part archives.
+//!
+//! An archive is read from bytes in memory or from a file a piece at a time (only its list and
+//! the entries asked for are read, so a large project file never sits in memory whole); the
+//! memory for each piece read from a file is asked for first (see [`crate::memory`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::Mutex;
 
-/// An archive read into memory: its entries by name.
+/// An archive: its entries by name.
 pub struct ZipReader<'a> {
-    bytes: &'a [u8],
+    bytes: Bytes<'a>,
     entries: Vec<Entry>,
     /// Where each name's (first) entry is.
     by_name: HashMap<String, usize>,
+}
+
+/// A file an archive is read from a piece at a time.
+pub struct ZipFile {
+    file: Mutex<std::fs::File>,
+    len: u64,
+}
+
+impl ZipFile {
+    pub fn open(path: &std::path::Path) -> std::io::Result<ZipFile> {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(ZipFile { file: Mutex::new(file), len })
+    }
+
+    /// The file's length in bytes.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// `len` bytes from `at`; none past the end, when reading fails, or when the system refuses
+    /// the memory.
+    fn read(&self, at: u64, len: usize) -> Option<Vec<u8>> {
+        if at.checked_add(u64::try_from(len).ok()?)? > self.len {
+            return None;
+        }
+        let mut out = crate::memory::zeroed(len)?;
+        let mut file = self.file.lock().ok()?;
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.read_exact(&mut out).ok()?;
+        Some(out)
+    }
+}
+
+/// Where an archive's bytes are.
+#[derive(Clone, Copy)]
+enum Bytes<'a> {
+    Memory(&'a [u8]),
+    File(&'a ZipFile),
+}
+
+impl Bytes<'_> {
+    fn len(&self) -> u64 {
+        match self {
+            Bytes::Memory(b) => b.len() as u64,
+            Bytes::File(f) => f.len,
+        }
+    }
+
+    /// `len` bytes from `at`, if there are that many.
+    fn at(&self, at: u64, len: usize) -> Option<Cow<'_, [u8]>> {
+        match self {
+            Bytes::Memory(b) => {
+                let at = usize::try_from(at).ok()?;
+                b.get(at..at.checked_add(len)?).map(Cow::Borrowed)
+            }
+            Bytes::File(f) => f.read(at, len).map(Cow::Owned),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -32,18 +102,39 @@ const FULL32: u32 = 0xFFFF_FFFF;
 impl<'a> ZipReader<'a> {
     /// The archive in `bytes`, if it is one.
     pub fn new(bytes: &'a [u8]) -> Option<ZipReader<'a>> {
-        let from = bytes.len().saturating_sub(TAIL);
-        let end = end_record(bytes.get(from..)?)? + from;
-        let (count, at) = match zip64_end(bytes, end) {
+        ZipReader::of(Bytes::Memory(bytes))
+    }
+
+    /// The archive in `file`, if it is one: its list read now, each entry when it is asked for.
+    pub fn in_file(file: &'a ZipFile) -> Option<ZipReader<'a>> {
+        ZipReader::of(Bytes::File(file))
+    }
+
+    fn of(bytes: Bytes<'a>) -> Option<ZipReader<'a>> {
+        let len = bytes.len();
+        // the end record and, before it, a Zip64 locator
+        let from = len.saturating_sub(TAIL as u64 + LOCATOR as u64);
+        let tail = bytes.at(from, usize::try_from(len - from).ok()?)?;
+        let skip = tail.len().saturating_sub(TAIL);
+        let in_tail = end_record(tail.get(skip..)?)? + skip;
+        let (count, at) = match zip64_end(&bytes, &tail, from, in_tail) {
             Some(found) => found,
-            None => (u64::from(u16le(bytes, end + 10)?), u64::from(u32le(bytes, end + 16)?)),
+            None => (u64::from(u16le(&tail, in_tail + 10)?), u64::from(u32le(&tail, in_tail + 16)?)),
         };
-        let entries = central_entries(bytes, usize::try_from(at).ok()?, count)?;
+        // the list: from its start up to the end records
+        let end = from + in_tail as u64;
+        let list = bytes.at(at, usize::try_from(end.checked_sub(at)?).ok()?)?;
+        let entries = central_entries(&list, 0, count)?;
         let mut by_name = HashMap::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
             by_name.entry(e.name.clone()).or_insert(i);
         }
         Some(ZipReader { bytes, entries, by_name })
+    }
+
+    /// Whether reading an entry asks the file for it (rather than memory holding it already).
+    pub fn reads_a_file(&self) -> bool {
+        matches!(self.bytes, Bytes::File(_))
     }
 
     fn entry(&self, name: &str) -> Option<&Entry> {
@@ -62,18 +153,19 @@ impl<'a> ZipReader<'a> {
         if e.size > MAX_ENTRY || e.compressed > MAX_ENTRY || e.flags & 1 != 0 {
             return None;
         }
-        let local = usize::try_from(e.local).ok()?;
-        if u32le(self.bytes, local)? != 0x0403_4B50 {
+        let head = self.bytes.at(e.local, 30)?;
+        if u32le(&head, 0)? != 0x0403_4B50 {
             return None;
         }
-        let name_len = usize::from(u16le(self.bytes, local + 26)?);
-        let extra = usize::from(u16le(self.bytes, local + 28)?);
-        let start = local.checked_add(30 + name_len + extra)?;
+        let name_len = u64::from(u16le(&head, 26)?);
+        let extra = u64::from(u16le(&head, 28)?);
+        let start = e.local.checked_add(30 + name_len + extra)?;
         let (compressed, size) = (usize::try_from(e.compressed).ok()?, usize::try_from(e.size).ok()?);
-        let raw = self.bytes.get(start..start.checked_add(compressed)?)?;
-        let data = match e.method {
-            0 => raw.to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, size).ok()?,
+        let raw = self.bytes.at(start, compressed)?;
+        let data = match (e.method, raw) {
+            (0, Cow::Owned(data)) => data,
+            (0, Cow::Borrowed(raw)) => crate::memory::copy(raw)?,
+            (8, raw) => miniz_oxide::inflate::decompress_to_vec_with_limit(&raw, size).ok()?,
             _ => return None,
         };
         (data.len() == size && crc32(&data) == e.crc).then_some(data)
@@ -82,6 +174,8 @@ impl<'a> ZipReader<'a> {
 
 /// The end record is in the last 64 KiB of an archive (its comment can be that long).
 const TAIL: usize = 22 + 0xFFFF;
+/// A Zip64 locator's length (right before the end record).
+const LOCATOR: usize = 20;
 
 /// Where the end record is in `tail`, the archive's last [`TAIL`] bytes (or all of it).
 fn end_record(tail: &[u8]) -> Option<usize> {
@@ -89,17 +183,22 @@ fn end_record(tail: &[u8]) -> Option<usize> {
 }
 
 /// The entry count and the central directory's offset from the Zip64 end record, when a locator
-/// sits right before the end record at `end`.
-fn zip64_end(bytes: &[u8], end: usize) -> Option<(u64, u64)> {
-    let locator = end.checked_sub(20)?;
-    if u32le(bytes, locator)? != 0x0706_4B50 {
+/// sits right before the end record (at `end` in `tail`, the archive's bytes from `from`).
+fn zip64_end(bytes: &Bytes<'_>, tail: &[u8], from: u64, end: usize) -> Option<(u64, u64)> {
+    let locator = end.checked_sub(LOCATOR)?;
+    if u32le(tail, locator)? != 0x0706_4B50 {
         return None;
     }
-    let at = usize::try_from(u64le(bytes, locator + 8)?).ok()?;
-    if u32le(bytes, at)? != 0x0606_4B50 {
+    let at = u64le(tail, locator + 8)?;
+    // (the record may sit in the tail, or anywhere before it)
+    let record = match at.checked_sub(from).and_then(|i| usize::try_from(i).ok()) {
+        Some(i) => Cow::Borrowed(tail.get(i..i.checked_add(56)?)?),
+        None => bytes.at(at, 56)?,
+    };
+    if u32le(&record, 0)? != 0x0606_4B50 {
         return None;
     }
-    Some((u64le(bytes, at + 32)?, u64le(bytes, at + 48)?))
+    Some((u64le(&record, 32)?, u64le(&record, 48)?))
 }
 
 /// The `count` entries the central directory at `at` in `bytes` lists.
@@ -416,6 +515,44 @@ mod tests {
         out.extend_from_slice(&start.to_le_bytes());
         out.extend_from_slice(&[0, 0]);
         assert_eq!(ZipReader::new(&out).unwrap().read("a").unwrap(), data);
+    }
+
+    /// An archive read from its file a piece at a time reads as it does from memory, and never
+    /// holds the file whole.
+    #[test]
+    fn an_archive_reads_from_its_file_as_from_memory() {
+        let dir = std::env::temp_dir().join(format!("tc-zip-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for zip64 in [false, true] {
+            let bytes = archive(zip64);
+            let path = dir.join(format!("a{zip64}.zip"));
+            std::fs::write(&path, &bytes).unwrap();
+            let file = ZipFile::open(&path).unwrap();
+            assert_eq!(file.len(), bytes.len() as u64);
+            let (from_file, in_memory) = (ZipReader::in_file(&file).unwrap(), ZipReader::new(&bytes).unwrap());
+            assert!(from_file.reads_a_file() && !in_memory.reads_a_file());
+            assert_eq!(from_file.names().collect::<Vec<_>>(), in_memory.names().collect::<Vec<_>>());
+            for name in in_memory.names() {
+                assert_eq!(from_file.read(name), in_memory.read(name), "{name}");
+            }
+            assert_eq!(from_file.read("missing"), None);
+            // no memory for the big entry: none (and counted), the small ones still read
+            let refused = crate::memory::refused_here();
+            crate::memory::refuse_over_here(Some(50_000));
+            assert_eq!(from_file.read("P/Textures/T"), None);
+            assert_eq!(in_memory.read("P/Textures/T"), None);
+            assert!(from_file.read("P/data").is_some());
+            crate::memory::refuse_over_here(None);
+            assert_eq!(crate::memory::refused_here(), refused + 2);
+        }
+        // a damaged file reads as nothing
+        let path = dir.join("cut.zip");
+        let bytes = archive(true);
+        std::fs::write(&path, &bytes[..bytes.len() - 30]).unwrap();
+        assert!(ZipReader::in_file(&ZipFile::open(&path).unwrap()).is_none());
+        std::fs::write(&path, b"").unwrap();
+        assert!(ZipReader::in_file(&ZipFile::open(&path).unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

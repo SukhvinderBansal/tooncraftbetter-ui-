@@ -143,7 +143,7 @@ impl Lift {
             let (cols, rows) = out.grid();
             for ty in 0..rows {
                 for tx in 0..cols {
-                    let Some(top) = self.pixels.tile(tx, ty).cloned() else { continue };
+                    let Some(top) = self.pixels.tile(tx, ty) else { continue };
                     let Some(tile) = out.tile_mut(tx, ty) else { continue };
                     for (d, s) in tile.px.iter_mut().zip(top.px.iter()) {
                         *d = d.saturating_add(*s);

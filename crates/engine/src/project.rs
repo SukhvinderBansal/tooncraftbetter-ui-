@@ -1151,7 +1151,7 @@ mod tests {
         let old = later.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
         let mut cropped = Raster::new(128, 128);
         for (tx, ty) in [(0, 0), (1, 0)] {
-            cropped.set_tile(tx, ty, old.tile(tx, ty).cloned());
+            cropped.set_tile(tx, ty, old.tile(tx, ty));
         }
         later.scenes[0].layers[0].drawings[0].layers[0].pixels = cropped;
         later.scenes[0].layers[0].drawings[0].layers.truncate(1);

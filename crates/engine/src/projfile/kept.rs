@@ -388,8 +388,8 @@ pub struct ProjectKept {
     pub legacy_clips: Vec<(String, Value)>,
     /// Every other file, by its path in the project folder.
     pub files: BTreeMap<String, Vec<u8>>,
-    /// Each picture file a picture row names, by its UUID.
-    pub textures: BTreeMap<String, Vec<u8>>,
+    /// Each picture file a picture row names, by its UUID (shared with the pictures left packed).
+    pub textures: BTreeMap<String, std::sync::Arc<[u8]>>,
     /// Our scenes' thumbnails as read, by the scene's UUID.
     pub thumbnails: HashMap<String, Vec<u8>>,
     /// Folders, by their path.

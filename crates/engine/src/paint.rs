@@ -516,7 +516,7 @@ impl StrokePaint {
         for (tx, ty) in self.before.tiles_in(rect) {
             let index = (ty * cols + tx) as usize;
             let Some(mask) = self.mask.get(index).and_then(Option::as_ref) else {
-                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+                target.set_tile(tx, ty, self.before.tile(tx, ty));
                 continue;
             };
             // the selection's coverage here (none: the stroke leaves this tile as it was)
@@ -524,7 +524,7 @@ impl StrokePaint {
                 Some(c) => match c.tile(tx, ty) {
                     Some(t) => Some(t.clone()),
                     None => {
-                        target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+                        target.set_tile(tx, ty, self.before.tile(tx, ty));
                         continue;
                     }
                 },
@@ -532,7 +532,7 @@ impl StrokePaint {
             };
             let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
             let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
-            let before = self.before.tile(tx, ty).cloned();
+            let before = self.before.tile(tx, ty);
             // a locked transparency keeps a clear tile clear
             if self.keep_alpha && before.is_none() {
                 target.set_tile(tx, ty, None);
@@ -574,16 +574,16 @@ impl StrokePaint {
     /// holds it, as far as the selection covers each pixel.
     fn apply_wet(&self, work: &Raster, target: &mut Raster, rect: IRect) {
         for (tx, ty) in work.tiles_in(rect) {
-            let painted = work.tile(tx, ty).cloned();
+            let painted = work.tile(tx, ty);
             let Some(clip) = &self.clip else {
                 target.set_tile(tx, ty, painted);
                 continue;
             };
-            let Some(sel) = clip.tile(tx, ty).cloned() else {
-                target.set_tile(tx, ty, self.before.tile(tx, ty).cloned());
+            let Some(sel) = clip.tile(tx, ty) else {
+                target.set_tile(tx, ty, self.before.tile(tx, ty));
                 continue;
             };
-            let before = self.before.tile(tx, ty).cloned();
+            let before = self.before.tile(tx, ty);
             target.set_tile(tx, ty, painted.clone());
             let Some(out) = target.tile_mut(tx, ty) else { continue };
             for (i, px) in out.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {

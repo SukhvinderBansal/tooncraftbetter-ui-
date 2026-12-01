@@ -1,8 +1,10 @@
 //! Pictures a project's file left packed, unpacked ahead of need on worker threads as the project
-//! opens: the open clip's drawings nearest the current frame first, then the rest of it, then the
-//! other scenes' and the symbols', as many as a budget of memory holds. The rest are unpacked the
-//! first time they are wanted (a clear picture showing in a picture's place on the canvas
-//! meanwhile). Each stays packed beside its pixels, so nothing of it is lost.
+//! opens: the current frame's at once (the open waits for them), then the open clip's drawings
+//! nearest the current frame, then the rest of it, then the other scenes' and the symbols', as
+//! many as the budget of memory for pictures holds (see [`pictures_budget`]). The rest
+//! are unpacked the first time they are wanted (a clear picture showing in a picture's place on
+//! the canvas meanwhile), and past the budget those drawn least recently are let go of again
+//! (`tooncraft_engine::unpack`). Each stays packed beside its pixels, so nothing of it is lost.
 
 use std::sync::Arc;
 
@@ -11,15 +13,33 @@ use tooncraft_engine::raster::Packed;
 
 use super::Editor;
 
-/// The most memory pictures are unpacked into ahead of need (bytes), and the share of the
-/// device's memory they take at most.
-pub const AHEAD_MOST: u64 = 1_000_000_000;
-pub const AHEAD_SHARE: u64 = 4;
+/// The most the pictures unpacked take (bytes): the reference's limit, on a device with memory to
+/// spare.
+pub const PICTURES_MOST: u64 = tooncraft_engine::unpack::MOST_BUDGET;
+/// The least they are given, however short the device is (a few whole pictures).
+pub const PICTURES_LEAST: u64 = 64 << 20;
 
-/// The budget of pictures unpacked ahead on a device of `total` bytes of memory (none known: the
-/// most): a quarter of it, no more than [`AHEAD_MOST`].
-pub fn ahead_budget(total: Option<u64>) -> u64 {
-    total.map_or(AHEAD_MOST, |t| (t / AHEAD_SHARE).min(AHEAD_MOST))
+/// The budget of the project's pictures (packed and unpacked: see `tooncraft_engine::unpack`) on
+/// a device of `total` bytes of memory with `available`
+/// free and `app` the most the system means the app to take (each as far as the system says):
+/// a quarter of what is free, and half the larger of the app's share and an eighth of the device
+/// (without the app's share, a quarter of the device), whichever is least; at most
+/// [`PICTURES_MOST`], at least [`PICTURES_LEAST`].
+pub fn pictures_budget(total: Option<u64>, available: Option<u64>, app: Option<u64>) -> u64 {
+    let mut budget = PICTURES_MOST;
+    if let Some(free) = available {
+        budget = budget.min(free / 4);
+    }
+    let share = match (app, total) {
+        (Some(app), Some(total)) => Some(app.max(total / 8) / 2),
+        (Some(app), None) => Some(app / 2),
+        (None, Some(total)) => Some(total / 4),
+        (None, None) => None,
+    };
+    if let Some(share) = share {
+        budget = budget.min(share);
+    }
+    budget.max(PICTURES_LEAST)
 }
 
 /// How many frames drawing `d` lies from `frame` (none inside it).
@@ -29,6 +49,43 @@ fn distance(d: &Drawing, frame: u32) -> u32 {
 }
 
 impl Editor {
+    /// The packed pictures the current frame shows that aren't unpacked; those that are, kept
+    /// unpacked as this frame's (see `tooncraft_engine::unpack::next_frame`).
+    pub(crate) fn pictures_now(&self) -> Vec<Arc<Packed>> {
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let mut out: Vec<Arc<Packed>> = Vec::new();
+        let shown = clip.layers.iter().flat_map(|r| &r.drawings).filter(|d| distance(d, self.frame) == 0);
+        for pixels in shown.flat_map(|d| &d.layers).map(|l| &l.pixels) {
+            pixels.mark_drawn();
+            if let Some(p) = pixels.packed_part()
+                && !p.is_unpacked()
+                && !out.iter().any(|q| Arc::ptr_eq(q, &p))
+            {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// The packed pictures the `count` frames after the current one show (round to the start past
+    /// the end, as playing loops) that aren't unpacked, the nearest first: unpacked ahead while
+    /// playing.
+    pub(crate) fn pictures_next(&self, count: u32) -> Vec<Arc<Packed>> {
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let length = self.length().max(1);
+        let mut out: Vec<Arc<Packed>> = Vec::new();
+        for k in 1..=count.min(length) {
+            let frame = (self.frame.saturating_sub(1) + k) % length + 1;
+            let shown = clip.layers.iter().flat_map(|r| &r.drawings).filter(|d| distance(d, frame) == 0);
+            for p in shown.flat_map(|d| &d.layers).filter_map(|l| l.pixels.packed_part()) {
+                if !p.is_unpacked() && !out.iter().any(|q| Arc::ptr_eq(q, &p)) {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
     /// The packed pictures to unpack ahead of need, the likeliest wanted first, as many as
     /// `budget` bytes (unpacked) hold.
     pub(crate) fn pictures_ahead(&self, budget: u64) -> Vec<Arc<Packed>> {
@@ -67,10 +124,42 @@ mod tests {
     use tooncraft_engine::projfile::{self, EditState};
 
     #[test]
-    fn the_budget_is_a_quarter_of_the_memory_up_to_a_gigabyte() {
-        assert_eq!(ahead_budget(None), AHEAD_MOST);
-        assert_eq!(ahead_budget(Some(2 << 30)), (2 << 30) / 4);
-        assert_eq!(ahead_budget(Some(16 << 30)), AHEAD_MOST);
+    fn the_budget_follows_the_devices_memory_and_the_apps_share() {
+        const GB: u64 = 1 << 30;
+        const MB: u64 = 1 << 20;
+        // nothing known: the most
+        assert_eq!(pictures_budget(None, None, None), PICTURES_MOST);
+        // the tester's tablet: 3.8 GB, 1.6 GB free, the app meant to take 512 MB: 256 MB
+        assert_eq!(pictures_budget(Some(3891 * MB), Some(1638 * MB), Some(512 * MB)), 256 * MB);
+        // a big tablet: 12 GB, 5 GB free, 512 MB: an eighth of the device, halved
+        assert_eq!(pictures_budget(Some(12 * GB), Some(5 * GB), Some(512 * MB)), 768 * MB);
+        // little free: a quarter of it
+        assert_eq!(pictures_budget(Some(12 * GB), Some(GB), Some(512 * MB)), 256 * MB);
+        // the device alone (the desktop on Linux): a quarter of it, up to the most
+        assert_eq!(pictures_budget(Some(2 * GB), None, None), GB / 2);
+        assert_eq!(pictures_budget(Some(32 * GB), None, None), PICTURES_MOST);
+        // however short: the least
+        assert_eq!(pictures_budget(Some(GB), Some(100 * MB), Some(64 * MB)), PICTURES_LEAST);
+    }
+
+    #[test]
+    fn playing_unpacks_ahead_the_next_frames_round_the_loop() {
+        let mut e = opened();
+        e.go_to_frame(4);
+        let greys: Vec<u8> = e.pictures_next(3).iter().map(|p| grey_of(p, &e)).collect();
+        // frames 5, then 1 and 2 (the loop's start)
+        assert_eq!(greys, [200, 40, 80]);
+    }
+
+    #[test]
+    fn the_current_frames_pictures_are_those_drawn_on_it() {
+        let e = opened();
+        let now = e.pictures_now();
+        assert_eq!(now.len(), 1);
+        assert_eq!(grey_of(&now[0], &e), 120);
+        tooncraft_engine::unpack::unpack_now(now);
+        assert!(e.current_drawing().unwrap().layers[0].pixels.is_unpacked());
+        assert!(e.pictures_now().is_empty());
     }
 
     /// A project read from its file: one row of five one-frame drawings, each painted 10 × 10

@@ -1450,15 +1450,17 @@ impl Renderer {
                 }
                 sent = true;
                 let run = (tx - start) as usize;
-                let tile = |t: u32| pixels.tile(t, ty).map_or(&ZEROS[..], |t| &t.px[..]);
+                // (the run's tiles held while they are sent: a packed picture may let go of its own)
+                let tiles: Vec<_> = (start..tx).map(|t| pixels.tile(t, ty)).collect();
+                let tile = |i: usize| tiles.get(i).and_then(Option::as_ref).map_or(&ZEROS[..], |t| &t.px[..]);
                 let data: &[u8] = if run == 1 {
-                    tile(start)
+                    tile(0)
                 } else {
                     // the run's rows side by side: row r of each tile, then row r + 1
                     self.strip.clear();
                     self.strip.reserve(run * TILE_BYTES);
                     for r in 0..TILE as usize {
-                        for t in start..tx {
+                        for t in 0..run {
                             let px = tile(t);
                             let row = px.get(r * row_bytes..(r + 1) * row_bytes).or_else(|| ZEROS.get(..row_bytes));
                             self.strip.extend_from_slice(row.unwrap_or(&[]));

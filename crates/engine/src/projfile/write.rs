@@ -1394,7 +1394,7 @@ impl<'a> Writer<'a> {
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
-            self.textures.entry(texture.to_owned()).or_insert(Cow::Borrowed(bytes.as_slice()));
+            self.textures.entry(texture.to_owned()).or_insert(Cow::Borrowed(&bytes[..]));
         }
     }
 

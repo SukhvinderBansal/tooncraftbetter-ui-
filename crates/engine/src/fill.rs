@@ -303,7 +303,7 @@ fn classify(layers: &[SourceLayer], under: [u8; 4], width: u32, height: u32, tes
                 .iter()
                 .filter_map(|(r, o)| {
                     let o = if o.is_finite() { o.clamp(0.0, 1.0) } else { 0.0 };
-                    r.tile(tx, ty).filter(|_| o > 0.0).map(|t| (t.clone(), o))
+                    r.tile(tx, ty).filter(|_| o > 0.0).map(|t| (t, o))
                 })
                 .collect();
             let pixels: &[u8] = match tiles.as_slice() {

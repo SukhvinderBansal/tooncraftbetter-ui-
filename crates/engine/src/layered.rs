@@ -270,7 +270,7 @@ pub fn lay(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
     }
     for ty in 0..rows {
         for tx in 0..cols {
-            let Some(top) = src.tile(tx, ty).cloned() else { continue };
+            let Some(top) = src.tile(tx, ty) else { continue };
             let Some(tile) = dst.tile_mut(tx, ty) else { continue };
             for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
                 if s[3] == 0 {

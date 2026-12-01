@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
         val memory = android.app.ActivityManager.MemoryInfo()
         getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
         val left = "%.2f GB available%s".format(java.util.Locale.ROOT, memory.availMem / 1e9, if (memory.lowMemory) ", low" else "")
+        // the pictures' budget follows what is free now
+        vm.tellMemory(memory)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             logLine(LogLevel.WARNING, "memory", "trim level $level, $left")
             vm.session.trimMemory(level.toUInt())

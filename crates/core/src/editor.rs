@@ -259,13 +259,26 @@ pub fn budget_memory(total: Option<u64>, pointer_bits: u32) -> Option<u64> {
     Some(total.map_or(ADDRESSABLE_32_BIT, |t| t.min(ADDRESSABLE_32_BIT)))
 }
 
+/// The notice when pictures couldn't be unpacked for want of memory.
+pub const MEMORY_SHORT: &str = "Not enough memory to show every picture";
+
 /// The device's memory, bytes, where the system says (Android and Linux).
 pub(crate) fn memory_total() -> Option<u64> {
+    meminfo("MemTotal:")
+}
+
+/// The device's memory free for the taking now, bytes, where the system says (Android and Linux).
+pub(crate) fn memory_available() -> Option<u64> {
+    meminfo("MemAvailable:")
+}
+
+/// The line `key` of the system's memory facts, bytes.
+fn meminfo(key: &str) -> Option<u64> {
     if !cfg!(any(target_os = "android", target_os = "linux")) {
         return None;
     }
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let line = text.lines().find_map(|l| l.strip_prefix(key))?;
     let kb: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
     Some(kb * 1024)
 }
@@ -1433,6 +1446,11 @@ impl Editor {
         } else {
             false
         }
+    }
+
+    /// Some pictures couldn't be unpacked for want of memory (they show clear): the notice says so.
+    pub(crate) fn memory_short(&mut self) {
+        self.notice = Some(Cow::Borrowed(MEMORY_SHORT));
     }
 
     /// The notice an undo (or a redo) of the step `name` shows, for a moment shorter than other
@@ -4973,10 +4991,15 @@ impl Editor {
                             };
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
                                 // a layer Liquify works on shows through its map
-                                // (a picture still packed: a clear one in its place until it is unpacked)
-                                let pixels = self
-                                    .liquify_preview(l.id)
-                                    .unwrap_or_else(|| tooncraft_engine::unpack::ready_or_placeholder(&l.pixels));
+                                // (a picture still packed: a clear one in its place until it is unpacked;
+                                // playing, unpacked now: every frame shows whole)
+                                let pixels = self.liquify_preview(l.id).unwrap_or_else(|| {
+                                    if self.playing() {
+                                        tooncraft_engine::unpack::ready_now(&l.pixels)
+                                    } else {
+                                        tooncraft_engine::unpack::ready_or_placeholder(&l.pixels)
+                                    }
+                                });
                                 let effected = self.effects.get(l.id);
                                 let shown = effected.unwrap_or(pixels);
                                 // a symbol whose clip's paper fills everything: that paper under it

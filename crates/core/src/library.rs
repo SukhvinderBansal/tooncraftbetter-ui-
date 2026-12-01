@@ -675,7 +675,8 @@ impl Inner {
         if let Some(c) = self.cache.get(path).filter(|c| c.stamp == stamp) {
             return c.summary.clone();
         }
-        let summary = std::fs::read(path).ok().and_then(|b| projfile::peek(&b).ok()).map(Arc::new);
+        // (only the pieces the summary needs read: never a large project whole)
+        let summary = projfile::peek_path(path).ok().map(Arc::new);
         self.cache.insert(path.to_path_buf(), Cached { stamp, summary: summary.clone(), rendered: None });
         summary
     }
@@ -848,8 +849,7 @@ impl Inner {
     fn rewrite(&mut self, path: &Path, to: &Path, change: impl FnOnce(&mut Project)) -> Result<(), FileError> {
         let meta = std::fs::metadata(path).map_err(|e| io(e, path))?;
         let said = self.summary(path, &meta);
-        let bytes = std::fs::read(path).map_err(|e| io(e, path))?;
-        let mut opened = projfile::read(&bytes)?;
+        let mut opened = projfile::read_path(path)?;
         change(&mut opened.project);
         let seconds = |t: std::io::Result<SystemTime>| millis(t).map(|ms| ms.div_euclid(1000));
         let file_time = seconds(meta.modified());
@@ -864,8 +864,7 @@ impl Inner {
 
     /// A copy of the project at `path` in `dir`, made (and so opened) now.
     fn duplicate_project(&mut self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
-        let bytes = std::fs::read(path).map_err(|e| io(e, path))?;
-        let mut opened = projfile::read(&bytes)?;
+        let mut opened = projfile::read_path(path)?;
         let p = &mut opened.project;
         p.name = format!("{} {COPY}", p.name);
         // a copy is a project of its own: its own id, made now
@@ -912,9 +911,7 @@ impl Inner {
                 self.duplicate_folder(&entry.path(), &to.join(&name), depth + 1, now)
             } else if is_project_file(&name) {
                 // each project inside keeps its name: only the folder is the copy
-                let bytes = std::fs::read(entry.path()).map_err(|e| io(e, &entry.path()));
-                bytes.and_then(|b| {
-                    let mut opened = projfile::read(&b)?;
+                projfile::read_path(&entry.path()).map_err(FileError::from).and_then(|mut opened| {
                     opened.project.file.project = projfile::random_uuid();
                     opened.project.file.created = None;
                     let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
@@ -1060,7 +1057,7 @@ impl Inner {
         if !former.is_file() {
             return;
         }
-        let name = std::fs::read(&former).ok().and_then(|b| projfile::peek(&b).ok()).map(|s| s.name);
+        let name = projfile::peek_path(&former).ok().map(|s| s.name);
         let stem = safe_stem(name.as_deref().unwrap_or(UNNAMED));
         // never over a project of that name already there
         let Some(to) = unused(&self.root, &stem, Some(projfile::EXTENSION), None).filter(|p| *p != former) else {
@@ -1241,8 +1238,7 @@ impl ProjectLibrary {
                 let rendered = match st.cache.get(&path).and_then(|c| c.rendered.clone()) {
                     Some(r) => r,
                     None => {
-                        let bytes = std::fs::read(&path).ok()?;
-                        let opened = projfile::read(&bytes).ok()?;
+                        let opened = projfile::read_path(&path).ok()?;
                         let r = Arc::new(projfile::thumbnail(&opened.project)?);
                         if let Some(c) = st.cache.get_mut(&path) {
                             c.rendered = Some(Arc::clone(&r));

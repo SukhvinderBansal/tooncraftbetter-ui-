@@ -270,6 +270,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val memory = android.app.ActivityManager.MemoryInfo()
         app.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(memory)
         if (memory.availMem > 0) session.setDeviceMemory(memory.availMem.toULong())
+        // the memory the project's pictures may be unpacked into: from the device's, what is free and the app's share
+        tellMemory(memory)
         session.setFontFolder(File(app.filesDir, "Fonts").absolutePath)
         // the reader's languages: which of the system's fallback fonts draws characters a font lacks
         session.setLanguages(android.os.LocaleList.getDefault().toLanguageTags().split(",").filter { it.isNotBlank() })
@@ -287,10 +289,24 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Tells the core the device's memory as the system says it now ([memory]: read now when not given): all of
+     * it, what is free and the most the system means the app to take (the pictures' budget is made from them).
+     */
+    fun tellMemory(memory: android.app.ActivityManager.MemoryInfo? = null) {
+        val info = memory ?: android.app.ActivityManager.MemoryInfo().also {
+            getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(it)
+        }
+        val app = Runtime.getRuntime().maxMemory().takeIf { it in 1 until Long.MAX_VALUE } ?: 0L
+        session.setMemory(info.totalMem.coerceAtLeast(0).toULong(), info.availMem.coerceAtLeast(0).toULong(), app.toULong())
+    }
+
+    /**
      * Opens the project file at [path] in the editor, read on a thread of its own (the projects screen shows
      * "Opening" meanwhile): the editor comes on once it is open, or the projects screen says why it couldn't be.
      */
     fun open(path: String) {
+        // (whether it fits is weighed against the memory free now)
+        tellMemory()
         val started = opener.open(path, { session.openProject(it) }) { e ->
             opening = false
             if (e == null) {

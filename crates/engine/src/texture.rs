@@ -46,17 +46,31 @@ pub fn dimensions(data: &[u8]) -> Option<(u16, u16)> {
     ))
 }
 
-/// Reads a container; none when it isn't one, is damaged, or doesn't hold its size's pixels.
+/// Reads a container; none when it isn't one, is damaged, or doesn't hold its size's pixels (or
+/// the system had no memory for them: see [`decode_checked`]).
 pub fn decode(data: &[u8]) -> Option<Texture> {
-    let header = data.get(..HEADER)?;
-    if header.get(..4)? != MAGIC {
-        return None;
-    }
-    let width = u16::from_le_bytes([*header.get(6)?, *header.get(7)?]);
-    let height = u16::from_le_bytes([*header.get(8)?, *header.get(9)?]);
+    decode_checked(data).ok()
+}
+
+/// Why a container wasn't read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undecoded {
+    /// Not one, damaged, or not holding its size's pixels.
+    Damaged,
+    /// The system refused the memory its pixels take (see [`crate::memory`]).
+    NoMemory,
+}
+
+/// Reads a container, its pixels' memory asked for first (a refusal handed back, never an abort).
+pub fn decode_checked(data: &[u8]) -> Result<Texture, Undecoded> {
+    let (width, height) = dimensions(data).ok_or(Undecoded::Damaged)?;
     let expected = usize::from(width) * usize::from(height) * 4;
-    let pixels = applz4::decode(data.get(HEADER..)?, expected)?;
-    (pixels.len() == expected).then_some(Texture { width, height, pixels })
+    let out = crate::memory::room(expected).ok_or(Undecoded::NoMemory)?;
+    let pixels = data.get(HEADER..).and_then(|d| applz4::decode_onto(d, expected, out)).ok_or(Undecoded::Damaged)?;
+    if pixels.len() != expected {
+        return Err(Undecoded::Damaged);
+    }
+    Ok(Texture { width, height, pixels })
 }
 
 #[cfg(test)]
@@ -74,6 +88,12 @@ mod tests {
         // damaged, truncated, or not one at all
         assert!(decode(&bytes[..bytes.len() - 3]).is_none());
         assert!(decode(b"PNG").is_none());
-        assert!(encode(&Texture { pixels: vec![0; 3], ..t }).is_none());
+        assert!(encode(&Texture { pixels: vec![0; 3], ..t.clone() }).is_none());
+        // no memory for its pixels: told apart from damage
+        crate::memory::refuse_over_here(Some(1000));
+        assert_eq!(decode_checked(&bytes), Err(Undecoded::NoMemory));
+        crate::memory::refuse_over_here(None);
+        assert_eq!(decode_checked(&bytes), Ok(t));
+        assert_eq!(decode_checked(b"PNG"), Err(Undecoded::Damaged));
     }
 }

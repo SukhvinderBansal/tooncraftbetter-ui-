@@ -613,7 +613,7 @@ struct Reader {
     /// The picture rows layers of ours hold.
     claimed: HashSet<usize>,
     /// Every picture file a row names, by its UUID.
-    textures: BTreeMap<String, Vec<u8>>,
+    textures: BTreeMap<String, std::sync::Arc<[u8]>>,
     uuids: HashMap<(Kind, Id), String>,
     /// UUIDs given out already: one the file repeats names only the first thing it names.
     used: HashSet<String>,
@@ -1859,8 +1859,9 @@ impl Reader {
         {
             let (aw, ah) = (shared.w.min(u32::from(w)), shared.h.min(u32::from(h)));
             if aw > 0 && ah > 0 {
+                // (the bytes shared with what the file kept: never held twice)
                 let source = crate::raster::PackedSource {
-                    bytes: std::sync::Arc::from(bytes.as_slice()),
+                    bytes: std::sync::Arc::clone(bytes),
                     at: (shared.x, shared.y),
                     area: (aw, ah),
                 };
@@ -2661,7 +2662,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             && !textures.contains_key(texture)
             && let Some(bytes) = src.file(&format!("Textures/{texture}"))
         {
-            textures.insert(texture.to_owned(), bytes);
+            textures.insert(texture.to_owned(), std::sync::Arc::from(bytes));
         }
         if int_of(row, 1).is_some_and(|k| k != 1) {
             continue;

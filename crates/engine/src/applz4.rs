@@ -7,7 +7,13 @@ const BLOCK: usize = 64 * 1024;
 
 /// Decodes a framed stream; `None` if it is damaged or would come out longer than `limit`.
 pub fn decode(data: &[u8], limit: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    decode_onto(data, limit, Vec::new())
+}
+
+/// [`decode`] onto `out` (empty, its room asked for already: no more is asked while the stream
+/// stays within it).
+pub fn decode_onto(data: &[u8], limit: usize, mut out: Vec<u8>) -> Option<Vec<u8>> {
+    out.clear();
     let mut at = 0;
     loop {
         match data.get(at..at + 4)? {

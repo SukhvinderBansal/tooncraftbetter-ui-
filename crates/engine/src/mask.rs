@@ -90,7 +90,7 @@ pub fn keep_where(picture: &mut Raster, mask: &Raster, inverted: bool) {
             if picture.tile(tx, ty).is_none() {
                 continue;
             }
-            let cover = mask.tile(tx, ty).cloned();
+            let cover = mask.tile(tx, ty);
             if cover.is_none() && inverted {
                 continue;
             }

@@ -47,6 +47,8 @@ pub enum Error {
     Damaged(String),
     /// The system couldn't read or write a file.
     Io(String),
+    /// The system had no memory for what the file holds.
+    Memory(String),
 }
 
 impl std::fmt::Display for Error {
@@ -56,6 +58,7 @@ impl std::fmt::Display for Error {
             Error::Unsupported(why) => write!(f, "made by a newer version: {why}"),
             Error::Damaged(why) => write!(f, "damaged: {why}"),
             Error::Io(why) => write!(f, "{why}"),
+            Error::Memory(why) => write!(f, "not enough memory: {why}"),
         }
     }
 }
@@ -278,13 +281,38 @@ pub struct Summary {
 
 /// Reads a project file (a zip holding one project folder).
 pub fn read(bytes: &[u8]) -> Result<Opened, Error> {
-    read::project(&zip_source(bytes)?)
+    within_memory(|| read::project(&zip_source(zip::ZipReader::new(bytes))?))
+}
+
+/// Reads the project file at `path`, a piece at a time: only what the project needs is read
+/// (never the whole file at once), the memory for each piece asked for first. A refusal fails the
+/// read ([`Error::Memory`]): a project is never opened with parts of it left out for want of
+/// memory.
+pub fn read_path(path: &Path) -> Result<Opened, Error> {
+    let file = zip::ZipFile::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    within_memory(|| read::project(&zip_source(zip::ZipReader::in_file(&file))?))
 }
 
 /// Reads what the projects screen shows of the project file in `bytes`: its record and the
 /// picture standing for it, nothing of its scenes.
 pub fn peek(bytes: &[u8]) -> Result<Summary, Error> {
-    read::summary(&zip_source(bytes)?)
+    within_memory(|| read::summary(&zip_source(zip::ZipReader::new(bytes))?))
+}
+
+/// [`peek`] at the project file at `path`, reading only the pieces it needs.
+pub fn peek_path(path: &Path) -> Result<Summary, Error> {
+    let file = zip::ZipFile::open(path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
+    within_memory(|| read::summary(&zip_source(zip::ZipReader::in_file(&file))?))
+}
+
+/// What `read` comes to, unless the system refused memory to it meanwhile.
+fn within_memory<T>(read: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let refused = crate::memory::refused_here();
+    let out = read();
+    if crate::memory::refused_here() > refused {
+        return Err(Error::Memory("the project's pictures don't fit in the memory free now".into()));
+    }
+    out
 }
 
 /// The UUID a project file keeps its project under (its archive's top folder), as far as the file
@@ -306,8 +334,8 @@ pub fn folder_uuid(bytes: &[u8]) -> Option<String> {
 }
 
 /// The project folder in an archive.
-fn zip_source(bytes: &[u8]) -> Result<ZipSource<'_>, Error> {
-    let zip = zip::ZipReader::new(bytes).ok_or_else(|| Error::NotAProject("not a zip archive".into()))?;
+fn zip_source(zip: Option<zip::ZipReader<'_>>) -> Result<ZipSource<'_>, Error> {
+    let zip = zip.ok_or_else(|| Error::NotAProject("not a zip archive".into()))?;
     // the folder holding `data`: the shallowest, other than a system's own side folders
     let folder = zip
         .names()

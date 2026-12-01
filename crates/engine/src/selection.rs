@@ -327,14 +327,14 @@ pub fn hold_in(after: &mut Raster, before: &Raster, mask: &Raster, rect: IRect) 
     }
     for (tx, ty) in after.tiles_in(rect) {
         // nothing selected here: as it was
-        let Some(m) = mask.tile(tx, ty).cloned() else {
-            after.set_tile(tx, ty, before.tile(tx, ty).cloned());
+        let Some(m) = mask.tile(tx, ty) else {
+            after.set_tile(tx, ty, before.tile(tx, ty));
             continue;
         };
         if m.px.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             continue;
         }
-        let was = before.tile(tx, ty).cloned();
+        let was = before.tile(tx, ty);
         if after.tile(tx, ty).is_none() && was.is_none() {
             continue;
         }

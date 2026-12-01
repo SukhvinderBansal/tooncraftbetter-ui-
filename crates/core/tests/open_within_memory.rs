@@ -1,0 +1,274 @@
+//! A large project opened on a device short of memory (as a tester's tablet: 3.8 GB, 1.6 GB free,
+//! the app meant to take 512 MB): it opens, shows its first frame whole, and every frame after it,
+//! within that memory; and where the memory isn't there, the open says so instead of going down.
+//!
+//! Its own test binary: the memory is counted by an allocator of its own, every thread's.
+
+// The counting allocator hands each request to the system's.
+#![allow(unsafe_code)]
+
+#[cfg(test)]
+mod open_within_memory {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use tooncraft_core::{FileError, Session};
+    use tooncraft_engine::project::{Drawing, Project};
+    use tooncraft_engine::projfile::{self, EditState};
+    use tooncraft_engine::raster::{Packed, Raster};
+
+    /// Bytes held now, and the most held since the peak was last reset.
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    struct Counting;
+
+    fn took(n: usize) {
+        let now = HELD.fetch_add(n, Ordering::Relaxed) + n;
+        PEAK.fetch_max(now, Ordering::Relaxed);
+    }
+
+    // SAFETY: each call is the system allocator's, with the caller's own arguments; only counts
+    // are kept beside it.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc_zeroed(layout) };
+            if !p.is_null() {
+                took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr` came from this allocator with `layout`, as the caller promises.
+            unsafe { System.dealloc(ptr, layout) };
+            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as the caller promises for `ptr`, `layout` and `new_size`.
+            let p = unsafe { System.realloc(ptr, layout, new_size) };
+            if !p.is_null() {
+                HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+                took(new_size);
+            }
+            p
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// The bytes held now, made the peak from here on.
+    fn peak_from_here() -> usize {
+        let now = HELD.load(Ordering::Relaxed);
+        PEAK.store(now, Ordering::Relaxed);
+        now
+    }
+
+    fn mb(bytes: usize) -> f64 {
+        bytes as f64 / f64::from(1 << 20)
+    }
+
+    const MB: u64 = 1 << 20;
+    /// The tester's tablet: all its memory, what was free, and what the app is meant to take.
+    const TOTAL: u64 = 3891 * MB;
+    const FREE: u64 = 1638 * MB;
+    const APP: u64 = 512 * MB;
+
+    const ROWS: u32 = 5;
+    const FRAMES: u32 = 20;
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    /// The colour drawing `k` (row by row, frame by frame) is painted with.
+    fn colour(k: u32) -> [u8; 3] {
+        [(k * 2 % 256) as u8, (255 - k / FRAMES * 40) as u8, (64 + k % FRAMES * 8) as u8]
+    }
+
+    /// A drawing as a rig's part is: an oval filling most of the canvas in `k`'s colour, stripes
+    /// across its left part, a grain in every fourth band of rows (each picture packs to about
+    /// 1.5 MB, as painted ones with texture do).
+    fn part(k: u32) -> Raster {
+        let (w, h) = SIZE;
+        let mut r = Raster::new(w, h);
+        let [cr, cg, cb] = colour(k);
+        let (cx, cy, rx, ry) = (w as f32 / 2.0, h as f32 / 2.0, w as f32 * 0.45, h as f32 * 0.45);
+        let (cols, rows) = r.grid();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                let tile = r.tile_mut(tx, ty).unwrap();
+                for (i, px) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let (x, y) = (tx * 64 + i as u32 % 64, ty * 64 + i as u32 / 64);
+                    let (dx, dy) = ((x as f32 - cx) / rx, (y as f32 - cy) / ry);
+                    if dx * dx + dy * dy > 1.0 {
+                        continue;
+                    }
+                    let stripe = x < w / 3 && (y / 8 + k).is_multiple_of(6) && !(x / 16).is_multiple_of(3);
+                    *px = if stripe { [cr / 2, cg / 2, cb / 2, 255] } else { [cr, cg, cb, 255] };
+                    if (y / 4).is_multiple_of(4) {
+                        // (a hash of the place: no run repeats)
+                        let mut n =
+                            x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B) ^ k.wrapping_mul(0xC2B2_AE35);
+                        n ^= n >> 15;
+                        n = n.wrapping_mul(0x2C1B_3C6D);
+                        n ^= n >> 12;
+                        px[0] ^= (n & 7) as u8;
+                        px[1] ^= ((n >> 3) & 7) as u8;
+                        px[2] ^= ((n >> 6) & 7) as u8;
+                    }
+                }
+            }
+        }
+        r.drop_clear_tiles();
+        r
+    }
+
+    /// Writes the project: `ROWS` rows of `FRAMES` one-frame drawings, each a part of its own.
+    fn write_project(path: &std::path::Path) -> usize {
+        let mut p = Project::new("Big", SIZE.0, SIZE.1, 24);
+        let mut rows = Vec::new();
+        for row in 0..ROWS {
+            let mut layer = p.new_animation_layer(&format!("Part {row}"));
+            layer.drawings = (1..=FRAMES)
+                .map(|frame| {
+                    let mut d: Drawing = p.new_drawing(frame, 1);
+                    d.layers[0].pixels = part(row * FRAMES + frame - 1);
+                    d
+                })
+                .collect();
+            rows.push(layer);
+        }
+        p.scenes[0].layers = rows;
+        let bytes = projfile::write(&p, &EditState::default(), 1_700_000_000).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        bytes.len()
+    }
+
+    /// Waits (10 s at most) until the current frame's pictures are all unpacked.
+    fn wait_for_frame(s: &Session) -> bool {
+        let started = Instant::now();
+        while !s.frame_pictures_ready() {
+            if started.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    #[test]
+    fn a_big_project_opens_and_plays_within_512_mb_and_one_too_big_says_so() {
+        let dir = std::env::temp_dir().join(format!("tc-open-within-memory-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Big.tsproj");
+        let file = write_project(&path);
+
+        // before: the whole file read, then every picture unpacked, as opens were
+        let base = peak_from_here();
+        let started = Instant::now();
+        let every = {
+            let bytes = std::fs::read(&path).unwrap();
+            let opened = projfile::read(&bytes).unwrap();
+            let packed: Vec<std::sync::Arc<Packed>> = opened
+                .project
+                .scenes
+                .iter()
+                .flat_map(|c| &c.layers)
+                .flat_map(|r| &r.drawings)
+                .flat_map(|d| &d.layers)
+                .filter_map(|l| l.pixels.packed_part())
+                .collect();
+            for p in &packed {
+                Packed::unpack(p);
+            }
+            packed.iter().map(|p| p.unpacked_bytes()).sum::<u64>()
+        };
+        let before = PEAK.load(Ordering::Relaxed) - base;
+        let before_took = started.elapsed();
+
+        // now: the session told the tablet's memory
+        let s = Session::new();
+        s.set_memory(TOTAL, FREE, APP);
+        let budget = tooncraft_engine::unpack::budget();
+        assert_eq!(budget, 256 * MB);
+        assert_eq!(tooncraft_engine::unpack::packed_bytes(), 0, "nothing packed yet");
+        let base = peak_from_here();
+        let started = Instant::now();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let opened_in = started.elapsed();
+        // the first frame whole as soon as the open is over, as painted
+        assert!(s.frame_pictures_ready(), "the first frame's pictures unpacked by the open");
+        let first = PEAK.load(Ordering::Relaxed) - base;
+        let t = s.drawing_layer_thumbnail(0, 192, 108).unwrap();
+        let middle = ((54 * 192 + 96) * 4) as usize;
+        let shown = [t.pixels[middle], t.pixels[middle + 1], t.pixels[middle + 2]];
+        let near = |c: [u8; 3]| c.iter().zip(shown).all(|(a, b)| a.abs_diff(b) <= 4);
+        assert!((0..ROWS).any(|row| near(colour(row * FRAMES))), "{shown:?}");
+        // every frame in turn, as playing: each whole, the pictures within the budget
+        let (mut most_held, mut most_packed) = (0, 0);
+        for frame in (1..=FRAMES).chain(1..=FRAMES) {
+            tooncraft_engine::unpack::next_frame();
+            s.go_to_frame(frame);
+            assert!(wait_for_frame(&s), "frame {frame}");
+            let (held, packed) = (tooncraft_engine::unpack::held_bytes(), tooncraft_engine::unpack::packed_bytes());
+            most_held = most_held.max(held);
+            most_packed = most_packed.max(packed);
+            // (past what is left of the budget only by the frame's own pictures, never let go
+            // of while shown)
+            let limit = tooncraft_engine::unpack::limit();
+            assert!(held <= limit + 5 * 9 * MB, "frame {frame}: {} MB unpacked of {} MB", held / MB, limit / MB);
+        }
+        let after = PEAK.load(Ordering::Relaxed) - base;
+        let let_go = tooncraft_engine::unpack::let_go_count();
+        println!(
+            "a project of {ROWS} rows × {FRAMES} frames of {}×{} parts: the file {:.1} MB, its pictures {:.0} MB unpacked",
+            SIZE.0,
+            SIZE.1,
+            mb(file),
+            mb(every as usize)
+        );
+        println!(
+            "before (read whole, every picture unpacked): peak {:.0} MB, {:.2} s",
+            mb(before),
+            before_took.as_secs_f64()
+        );
+        println!(
+            "now (512 MB device, pictures within {} MB): opened in {:.2} s at a peak of {:.0} MB; every frame shown twice, peak {:.0} MB, {} MB packed and at most {} MB unpacked (of {} MB left them), {let_go} let go of",
+            budget / MB,
+            opened_in.as_secs_f64(),
+            mb(first),
+            mb(after),
+            most_packed / MB,
+            most_held / MB,
+            tooncraft_engine::unpack::limit() / MB
+        );
+        assert!(mb(before) > 512.0, "the old way doesn't fit: {:.0} MB", mb(before));
+        assert!(mb(after) < 512.0, "within the device's 512 MB: {:.0} MB", mb(after));
+        assert!(let_go > 0);
+
+        // memory the system won't give: the open says so, the open project stays as it was
+        tooncraft_engine::memory::refuse_over_here(Some(64 << 10));
+        let refused = s.open_project(path.to_string_lossy().into_owned());
+        tooncraft_engine::memory::refuse_over_here(None);
+        assert!(matches!(refused, Err(FileError::NotEnoughMemory { .. })), "{refused:?}");
+        assert!(refused.unwrap_err().to_string().starts_with("not enough memory"));
+        assert!(s.frame_pictures_ready());
+        // a file bigger than half the memory free isn't tried
+        s.set_memory(TOTAL, file as u64 * 3 / 2, APP);
+        let too_big = s.open_project(path.to_string_lossy().into_owned());
+        assert!(matches!(too_big, Err(FileError::NotEnoughMemory { .. })), "{too_big:?}");
+        println!("refused: {}", too_big.unwrap_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

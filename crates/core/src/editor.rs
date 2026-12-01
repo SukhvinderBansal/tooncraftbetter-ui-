@@ -1169,6 +1169,8 @@ impl Editor {
     /// pictures cost beside the project now counted, and the oldest steps let go of while the
     /// history holds more than its budget (the newest always kept).
     fn record_step(&mut self, name: Step, mut before: Snapshot) {
+        // a step of its own ends a slider's run of merged changes
+        self.merging = None;
         crate::applog::trail(
             "change",
             &format!(
@@ -1375,6 +1377,8 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         crate::applog::trail("undo", &format!("asked for ({} steps to undo)", self.history.len()));
+        // a slider moved after this makes a step of its own (not one merged into the step before)
+        self.merging = None;
         self.cancel_stroke();
         self.shape_edit = None;
         // while cropping, the crop tool's steps first
@@ -1421,6 +1425,7 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         crate::applog::trail("redo", "asked for");
+        self.merging = None;
         self.cancel_stroke();
         self.shape_edit = None;
         if self.crop_redo() {
@@ -4623,9 +4628,12 @@ impl Editor {
         })
     }
 
+    /// Sets the open clip's frame rate (1 to 60): one undo step, changes in a row (the FPS slider
+    /// dragged) merging into it.
     pub fn set_fps(&mut self, fps: u32) -> bool {
         let fps = fps.clamp(MIN_FPS, MAX_FPS);
-        self.step(Step::FrameRate, |e| match e.clip_mut() {
+        let Some(id) = self.clip().map(|c| c.id) else { return false };
+        self.step_merging(Step::FrameRate, ("frame rate", id), |e| match e.clip_mut() {
             Some(c) if c.fps != fps => {
                 c.fps = fps;
                 true
@@ -5509,6 +5517,60 @@ mod tests {
         assert_eq!(e.frame(), 1);
         e.fast_forward();
         assert_eq!(e.frame(), 3);
+    }
+
+    #[test]
+    fn the_fps_slider_dragged_between_drawing_steps_is_one_undo_step_so_undo_and_redo_reach_them() {
+        let mut e = editor();
+        let cells = |e: &Editor| spans(e).len();
+        // a drawing added, the FPS slider dragged from 24 down to 12 a frame rate at a time (as the
+        // popover's slider sends each whole number it passes), another drawing added
+        e.add_drawing();
+        let after_first = e.undo_steps();
+        let drawn = cells(&e);
+        for fps in (12..24).rev() {
+            assert!(e.set_fps(fps));
+        }
+        assert_eq!(e.timeline().fps, 12);
+        // one step for the whole drag (8d0c3cf made one a frame rate: 12)
+        assert_eq!(e.undo_steps(), after_first + 1);
+        e.add_drawing();
+        let all = e.undo_steps();
+        assert_eq!(all, after_first + 2);
+        assert_eq!(cells(&e), drawn + 1);
+        // undo, a click each: the second drawing, then the drag (24 again), then the first drawing
+        assert!(e.undo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn, 12));
+        assert!(e.undo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn, 24));
+        assert!(e.undo());
+        assert_eq!(cells(&e), drawn - 1);
+        // redo, a click each: the first drawing, the frame rate, the second drawing
+        assert!(e.redo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn, 24));
+        assert!(e.redo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn, 12));
+        assert!(e.redo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn + 1, 12));
+        assert!(!e.redo());
+        // undone, then dragged again: a step of its own (not merged into the one before it), the
+        // redo it replaces gone
+        assert!(e.undo());
+        assert!(e.set_fps(30));
+        assert!(e.set_fps(31));
+        assert_eq!(e.undo_steps(), all);
+        assert!(!e.redo());
+        assert!(e.undo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn, 12));
+        // a step between two drags ends the first: the second is its own step
+        assert!(e.set_fps(20));
+        e.add_drawing();
+        let before = e.undo_steps();
+        assert!(e.set_fps(21));
+        assert!(e.set_fps(22));
+        assert_eq!(e.undo_steps(), before + 1);
+        assert!(e.undo());
+        assert_eq!((cells(&e), e.timeline().fps), (drawn + 1, 20));
     }
 
     #[test]

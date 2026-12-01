@@ -21,6 +21,8 @@ pub mod kpp;
 pub mod sut;
 
 #[cfg(test)]
+mod stroke_tests;
+#[cfg(test)]
 mod tests;
 
 /// A decoded picture: straight RGBA, row by row.

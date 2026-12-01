@@ -68,6 +68,22 @@ pub fn swipe_views(ui: &Ui, session: &Session) -> Vec<SwipeView> {
     views
 }
 
+/// How far down the pointer moved this frame while a press on a row of `list` scrolls it (moved
+/// off up or down before the hold lifted the row: the core's `list_scrolling`); 0 otherwise.
+pub fn scrolled_by(ui: &Ui, session: &Session, state: &UiState, list: LayerList) -> f32 {
+    if state.list_press.is_some_and(|(l, _)| l == list) && session.list_scrolling() {
+        ui.input(|i| i.pointer.delta().y)
+    } else {
+        0.0
+    }
+}
+
+/// The rows of `list` with their actions out (or going back) as the frame starts: what they
+/// cover of the row (its eye, a group's triangle) is under the actions, so a press there is theirs.
+pub fn rows_out(ui: &Ui, session: &Session, list: LayerList) -> Vec<usize> {
+    swipe_views(ui, session).iter().filter(|v| v.list == list).map(|v| v.index as usize).collect()
+}
+
 /// The count of rows dragged together, on the top right corner of their picture `rect` (none for
 /// one).
 pub fn count_badge(p: &Painter, rect: Rect, count: u32) {

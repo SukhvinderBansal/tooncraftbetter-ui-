@@ -67,6 +67,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // under the wheel: over the rows, up and down while they overflow; else the cells sideways
     let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
     let d = ui.input(|i| i.smooth_scroll_delta);
+    // (or a press on the layer column moved up or down before the hold lifts its row)
+    state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
     if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
         state.timeline_vscroll -= d.y;
         state.timeline_scroll = (state.timeline_scroll - d.x).max(0.0);
@@ -161,11 +163,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         (0..n).map(|i| Some(header_at(i)).filter(|r| r.top() < rows.bottom() && r.bottom() > rows.top())).collect();
     let deepest = tl.rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let indent = |i: usize| tl.rows.get(i).map_or(0.0, |r| chrome::list_indent(r.depth, deepest, chrome::LAYER_COLUMN));
-    // the eyes and the groups' triangles are buttons of their own, and a row being renamed is a
-    // text field
-    let mut blocked: Vec<Rect> = headers.iter().flatten().map(|r| eye_rect(*r)).collect();
-    for (i, (row, header)) in tl.rows.iter().zip(&headers).enumerate() {
-        if let Some(h) = header.filter(|_| row.group) {
+    // the eyes and the groups' triangles are buttons of their own (not on a row with its actions
+    // out: a press there is on them), and a row being renamed is a text field
+    let out = crate::reorder::rows_out(ui, session, LayerList::Rows);
+    let mut blocked: Vec<Rect> = Vec::new();
+    for (i, header) in headers.iter().enumerate() {
+        let Some(h) = header.filter(|_| !out.contains(&i)) else { continue };
+        blocked.push(eye_rect(h));
+        if tl.rows.get(i).is_some_and(|r| r.group) {
             blocked.push(crate::layers::disclosure_rect(h, indent(i)));
         }
     }
@@ -524,7 +529,8 @@ fn row_cell(
     if let Some(r) = row.filter(|r| r.group) {
         let rect = crate::layers::disclosure_rect(row_rect.translate(vec2(shift, 0.0)), 0.0);
         crate::layers::disclosure(p, rect, r.collapsed, under);
-        if live && ui.interact(rect, ui.scope_id().with(("fold row", r.index)), Sense::click()).clicked() {
+        let shown = rect.intersect(p.clip_rect());
+        if live && ui.interact(shown, ui.scope_id().with(("fold row", r.index)), Sense::click()).clicked() {
             session.set_group_collapsed(LayerList::Rows, r.index, !r.collapsed);
         }
         shift += chrome::GROUP_SHIFT;
@@ -572,7 +578,8 @@ fn row_cell(
     // the eye (or the speaker) is a quick button in the row's text colour
     if !live {
         crate::icons::draw_on(p, eye, icon, c(crate::ui::ink_on(under)), c(under));
-    } else if crate::ui::row_icon_button(ui, eye, icon, crate::ui::ink_on(under), under, &format!("eye {i}")).clicked()
+    } else if crate::ui::row_icon_button(ui, p, eye, (icon, crate::ui::ink_on(under), under), &format!("eye {i}"))
+        .clicked()
     {
         match (row, sound) {
             (Some(r), Some(_)) => {

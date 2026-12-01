@@ -1805,7 +1805,10 @@ fn painted(
         time: Some(tick()),
         ..Default::default()
     };
-    ctx.run_ui(raw, |ui| run(ui)).shapes
+    let mut out = ctx.run_ui(raw, |ui| run(ui));
+    // (the textures the frame made: none to hand on here)
+    out.textures_delta.clear();
+    out.shapes
 }
 
 /// The filled rectangles of `shapes` (nested ones too) in `colour`.
@@ -1871,6 +1874,20 @@ fn layer_row(x: f32, i: usize) -> egui::Pos2 {
     egui::pos2(left + x, chrome::TOP_BAR + chrome::PANEL_HEADER + (i as f32 + 0.5) * chrome::PANEL_ROW)
 }
 
+/// A press at `from` slid left to `to` and let go, as a swipe.
+fn swipe_events(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Event> {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut out = vec![egui::Event::PointerMoved(from), button(from, true)];
+    out.extend((1..=4).map(|k| egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))));
+    out.push(button(to, false));
+    out
+}
+
 #[test]
 fn a_name_typed_in_place_is_kept_by_enter_or_a_click_away_and_left_as_it_was_by_escape() {
     let ctx = context();
@@ -1932,6 +1949,50 @@ fn a_name_typed_in_place_is_kept_by_enter_or_a_click_away_and_left_as_it_was_by_
     assert!(state.transform_edit.is_none());
     assert_ne!(x(&session), before);
     assert!(x(&session).is_some_and(|t| t.starts_with("12")), "{:?}", x(&session));
+}
+
+#[test]
+fn delete_on_a_swiped_row_deletes_it_and_a_click_beside_its_actions_only_sends_it_back() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    session.add_layer();
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let out = |ctx: &egui::Context, list| {
+        session.swipe_views(ctx.input(|i| i.time)).into_iter().filter(|v| v.list == list).count()
+    };
+    let rows = tooncraft_core::LayerList::Rows;
+    // the top row swiped left: Duplicate and Delete out, over its eye
+    let n = session.timeline().rows.len();
+    // (from beside its eye, which is a button of its own)
+    let swipe = swipe_events(row_header(&session, 150.0, 0), row_header(&session, 5.0, 0));
+    feed(&ctx, swipe.clone(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(out(&ctx, rows), 1);
+    // a click on the row before its eye: the actions go back, nothing else (no menu, no row gone)
+    feed(&ctx, click_at(row_header(&session, 40.0, 0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 4, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((out(&ctx, rows), state.popover, session.timeline().rows.len()), (0, None, n));
+    // swiped again, Delete (where the eye was): the row goes
+    feed(&ctx, swipe, |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(row_header(&session, 185.0, 0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 4, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.timeline().rows.len(), n - 1);
+    // a Layers panel layer swiped left: Lock, Duplicate, Delete; Delete over its eye takes it away
+    session.add_drawing_layer();
+    state.layers_open = true;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let layers = session.drawing_layers().len();
+    assert_eq!(layers, 2);
+    feed(&ctx, swipe_events(layer_row(230.0, 0), layer_row(30.0, 0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(out(&ctx, tooncraft_core::LayerList::DrawingLayers), 1);
+    feed(&ctx, click_at(layer_row(265.0, 0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 4, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.drawing_layers().len(), layers - 1);
 }
 
 #[test]
@@ -2090,6 +2151,92 @@ fn the_settings_and_library_sheets_stay_through_a_click_above_them_and_close_pul
         frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
         assert_eq!(state.popover, None, "library: {library}");
     }
+}
+
+#[test]
+fn the_layers_panels_rows_scroll_under_the_wheel_and_a_drag_and_a_tap_then_picks_the_row_under_it() {
+    let ctx = context();
+    let session = Session::new();
+    for _ in 0..19 {
+        session.add_drawing_layer();
+    }
+    let mut state = UiState::default();
+    state.layers_open = true;
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let layers = session.drawing_layers();
+    assert_eq!(layers.len(), 20);
+    assert_eq!(state.layers_scroll, 0.0);
+    let wheel = |at: egui::Pos2, dy: f32| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    // the wheel down over the rows: they go up, no further than the last row's bottom
+    let over = layer_row(120.0, 3);
+    feed(&ctx, wheel(over, -5000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
+    let most = state.layers_scroll;
+    assert!(most > 100.0 && most <= 20.0 * tooncraft_core::chrome::PANEL_ROW, "{most}");
+    feed(&ctx, wheel(over, 5000.0), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.layers_scroll, 0.0);
+    // a press moved up before the hold lifts its row: the rows follow it up, nothing moves
+    let names = |s: &Session| s.drawing_layers().into_iter().map(|l| l.name).collect::<Vec<_>>();
+    let order = names(&session);
+    feed(&ctx, drag_events(over, over - egui::vec2(0.0, 120.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let scrolled = state.layers_scroll;
+    assert!(scrolled > 60.0 && scrolled <= 120.0, "{scrolled}");
+    assert_eq!(names(&session), order);
+    // a tap then picks the row under the pointer, the scroll counted
+    let at = layer_row(120.0, 2);
+    let k = ((2.5 * tooncraft_core::chrome::PANEL_ROW + scrolled) / tooncraft_core::chrome::PANEL_ROW) as usize;
+    feed(&ctx, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    let picked: Vec<usize> =
+        session.drawing_layers().iter().enumerate().filter(|(_, l)| l.selected).map(|(i, _)| i).collect();
+    assert_eq!(picked, [k]);
+}
+
+#[test]
+fn the_timeline_rows_scrolled_keep_their_eyes_inside_the_rows() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    for _ in 0..11 {
+        session.add_layer();
+    }
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the rows' top (unscrolled), then scrolled half a row: the top row half under the ruler
+    let rows_top = row_header(&session, 0.0, 0).y - tooncraft_core::chrome::TIMELINE_ROW / 2.0;
+    state.timeline_vscroll = tooncraft_core::chrome::TIMELINE_ROW / 2.0;
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.timeline_vscroll, tooncraft_core::chrome::TIMELINE_ROW / 2.0);
+    // over the layer column, the band above the rows: nothing small (an eye) shows there
+    let band = egui::Rect::from_min_max(egui::pos2(150.0, rows_top - 30.0), egui::pos2(219.0, rows_top));
+    let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+    for s in &shapes {
+        let r = s.shape.visual_bounding_rect();
+        if r.width() <= 40.0 && r.height() <= 40.0 && r.intersects(band) {
+            let shown = r.intersect(s.clip_rect).intersect(band);
+            assert!(shown.width() <= 0.0 || shown.height() <= 0.0, "{r:?} shows in {band:?} (clip {:?})", s.clip_rect);
+        }
+    }
+    // and a click there leaves the half-hidden row's eye alone
+    let visible = |s: &Session| s.timeline().rows[0].visible;
+    let before = visible(&session);
+    let eye = egui::pos2(tooncraft_core::chrome::ROW_EYE_X + 19.0, rows_top - 8.0);
+    feed(&ctx, click_at(eye), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(visible(&session), before);
 }
 
 #[test]

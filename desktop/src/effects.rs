@@ -111,7 +111,13 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         let icon = if e.visible { Icon::Eye } else { Icon::EyeClosed };
         let body = Rect::from_min_max(r.min, pos2(eye.left(), r.bottom()));
         let response = ui.interact(body, ui.scope_id().with(("effect row", row, e.id)), Sense::click_and_drag());
-        if crate::ui::row_icon_button(ui, eye, icon, ink, ground, &format!("effect eye {}", e.id)).clicked() {
+        // a row pressed drags to a new place: the cards don't scroll with it
+        if response.is_pointer_button_down_on() {
+            crate::properties::claim_panel_press(ui);
+        }
+        let painter = ui.painter().clone();
+        if crate::ui::row_icon_button(ui, &painter, eye, (icon, ink, ground), &format!("effect eye {}", e.id)).clicked()
+        {
             session.set_effect_visible(row, e.id, !e.visible);
         } else if response.clicked() && !renaming {
             // a tap on the selected effect opens its menu, pointing at the row's left edge

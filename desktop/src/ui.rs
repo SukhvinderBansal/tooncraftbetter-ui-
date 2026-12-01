@@ -54,10 +54,18 @@ pub fn ink_on(under: u32) -> u32 {
     if under == theme().row_selected { theme().selected_foreground } else { theme().foreground }
 }
 
-/// A row's icon button (its eye): the icon in `colour` over the row's ground `under`.
-pub fn row_icon_button(ui: &mut Ui, rect: Rect, icon: Icon, colour: u32, under: u32, id: &str) -> egui::Response {
-    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
-    icons::draw_on(ui.painter(), rect, icon, c(colour), c(under));
+/// A row's icon button (its eye): the icon in `colour` over the row's ground `under`, drawn with
+/// `p` and taking presses only inside what it shows (a scrolled list's row half out of it keeps
+/// its eye inside the list).
+pub fn row_icon_button(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    (icon, colour, under): (Icon, u32, u32),
+    id: &str,
+) -> egui::Response {
+    let response = ui.interact(rect.intersect(p.clip_rect()), ui.scope_id().with(id), Sense::click());
+    icons::draw_on(p, rect, icon, c(colour), c(under));
     response
 }
 
@@ -124,6 +132,8 @@ pub struct UiState {
     pub layer_menu: Option<(usize, f32)>,
     pub paste_menu: Option<Pos2>,
     pub renaming: Option<(usize, String)>,
+    /// How far the Layers panel's rows are scrolled (once they don't all fit).
+    pub layers_scroll: f32,
     /// The layers' thumbnails: by layer, the version made, and the texture.
     pub layer_thumbs: std::collections::HashMap<u64, (u64, egui::TextureHandle)>,
     /// The pictures along drawings' and groups of rows' cells, made away from this thread (see

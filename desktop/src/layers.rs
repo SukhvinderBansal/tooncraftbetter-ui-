@@ -50,26 +50,45 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     }
     let layers = session.drawing_layers();
     let deepest = layers.iter().map(|l| l.depth).max().unwrap_or(0);
-    // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere
+    // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere. They
+    // scroll up and down once they don't all fit: under the wheel, or a press moved up or down
+    // before the hold lifts its row
     let list_top = panel.top() + chrome::PANEL_HEADER;
+    let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
+    let content = layers.len() as f32 * chrome::PANEL_ROW;
+    let mut scroll = state.layers_scroll - crate::reorder::scrolled_by(ui, session, state, LayerList::DrawingLayers);
+    if ui.rect_contains_pointer(list) {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    state.layers_scroll = scroll;
     let area = ListArea {
         list: LayerList::DrawingLayers,
-        origin: pos2(panel.left(), list_top),
+        origin: pos2(panel.left(), list_top - scroll),
         width: chrome::PANEL_WIDTH,
-        visible: panel.bottom() - list_top,
+        visible: list.height().max(0.0),
     };
     let view = area.view(ui, session);
     let row_at = |i: usize| {
         let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
         Rect::from_min_size(pos2(panel.left(), top), vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW))
     };
-    let fits = |r: &Rect| r.bottom() <= panel.bottom() + 0.5;
-    let rows: Vec<Option<Rect>> = (0..layers.len()).map(|i| Some(row_at(i)).filter(fits)).collect();
-    // the eyes and the groups' triangles are buttons of their own, and a row being renamed is a
-    // text field
-    let mut blocked: Vec<Rect> = rows.iter().flatten().map(|r| eye_rect(*r)).collect();
-    for (layer, row) in layers.iter().zip(&rows) {
-        if let Some(r) = row.filter(|_| layer.group) {
+    // (only what shows of a row takes a press)
+    let rows: Vec<Option<Rect>> =
+        (0..layers.len()).map(|i| Some(row_at(i).intersect(list)).filter(|r| r.height() > 0.0)).collect();
+    // the rows drawn inside the list
+    let p = p.with_clip_rect(list.intersect(p.clip_rect()));
+    // the eyes and the groups' triangles are buttons of their own (not on a row with its actions
+    // out: a press there is on them), and a row being renamed is a text field
+    let out = crate::reorder::rows_out(ui, session, LayerList::DrawingLayers);
+    let mut blocked: Vec<Rect> = Vec::new();
+    for (i, (layer, row)) in layers.iter().zip(&rows).enumerate() {
+        if row.is_none() || out.contains(&i) {
+            continue;
+        }
+        let r = row_at(i);
+        blocked.push(eye_rect(r));
+        if layer.group {
             blocked.push(disclosure_rect(r, indent_of(layer, deepest)));
         }
     }
@@ -92,7 +111,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let riding = |i: usize| view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32)));
     let swipe = crate::reorder::swipe_views(ui, session);
     for (i, layer) in layers.iter().enumerate() {
-        let Some(row) = rows.get(i).copied().flatten() else { continue };
+        let Some(row) = rows.get(i).copied().flatten().map(|_| row_at(i)) else { continue };
         if riding(i) {
             continue;
         }
@@ -105,7 +124,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
             }
             // swiped: the row moved right over the strip behind it
             Some(v) if v.swipe > 0.0 => {
-                let clipped = p.with_clip_rect(panel);
+                let clipped = p.clone();
                 crate::reorder::swipe_strip(&clipped, row.with_min_x(row.left() + indent), v.swipe);
                 layer_row(ui, &clipped, session, state, layer, row.translate(vec2(v.swipe, 0.0)), indent, false)
             }
@@ -114,7 +133,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
                 let list = tooncraft_core::LayerList::DrawingLayers;
                 let (shift, actions) = crate::reorder::shift_of(view.as_ref(), &swipe, list, i);
                 if shift < 0.0 {
-                    let clipped = p.with_clip_rect(panel);
+                    let clipped = p.clone();
                     crate::reorder::action_strip(&clipped, row, shift, &actions);
                     layer_row(ui, &clipped, session, state, layer, row.translate(vec2(shift, 0.0)), indent, false)
                 } else {
@@ -255,10 +274,9 @@ fn layer_row(
         crate::icons::draw_on(p, eye, icon, c(crate::ui::ink_on(under)), c(under));
     } else if crate::ui::row_icon_button(
         ui,
+        p,
         eye,
-        icon,
-        crate::ui::ink_on(under),
-        under,
+        (icon, crate::ui::ink_on(under), under),
         &format!("drawing layer eye {i}"),
     )
     .clicked()

@@ -1078,7 +1078,7 @@ impl<'a> Writer<'a> {
         let inside = [path, std::slice::from_ref(&uuid)].concat();
         let after = kept::positioned(now, &inside);
         let Some(Record {
-            json: original,
+            json: packed,
             path: was_path,
             snap:
                 Snap::Group {
@@ -1133,6 +1133,7 @@ impl<'a> Writer<'a> {
             self.place_in_group(&mut json, g.id, path);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         if *name != g.name {
             patch.set("Na", json!(g.name));
@@ -1196,7 +1197,7 @@ impl<'a> Writer<'a> {
     fn video_record(&self, row: &AnimationLayer, video: Id) -> (String, Value, bool) {
         let uuid = self.ids.uuid(Kind::Object, row.id);
         let handle = json!({"v": 1, "id": self.ids.uuid(Kind::Object, video)});
-        let Some(Record { json: original, snap: Snap::VideoRow { name, visible, locked, masking, effects }, .. }) =
+        let Some(Record { json: packed, snap: Snap::VideoRow { name, visible, locked, masking, effects }, .. }) =
             self.kept.records.get(&(Kind::Object, row.id))
         else {
             let mut json = with(
@@ -1206,6 +1207,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &row.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         if *name != row.name {
             patch.set("Na", json!(row.name));
@@ -1236,7 +1238,7 @@ impl<'a> Writer<'a> {
         let [x, y, w, h] = t.bounds;
         let bo = json!({"o": [num(x), num(y)], "s": [num(w), num(h)]});
         let Some(Record {
-            json: original,
+            json: packed,
             snap: Snap::TransformLayer { name, visible, locked, keyframes, transform, effects, layer: was, .. },
             ..
         }) = self.kept.records.get(&(Kind::Object, row.id))
@@ -1253,6 +1255,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &row.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         if *name != row.name {
             patch.set("Na", json!(row.name));
@@ -1281,7 +1284,7 @@ impl<'a> Writer<'a> {
         let size = json!({"w": camera.width, "h": camera.height});
         let origin = json!([num(camera.parallax_origin.x), num(camera.parallax_origin.y)]);
         let Some(Record {
-            json: original,
+            json: packed,
             snap: Snap::Camera { name, visible, locked, keyframes, transform, effects, camera: was, .. },
             ..
         }) = self.kept.records.get(&(Kind::Object, row.id))
@@ -1307,6 +1310,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &row.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         if *name != row.name {
             patch.set("Na", json!(row.name));
@@ -1438,7 +1442,8 @@ impl<'a> Writer<'a> {
         for e in effects {
             let uuid = self.ids.uuid(Kind::Object, e.id);
             match self.kept.records.get(&(Kind::Object, e.id)) {
-                Some(Record { json: original, kind, snap: Snap::Effect { host: was_host, effect: was }, .. }) => {
+                Some(Record { json: packed, kind, snap: Snap::Effect { host: was_host, effect: was }, .. }) => {
+                    let original = &packed.value();
                     let mut patch = Patch::of(original);
                     if *was_host != host {
                         patch.set("LI", json!(host_uuid));
@@ -1527,7 +1532,7 @@ impl<'a> Writer<'a> {
         let (ids, kept, p) = (self.ids, self.kept, self.p);
         let uuid = ids.uuid(Kind::Object, l.id);
         let Some(Record {
-            json: original,
+            json: packed,
             inherit,
             snap:
                 Snap::Pixel {
@@ -1578,6 +1583,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &l.effects);
             return Ok((uuid, json, true));
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         // from version 4 the opacity is a plain number and the transform the short one
         let v4 = i64_at(original, "v").unwrap_or(0) >= 4;
@@ -1635,7 +1641,7 @@ impl<'a> Writer<'a> {
             if r.is_empty() { (0.0, 0.0) } else { ((r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0) }
         };
         let Some(Record {
-            json: original,
+            json: packed,
             inherit,
             snap:
                 Snap::Pixel {
@@ -1674,6 +1680,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &l.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         let current = i64_at(original, "v").unwrap_or(0) >= VECTOR_VERSION;
         set_transform(&mut patch, (transform, keyframes), (&l.transform, &l.keyframes), current);
@@ -1725,7 +1732,7 @@ impl<'a> Writer<'a> {
         let uuid = ids.uuid(Kind::Object, l.id);
         let clip = ids.uuid(Kind::Object, u.clip);
         let Some(Record {
-            json: original,
+            json: packed,
             inherit,
             snap:
                 Snap::Symbol {
@@ -1759,6 +1766,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &l.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         self.patch_effects(&mut patch, original, effects, &l.effects);
         if *name != l.name {
@@ -1826,7 +1834,7 @@ impl<'a> Writer<'a> {
         let video = |a: &AudioUse| self.p.sounds.iter().find(|s| s.id == a.sound).and_then(|s| s.video);
         let video_handle = |v: Id| json!({"v": 1, "id": ids.uuid(Kind::Object, v)});
         let Some(Record {
-            json: original,
+            json: packed,
             snap: Snap::Audio { drawing, name, visible, locked, keyframes, audio: was },
             ..
         }) = kept.records.get(&(Kind::Object, l.id))
@@ -1858,6 +1866,7 @@ impl<'a> Writer<'a> {
             }
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         if *name != l.name {
             patch.set("Na", json!(l.name));
@@ -1914,10 +1923,11 @@ impl<'a> Writer<'a> {
     fn sound_meta(&self, sound: &Sound) -> Option<Vec<u8>> {
         let uuid = self.ids.uuid(Kind::Object, sound.id);
         let json = match self.kept.records.get(&(Kind::Object, sound.id)) {
-            Some(Record { json: original, snap: Snap::Sound { name }, .. }) => {
+            Some(Record { json: packed, snap: Snap::Sound { name }, .. }) => {
                 if *name == sound.name {
                     return None;
                 }
+                let original = &packed.value();
                 let mut patch = Patch::of(original);
                 patch.set("na", json!(sound.name));
                 patch.done(&["lMD"], &self.now).0
@@ -1941,10 +1951,11 @@ impl<'a> Writer<'a> {
     fn video_meta(&self, video: &crate::video::Video) -> Option<Vec<u8>> {
         let uuid = self.ids.uuid(Kind::Object, video.id);
         let json = match self.kept.records.get(&(Kind::Object, video.id)) {
-            Some(Record { json: original, snap: Snap::Video { name }, .. }) => {
+            Some(Record { json: packed, snap: Snap::Video { name }, .. }) => {
                 if *name == video.name {
                     return None;
                 }
+                let original = &packed.value();
                 let mut patch = Patch::of(original);
                 patch.set("na", json!(video.name));
                 patch.done(&["lMD"], &self.now).0
@@ -1968,7 +1979,7 @@ impl<'a> Writer<'a> {
         let (ids, kept) = (self.ids, self.kept);
         let uuid = ids.uuid(Kind::Object, l.id);
         let Some(Record {
-            json: original,
+            json: packed,
             inherit,
             snap:
                 Snap::Path {
@@ -2002,6 +2013,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &l.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         self.patch_effects(&mut patch, original, effects, &l.effects);
         if *name != l.name {
@@ -2059,7 +2071,7 @@ impl<'a> Writer<'a> {
         let (ids, kept) = (self.ids, self.kept);
         let uuid = ids.uuid(Kind::Object, l.id);
         let Some(Record {
-            json: original,
+            json: packed,
             inherit,
             snap:
                 Snap::Text {
@@ -2093,6 +2105,7 @@ impl<'a> Writer<'a> {
             self.list_effects(&mut json, &l.effects);
             return (uuid, json, true);
         };
+        let original = &packed.value();
         let mut patch = Patch::of(original);
         self.patch_effects(&mut patch, original, effects, &l.effects);
         if *name != l.name {
@@ -2214,7 +2227,8 @@ impl<'a> Writer<'a> {
             rows.extend(fx);
         }
         let json = match record {
-            Some(Record { json: original, snap: Snap::Drawing { row: was, start, length, .. }, .. }) => {
+            Some(Record { json: packed, snap: Snap::Drawing { row: was, start, length, .. }, .. }) => {
+                let original = &packed.value();
                 let mut patch = Patch::of(original);
                 if (*start, *length) != (d.start, d.length) {
                     patch.set("s", json!(d.start));
@@ -2258,7 +2272,7 @@ impl<'a> Writer<'a> {
         }
         out.json = match kept.records.get(&(Kind::Object, row.id)) {
             Some(Record {
-                json: original,
+                json: packed,
                 inherit,
                 snap:
                     Snap::Row {
@@ -2278,6 +2292,7 @@ impl<'a> Writer<'a> {
                     },
                 ..
             }) => {
+                let original = &packed.value();
                 let mut patch = Patch::of(original);
                 if *name != row.name {
                     patch.set("Na", json!(row.name));
@@ -2345,13 +2360,14 @@ impl<'a> Writer<'a> {
     }
 
     fn background(&self, r: &Record, clip: &Clip) -> (Value, bool) {
-        let mut patch = Patch::of(&r.json);
+        let json = r.json.value();
+        let mut patch = Patch::of(&json);
         if let Snap::Background { colour, visible, infinite, in_symbols, name, locked, effects, keyframes } = &r.snap {
             let paper = &clip.paper;
             // from version 2 the colour is a plain one; the first record keeps it inline, where
             // more than one key take over `K`'s when read: once its keys change, the inline colour
             // holds the plain one alone
-            let v2 = i64_at(&r.json, "v").unwrap_or(0) >= 2;
+            let v2 = i64_at(&json, "v").unwrap_or(0) >= 2;
             if !v2 && *keyframes != paper.keyframes {
                 patch.set("co", constant(rgb(clip.background)));
             } else if *colour != clip.background {
@@ -2372,7 +2388,7 @@ impl<'a> Writer<'a> {
                 }
             }
             set_keyframes(&mut patch, keyframes, &paper.keyframes);
-            self.patch_effects(&mut patch, &r.json, effects, &paper.effects);
+            self.patch_effects(&mut patch, &json, effects, &paper.effects);
             // kept only while on
             for (key, then, now) in
                 [("if", *infinite, clip.background_infinite), ("iS", *in_symbols, clip.background_in_symbols)]
@@ -2527,22 +2543,23 @@ impl<'a> Writer<'a> {
                         _ => None,
                     };
                     let prefix = [path.as_slice(), std::slice::from_ref(uuid)].concat();
+                    // (a group's children merged: its value unpacked; else its text as kept)
+                    let mut group = (*kind == 5).then(|| json.value());
                     let children = lists
-                        .filter(|_| *kind == 5)
-                        .and_then(|(then, now)| self.order(json.get("ch"), &prefix, then, now));
-                    match children {
-                        Some(children) => {
+                        .zip(group.as_ref())
+                        .and_then(|((then, now), g)| self.order(g.get("ch"), &prefix, then, now));
+                    match (children, group.as_mut()) {
+                        (Some(children), Some(g)) => {
                             changed = true;
-                            let mut json = json.clone();
-                            if let Some(m) = json.as_object_mut() {
+                            if let Some(m) = g.as_object_mut() {
                                 m.insert("ch".into(), Value::Array(children));
                             }
-                            layer_rows.push(layer_row(uuid, *kind, &json));
+                            layer_rows.push(layer_row(uuid, *kind, g));
                         }
-                        None => layer_rows.push(layer_row(uuid, *kind, json)),
+                        _ => layer_rows.push(vec![text(uuid), Cell::Int(*kind), Cell::Blob(json.text())]),
                     }
                 }
-                Extra::Drawing { uuid, json } => drawing_rows.push(vec![text(uuid), blob(json)]),
+                Extra::Drawing { uuid, json } => drawing_rows.push(vec![text(uuid), Cell::Blob(json.text())]),
                 Extra::Row { table, cells } => match table {
                     SceneTable::AnimationClip => clip_rows.push(cells.clone()),
                     SceneTable::Layers => layer_rows.push(cells.clone()),
@@ -2554,10 +2571,11 @@ impl<'a> Writer<'a> {
         // the scene's own record
         let record_json = match record {
             Some(r) => {
-                let mut patch = Patch::of(&r.json);
+                let json = r.json.value();
+                let mut patch = Patch::of(&json);
                 if let Snap::Clip { name, fps, size: was_size, thumbnail_frame, .. } = &r.snap {
                     // the database form's record
-                    if i64_at(&r.json, "v").is_none_or(|v| v < CLIP_RECORD_VERSION) {
+                    if i64_at(&json, "v").is_none_or(|v| v < CLIP_RECORD_VERSION) {
                         patch.settle("v", json!(CLIP_RECORD_VERSION));
                     }
                     if !patch.has("ma") {
@@ -2579,10 +2597,10 @@ impl<'a> Writer<'a> {
                         patch.set("re", resolution(size.0, size.1));
                     }
                 }
-                let mut order = self.order(r.json.get("lO"), &[], &placed_then, &placed_now);
+                let mut order = self.order(json.get("lO"), &[], &placed_then, &placed_now);
                 if new_paper {
-                    let mut list = order
-                        .unwrap_or_else(|| r.json.get("lO").and_then(Value::as_array).cloned().unwrap_or_default());
+                    let mut list =
+                        order.unwrap_or_else(|| json.get("lO").and_then(Value::as_array).cloned().unwrap_or_default());
                     list.insert(0, json!(paper));
                     order = Some(list);
                 }
@@ -2601,7 +2619,7 @@ impl<'a> Writer<'a> {
                         patch.set("tH", hierarchy_json(clip, ids));
                     }
                     _ => {
-                        if let Some(th) = r.json.get("tH") {
+                        if let Some(th) = json.get("tH") {
                             patch.set("tH", prune_hierarchy(th, &self.gone));
                         }
                     }

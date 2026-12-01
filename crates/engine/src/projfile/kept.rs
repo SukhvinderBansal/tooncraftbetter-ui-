@@ -300,10 +300,54 @@ pub enum Snap {
     Effect { host: Id, effect: crate::effects::Effect },
 }
 
+/// A record's JSON held packed: its text as a save writes it, compressed (see [`crate::applz4`]).
+/// A large project's records held as trees of values took most of the memory it kept; packed they
+/// take a little of what their text does, and come back alike (a save writes the same bytes).
+#[derive(Clone, PartialEq, Eq)]
+pub struct PackedJson(std::sync::Arc<[u8]>);
+
+/// The longest text a packed record unpacks to.
+const MOST_RECORD_TEXT: usize = 1 << 30;
+
+impl PackedJson {
+    pub fn pack(v: &Value) -> PackedJson {
+        let text = serde_json::to_vec(v).unwrap_or_default();
+        PackedJson(crate::applz4::encode(&text).into())
+    }
+
+    /// Its text, as a save writes it.
+    pub fn text(&self) -> Vec<u8> {
+        crate::applz4::decode(&self.0, MOST_RECORD_TEXT).unwrap_or_default()
+    }
+
+    /// Its value, unpacked now (null for none).
+    pub fn value(&self) -> Value {
+        serde_json::from_slice(&self.text()).unwrap_or(Value::Null)
+    }
+
+    /// The bytes it takes packed.
+    #[cfg(test)]
+    pub fn packed_len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl From<&Value> for PackedJson {
+    fn from(v: &Value) -> PackedJson {
+        PackedJson::pack(v)
+    }
+}
+
+impl std::fmt::Debug for PackedJson {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PackedJson({} bytes)", self.0.len())
+    }
+}
+
 /// A record of ours as read.
 #[derive(Clone, Debug)]
 pub struct Record {
-    pub json: Value,
+    pub json: PackedJson,
     /// The layer's kind (its `type`), for layers.
     pub kind: i64,
     /// The groups it is in, outermost first.
@@ -326,9 +370,9 @@ pub enum SceneTable {
 pub enum Extra {
     /// A layer (a group's own record, a symbol, a text …): a row of a scene's `layers`. A group's
     /// children are merged on writing; `path` is the groups it is in.
-    Layer { uuid: String, kind: i64, json: Value, path: Vec<String> },
+    Layer { uuid: String, kind: i64, json: PackedJson, path: Vec<String> },
     /// A drawing: a row of a scene's `drawings`.
-    Drawing { uuid: String, json: Value },
+    Drawing { uuid: String, json: PackedJson },
     /// A row of a scene's table we couldn't read, as it was, in our columns' order.
     Row { table: SceneTable, cells: Vec<Cell> },
     /// A picture's row in the project's `res_shared_textures`, in our columns' order.
@@ -601,6 +645,26 @@ mod tests {
 
     fn objects(v: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
         v.iter().map(|(u, p)| ((*u).to_owned(), s(p))).collect()
+    }
+
+    /// A record is held packed: its text as a save writes it (the same bytes), its value as read,
+    /// in a part of the room (a vector layer's strokes: under a fifth).
+    #[test]
+    fn a_record_is_held_packed_and_comes_back_alike() {
+        let strokes: Vec<Value> = (0..400)
+            .map(|i| json!({"p": [[f64::from(i) * 0.5, 10.25], [f64::from(i) * 0.5 + 3.0, 11.75]], "w": 4.0, "c": [0.1, 0.2, 0.3, 1.0]}))
+            .collect();
+        let record = json!({"v": 3, "Na": "Ink", "sh": strokes, "o": 1.0});
+        let text = serde_json::to_vec(&record).unwrap();
+        let packed = PackedJson::pack(&record);
+        assert_eq!(packed.text(), text);
+        assert_eq!(packed.value(), record);
+        println!("a record of {} bytes held in {}", text.len(), packed.packed_len());
+        assert!(packed.packed_len() * 5 < text.len(), "{} of {}", packed.packed_len(), text.len());
+        // copies share it
+        let copy = packed.clone();
+        assert_eq!(copy, packed);
+        assert_eq!(PackedJson::pack(&Value::Null).value(), Value::Null);
     }
 
     #[test]

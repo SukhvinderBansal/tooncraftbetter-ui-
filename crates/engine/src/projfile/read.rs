@@ -653,7 +653,7 @@ impl Reader {
     }
 
     fn record(&mut self, id: (Kind, Id), json: &Value, kind: i64, path: &[String], inherit: Inherit, snap: Snap) {
-        self.kept.records.insert(id, Record { json: json.clone(), kind, path: path.to_vec(), inherit, snap });
+        self.kept.records.insert(id, Record { json: json.into(), kind, path: path.to_vec(), inherit, snap });
     }
 
     fn clip(&mut self, uuid: &str, raw: &RawClip, fps: u32, number: usize) -> Clip {
@@ -1167,7 +1167,7 @@ impl Reader {
     /// Keeps layer `uuid`'s record as it is, for `owner`.
     fn keep_one(&mut self, cx: &mut Cx, uuid: &str, kind: i64, json: &Value, owner: Owner, path: &[String]) {
         cx.owners.insert(uuid.to_owned(), owner);
-        let layer = Extra::Layer { uuid: uuid.to_owned(), kind, json: json.clone(), path: path.to_vec() };
+        let layer = Extra::Layer { uuid: uuid.to_owned(), kind, json: json.into(), path: path.to_vec() };
         self.kept.extras.push((owner, layer));
     }
 
@@ -1198,7 +1198,7 @@ impl Reader {
         let raw = cx.raw;
         let Some(json) = raw.drawing(uuid) else { return };
         cx.owners.insert(uuid.to_owned(), owner);
-        self.kept.extras.push((owner, Extra::Drawing { uuid: uuid.to_owned(), json: json.clone() }));
+        self.kept.extras.push((owner, Extra::Drawing { uuid: uuid.to_owned(), json: json.into() }));
         if depth > MOST_KEPT_DEPTH {
             return;
         }
@@ -2042,7 +2042,7 @@ impl Reader {
             if cx.drawings.insert(uuid.clone()) {
                 let owner = str_at(json, "l").and_then(|l| cx.owners.get(l)).copied().unwrap_or(scene);
                 cx.owners.insert(uuid.clone(), owner);
-                self.kept.extras.push((owner, Extra::Drawing { uuid: uuid.clone(), json: json.clone() }));
+                self.kept.extras.push((owner, Extra::Drawing { uuid: uuid.clone(), json: json.into() }));
             }
         }
         for (uuid, kind, json) in &raw.layers {

@@ -221,6 +221,22 @@ mod open_within_memory {
                 opened.project.symbols.len(),
                 opened.skipped
             );
+            // saved again: its bytes (to compare between builds) and how long it took
+            let started = Instant::now();
+            let bytes = projfile::write(&opened.project, &opened.state, 1_700_000_000).unwrap();
+            let hash =
+                bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+            println!(
+                "saved again in {:.1} s: {} bytes, FNV-1a {hash:016x}",
+                started.elapsed().as_secs_f64(),
+                bytes.len()
+            );
+            drop(bytes);
+            // what the file keeps to write back, let go of
+            let mut project = opened.project;
+            let held = HELD.load(Ordering::Relaxed);
+            project.file = projfile::FileIds::new();
+            println!("of which what the file keeps to write back: {:.0} MB", mb(held - HELD.load(Ordering::Relaxed)));
         }
         let s = Session::new();
         s.set_memory(TOTAL, FREE, APP);

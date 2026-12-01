@@ -375,7 +375,16 @@ struct Stroke {
     copies: Vec<Affine>,
     /// The pixels the line's reach to the pen (shown, not laid) covers now.
     tail: tooncraft_engine::geom::IRect,
+    /// A wet stroke's (or a smudge's) stamps waiting to go down with the rest of their frame's
+    /// (see [`WET_FRAME`]), and that frame (counted from the stroke's first sample's time).
+    wet_frame: Option<(i64, f64)>,
+    wet_pending: Vec<tooncraft_engine::brush::Dab>,
 }
+
+/// A wet brush's and a smudge's stamps go down a frame's at a time: those of every sample within
+/// this long (seconds, a frame at 60 Hz), counted from the stroke's first sample, mix the picture
+/// together, as the reference lays a display frame's stamps in one pass.
+pub const WET_FRAME: f64 = 1.0 / 60.0;
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
 pub const FILL_HOLD: f64 = 0.5;
@@ -2727,6 +2736,8 @@ impl Editor {
             turn: world.rotation(),
             copies,
             tail: tooncraft_engine::geom::IRect::EMPTY,
+            wet_frame: None,
+            wet_pending: Vec::new(),
         });
         true
     }
@@ -2856,6 +2867,24 @@ impl Editor {
             let Some(stroke) = self.stroke.as_mut() else { return };
             let q = stroke.back.apply(Vec2::new(sample.x, sample.y));
             let dabs = stroke.builder.add(Sample { x: q.x, y: q.y, ..sample });
+            // a wet stroke's stamps wait for the rest of their frame's
+            let wet = match &stroke.paint {
+                Painter::Smudge(_) => true,
+                Painter::Paint(p) => p.is_wet() && stroke.vector.is_none(),
+            };
+            if wet && let Some(now) = sample.time {
+                let (frame, start) = *stroke.wet_frame.get_or_insert((0, now));
+                let this = ((now - start) / WET_FRAME).floor() as i64;
+                if this != frame {
+                    let waiting = std::mem::take(&mut stroke.wet_pending);
+                    stroke.wet_frame = Some((this, start));
+                    stroke.wet_pending = dabs;
+                    self.paint_dabs(&waiting);
+                } else {
+                    stroke.wet_pending.extend(dabs);
+                }
+                continue;
+            }
             self.paint_dabs(&dabs);
         }
         self.show_tail(true);
@@ -3032,7 +3061,9 @@ impl Editor {
         // the line's shown reach goes: the stroke's end lays its own
         self.show_tail(false);
         let Some(mut stroke) = self.stroke.take() else { return };
-        let dabs = stroke.builder.finish();
+        // a wet stroke's last frame goes down with its end
+        let mut dabs = std::mem::take(&mut stroke.wet_pending);
+        dabs.extend(stroke.builder.finish());
         // what the stroke left of the paint load, for the next stroke of a brush that doesn't
         // reload
         let brush = stroke.builder.brush();
@@ -6173,6 +6204,57 @@ mod tests {
         e.stroke_to(at + Vec2::new(80.0, 0.0), 1.0);
         e.cancel_stroke();
         assert_eq!(e.fill_settings().threshold, before);
+    }
+
+    /// The middle row's alpha (0..1, every 25 pixels from x 150) after a 100-pixel smudge slowly
+    /// across 60-pixel stripes 120 apart, a sample a millisecond (with times, or none).
+    fn smudged_band(timed: bool) -> Vec<f32> {
+        let mut e = Editor::new(Project::new("t", 960, 240, 24));
+        e.set_viewport(Viewport { width: 960.0, height: 240.0, density: 1.0, insets: [0.0; 4] });
+        let mut px = vec![0u8; 960 * 240 * 4];
+        for y in 0..240usize {
+            for x in 0..960usize {
+                if x % 120 >= 40 && x % 120 < 100 {
+                    px[(y * 960 + x) * 4..][..4].copy_from_slice(&[20, 20, 20, 255]);
+                }
+            }
+        }
+        e.current_drawing_mut().unwrap().layers[0].pixels.paste(0, 0, 960, 240, &px);
+        e.tap_tool(Tool::Smudge);
+        e.set_brush_size_px(100.0);
+        let v = e.view().to_screen();
+        // 760 pixels in 2.5 s, as the slow stroke measured on the reference
+        for ms in 0..=2500u32 {
+            if timed {
+                e.set_pen_time(f64::from(ms) / 1000.0);
+            }
+            let at = v.apply(Vec2::new(150.0 + 760.0 * ms as f32 / 2500.0, 120.0));
+            if ms == 0 {
+                assert!(e.stroke_begin(at, 1.0));
+            } else {
+                e.stroke_to(at, 1.0);
+            }
+        }
+        e.stroke_end();
+        (0..30).map(|k| f32::from(pixel(&e, 150 + 25 * k, 120)[3]) / 255.0).collect()
+    }
+
+    #[test]
+    fn a_smudge_lays_a_frames_stamps_together_and_smears_the_paint_evenly() {
+        // measured on the reference (100 px Hard Spray, 0.3 px a millisecond across stripes half
+        // covering): the band rises to 0.78 about 300 px in, then settles at 0.52, flat to 0.01;
+        // stamps laid a sample at a time (a sample a millisecond) rose to 0.93 within 250 px and
+        // rippled with the stripes, a frame's together (1/60 s) to 0.79, flat at 0.50 after.
+        let spread = |b: &[f32]| {
+            let tail = &b[23..30];
+            tail.iter().copied().fold(f32::MIN, f32::max) - tail.iter().copied().fold(f32::MAX, f32::min)
+        };
+        let peak = |b: &[f32]| b.iter().copied().fold(0.0f32, f32::max);
+        let framed = smudged_band(true);
+        let each = smudged_band(false);
+        assert!(peak(&framed) < 0.84 && peak(&framed) > 0.7, "{framed:?}");
+        assert!(spread(&framed) < 0.02 && (framed[29] - 0.52).abs() < 0.05, "{framed:?}");
+        assert!(peak(&each) > peak(&framed) + 0.05 && spread(&each) > spread(&framed), "{each:?} {framed:?}");
     }
 
     #[test]

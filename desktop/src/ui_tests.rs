@@ -2315,3 +2315,45 @@ fn a_markers_to_typed_and_entered_is_kept_and_set_marker_then_spans_to_it() {
     assert!(state.markers.field.is_none());
     assert_eq!(state.popover, Some(Popover::MarkerInfo));
 }
+
+#[test]
+fn the_loops_band_shows_over_the_rulers_numbers_while_the_loop_is_on() {
+    use tooncraft_core::chrome;
+    use tooncraft_core::editor::markers::CursorAction;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the ruler's top, over the rows (the loop button in the header above it is lit in the same
+    // colour)
+    let ruler_top = row_header(&session, 0.0, 0).y - chrome::TIMELINE_ROW / 2.0 - chrome::markers::ruler_height(false);
+    let band = |ctx: &egui::Context, state: &mut UiState| {
+        let shapes = painted(ctx, screen, |ui| ui::editor(ui, &session, state));
+        rects_in(&shapes, ui::c(ui::theme().loop_highlight))
+            .into_iter()
+            .map(|(_, r)| r)
+            .filter(|r| r.left() >= chrome::LAYER_COLUMN - 1.0 && (r.top() - ruler_top).abs() < 1.0)
+            .collect::<Vec<_>>()
+    };
+    // off: no band over the cells
+    assert!(band(&ctx, &mut state).is_empty());
+    // Start Loop on frame 2, End Loop on frame 4: the loop on, the band from frame 2's left to frame
+    // 4's right over the numbers, the ruler's height
+    session.go_to_frame(2);
+    session.cursor_action(CursorAction::Start);
+    session.go_to_frame(4);
+    session.cursor_action(CursorAction::End);
+    let tl = session.timeline();
+    assert!(tl.looping && tl.loop_first == 2 && tl.loop_last == 4);
+    let found = band(&ctx, &mut state);
+    let fw = tl.frame_width;
+    let left = chrome::LAYER_COLUMN + chrome::frame_x(2, fw, 0.0);
+    let r = found.first().copied().expect("the loop's band");
+    assert!((r.left() - left).abs() < 0.5 && (r.width() - 3.0 * fw).abs() < 0.5, "{r:?} from {left}");
+    assert!((r.height() - chrome::markers::ruler_height(false)).abs() < 0.5, "{r:?}");
+    // the loop off: gone
+    session.set_looping(false);
+    assert!(band(&ctx, &mut state).is_empty());
+}

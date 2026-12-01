@@ -590,6 +590,10 @@ pub struct TimelineInfo {
     /// colour.
     pub onion_pegs: bool,
     pub looping: bool,
+    /// The loop's first and last frames (unset: frame 1 / the clip's last), shown while it is on
+    /// as a band over the ruler's numbers ([`crate::chrome::markers::loop_band`]).
+    pub loop_first: u32,
+    pub loop_last: u32,
     pub magnetic: bool,
     pub keyframe_mode: bool,
     /// The scene's timeline frame width (interface units): each scene keeps its own.
@@ -4832,6 +4836,8 @@ impl Editor {
             onion_skin: self.onion_enabled,
             onion_pegs: self.onion_enabled && self.onion.pegs_active(),
             looping: self.looping.enabled,
+            loop_first: self.looping.start.unwrap_or(1),
+            loop_last: self.looping.end.unwrap_or_else(|| self.length()),
             magnetic: self.magnetic,
             keyframe_mode: self.keyframe_mode,
             frame_width: self.frame_width,

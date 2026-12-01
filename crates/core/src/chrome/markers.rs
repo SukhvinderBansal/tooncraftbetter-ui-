@@ -88,6 +88,19 @@ pub fn ruler_height(markers: bool) -> f32 {
     if markers { RULER_WITH_MARKERS } else { RULER }
 }
 
+/// The loop's band over the ruler while the loop is on, from the cells' left and the ruler's top:
+/// from its `first` frame's left to its `last` frame's right (frames `frame_width` wide, scrolled
+/// `scroll`), over the numbers (under the strip of `markers` when it shows) to the ruler's bottom,
+/// in the theme's loop highlight, behind the numbers and the play cursor.
+#[uniffi::export]
+pub fn loop_band(first: u32, last: u32, frame_width: f32, scroll: f32, markers: bool) -> Bounds {
+    let (first, last) = (first.max(1).min(last.max(1)), last.max(1).max(first.max(1)));
+    let x0 = crate::chrome::frame_x(first, frame_width, scroll);
+    let x1 = crate::chrome::frame_x(last, frame_width, scroll) + frame_width;
+    let top = ruler_numbers_top(markers);
+    Bounds { x: x0, y: top, width: (x1 - x0).max(0.0), height: ruler_height(markers) - top }
+}
+
 /// Where the frame numbers and the play cursor start in the ruler (under the strip).
 #[uniffi::export]
 pub fn ruler_numbers_top(markers: bool) -> f32 {

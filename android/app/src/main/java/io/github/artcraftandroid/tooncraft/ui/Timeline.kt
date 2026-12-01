@@ -92,6 +92,7 @@ import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
+import io.github.artcraftandroid.tooncraft.core.loopBand
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.labelGap
 import io.github.artcraftandroid.tooncraft.core.rulerMarks
@@ -744,6 +745,11 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
     // the ruler: ticks at the boundaries (every fourth brighter; one band where they run together),
     // the numbers the core says centred (whole seconds on narrow frames, cut to their room), the
     // current tab with its own number
+    // the loop's band over the numbers while it is on, behind them and the play cursor
+    if (tl.looping) {
+        val b = loopBand(tl.loopFirst, tl.loopLast, fw, scroll, tl.markers.isNotEmpty())
+        drawRect(rgb(t.loopHighlight), topLeft = Offset(b.x * u, b.y * u), size = Size(b.width * u, b.height * u))
+    }
     val marks = rulerMarks(fw, tl.fps, scroll, size.width / u)
     if (marks.band) drawRect(rgb(t.tick), topLeft = Offset(0f, rulerH - 10 * u), size = Size(size.width, 10 * u))
     for (f in marks.ticks) {

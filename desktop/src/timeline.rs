@@ -94,6 +94,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let y_of = |i: usize| top0 + tops.get(i).copied().unwrap_or(0.0);
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max));
 
+    // the loop's band over the numbers while it is on, behind them and the play cursor
+    if tl.looping {
+        let b = chrome::markers::loop_band(tl.loop_first, tl.loop_last, fw, scroll, has_markers);
+        let band = Rect::from_min_size(pos2(cells.left() + b.x, ruler.top() + b.y), vec2(b.width, b.height));
+        clip.rect_filled(band, 0, c(theme().loop_highlight));
+    }
     // the ruler: the markers' strip over it, numbers centred in their cells, ticks at the
     // boundaries, the current frame's tab
     crate::markers::ruler(ui, session, state, tl, cells, ruler, numbers_top, fw, scroll);

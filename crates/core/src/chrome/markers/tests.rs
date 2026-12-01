@@ -163,3 +163,25 @@ fn the_info_points_at_the_shown_part_of_its_marker() {
     let long = Bounds { x: 700.0, y: 0.0, width: 400.0, height: 20.0 };
     assert_eq!(marker_info_anchor(long, 900.0, false)[0], 800.0);
 }
+
+#[test]
+fn the_loops_band_spans_its_frames_over_the_numbers_under_the_strip() {
+    // frames 2 to 4, 80 wide, unscrolled: from frame 2's left (1 + 80) to frame 4's right
+    let b = loop_band(2, 4, 80.0, 0.0, false);
+    assert_eq!((b.x, b.width, b.y, b.height), (81.0, 240.0, 0.0, ruler_height(false)));
+    // with markers, under their strip; scrolled, moved left with the frames
+    let b = loop_band(2, 4, 80.0, 50.0, true);
+    assert_eq!((b.x, b.y, b.height), (31.0, STRIP, RULER_WITH_MARKERS - STRIP));
+    // one frame, a bound round the wrong way, a zero start: never negative, at least frame 1
+    assert_eq!(loop_band(3, 3, 40.0, 0.0, false).width, 40.0);
+    assert_eq!(loop_band(5, 2, 40.0, 0.0, false), loop_band(2, 5, 40.0, 0.0, false));
+    assert_eq!(loop_band(0, 1, 40.0, 0.0, false).x, crate::chrome::frame_x(1, 40.0, 0.0));
+    // the timeline says the loop's frames: unset, frame 1 to the clip's last
+    let mut e = crate::editor::Editor::new(tooncraft_engine::project::Project::new("x", 16, 16, 24));
+    let tl = e.timeline();
+    assert!(!tl.looping && tl.loop_first == 1 && tl.loop_last == tl.length);
+    e.go_to_frame(3);
+    e.cursor_action(crate::editor::markers::CursorAction::Start);
+    let tl = e.timeline();
+    assert!(tl.looping && tl.loop_first == 3 && tl.loop_last == tl.length);
+}

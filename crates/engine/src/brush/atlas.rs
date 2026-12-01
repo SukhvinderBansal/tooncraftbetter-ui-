@@ -3,14 +3,14 @@
 //! A stamp a few pixels across reading its shape straight from the picture (hundreds of pixels
 //! across) would pick a handful of the picture's pixels, a different handful each time the stamp
 //! moves by part of a pixel: small textured stamps would speckle and flicker along a stroke. Each
-//! shape is instead read as drawn at the whole-pixel size the stamp is laid at (a stamp under one
-//! and a half pixels: one pixel):
+//! shape is instead read as drawn at a size near the stamp's (a stamp under one and a half pixels:
+//! one pixel):
 //!
-//! - anti-aliased, from the shape drawn once for that size, each of its pixels the picture's
-//!   average over the area it stands for, with a clear pixel all round that the stamp's edge fades
-//!   into as it is read between pixels (a stamp as large as its picture or larger reads the
-//!   picture itself: nothing to average); the drawn sizes are kept, the least recently used let go
-//!   past [`BUDGET`] bytes;
+//! - anti-aliased, from the shape drawn once at the largest of its [`levels`] not over the stamp's
+//!   whole pixels, spread over the stamp's square, each of its pixels the picture's average over the
+//!   area it stands for, with clear pixels all round that the stamp's edge fades into as it is read
+//!   between pixels (a stamp as large as its picture or larger reads the picture itself: nothing to
+//!   average); the drawn sizes are kept, the least recently used let go past [`BUDGET`] bytes;
 //! - not anti-aliased, a whole pixel of that size at a time, each the picture's value at its
 //!   middle, with nothing past the stamp's square: a pixel brush's stamp lands on whole pixels.
 
@@ -71,12 +71,46 @@ pub fn whole_size(diameter: f32) -> usize {
     if diameter.is_finite() && diameter >= 1.5 { diameter.round() as usize } else { 1 }
 }
 
+/// The largest size a shape is drawn at, and each smaller size's part of the one above it.
+pub const LARGEST_LEVEL: usize = 1024;
+pub const LEVEL_STEP: f64 = 0.9;
+
+/// The sizes a shape picture `side` pixels across is drawn at: its side (at most
+/// [`LARGEST_LEVEL`]), then each [`LEVEL_STEP`] of the one before and at least a pixel smaller, down
+/// to one pixel (below 10, every whole size).
+pub fn levels(side: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut s = side.min(LARGEST_LEVEL);
+    while s > 0 {
+        out.push(s);
+        s = ((s as f64 * LEVEL_STEP) as usize).min(s - 1);
+    }
+    out
+}
+
+/// The size an anti-aliased stamp `diameter` pixels across reads a shape picture `side` pixels
+/// across at: the largest of its [`levels`] not over the stamp's whole pixels (its part of a pixel
+/// left out; under 1.5: one pixel), spread over the stamp's square.
+pub fn level_for(diameter: f32, side: usize) -> usize {
+    let whole = if diameter.is_finite() && diameter >= 1.5 { diameter.min(1.0e6) as usize } else { 1 };
+    // (down the chain as `levels` makes it, without making it: a stamp asks this each time)
+    let mut s = side.min(LARGEST_LEVEL);
+    while s > whole {
+        s = ((s as f64 * LEVEL_STEP) as usize).min(s - 1);
+    }
+    s.max(1)
+}
+
 /// `shape` drawn for an anti-aliased stamp `diameter` pixels across (see the module's notes);
-/// none when the stamp is as large as the picture or larger, or the picture has no pixels.
+/// none when the stamp reads the picture itself (its largest size is the picture's own), or the
+/// picture has no pixels.
 pub fn cell(shape: &'static BrushTexture, diameter: f32) -> Option<Arc<ShapeCell>> {
     let side = shape.side();
-    let n = whole_size(diameter);
-    if n >= side || side < 2 {
+    if side < 2 {
+        return None;
+    }
+    let n = level_for(diameter, side);
+    if n >= side {
         return None;
     }
     let key = (std::ptr::from_ref(shape) as usize, n);
@@ -211,13 +245,49 @@ mod tests {
         assert_eq!(whole_size(f32::NAN), 1);
         let chalk = textures::find(textures::CHALK_SCRUB).unwrap();
         let c = cell(chalk, 13.8).unwrap();
-        assert_eq!((c.size(), c.side()), (14, 16), "a clear pixel all round");
+        assert_eq!(level_for(13.8, chalk.side()), 13);
+        assert_eq!((c.size(), c.side()), (13, 15), "a clear pixel all round");
         // the same size again: the one kept
         assert!(Arc::ptr_eq(&c, &cell(chalk, 14.2).unwrap()));
-        assert!(kept_bytes() >= 16 * 16);
+        assert!(kept_bytes() >= 15 * 15);
         // as large as the picture: read from the picture itself
         assert!(cell(chalk, chalk.side() as f32).is_none());
         assert!(cell(textures::find(textures::PIXEL).unwrap(), 4.0).is_none());
+    }
+
+    /// The sizes a shape is drawn at: from its side (at most 1024) down by 0.9 each step, at least a
+    /// pixel each, every whole size below 10; a stamp reads the largest not over its whole pixels.
+    #[test]
+    fn a_shape_is_drawn_at_a_chain_of_sizes_and_a_stamp_reads_the_largest_not_over_it() {
+        let l = levels(1024);
+        assert_eq!(&l[..6], &[1024, 921, 828, 745, 670, 603]);
+        assert_eq!(&l[l.len() - 12..], &[15, 13, 11, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        assert!(l.windows(2).all(|w| w[1] < w[0] && w[1] as f64 <= w[0] as f64 * 0.9 + 1e-9));
+        assert_eq!(levels(4096)[0], 1024);
+        assert_eq!(levels(64)[..3], [64, 57, 51]);
+        assert_eq!(levels(1), [1]);
+        assert_eq!(levels(0), Vec::<usize>::new());
+        for (d, n) in [
+            (0.4, 1),
+            (1.49, 1),
+            (1.5, 1),
+            (2.0, 2),
+            (5.7, 5),
+            (9.99, 9),
+            (10.5, 9),
+            (14.2, 13),
+            (60.0, 56),
+            (100.0, 97),
+            (5000.0, 1024),
+        ] {
+            assert_eq!(level_for(d, 1024), n, "{d}");
+        }
+        assert_eq!(level_for(f32::NAN, 1024), 1);
+        // a stamp of the picture's size or more reads the picture
+        let chalk = textures::find(textures::CHALK_SCRUB).unwrap();
+        let side = chalk.side();
+        assert!(cell(chalk, side as f32 + 5.0).is_none());
+        assert_eq!(cell(chalk, side as f32 - 1.0).map(|c| c.size()), levels(side).into_iter().find(|&n| n < side));
     }
 
     #[test]

@@ -635,8 +635,8 @@ impl StrokeBuilder {
         vec![dab]
     }
 
-    /// The stamps laid at `s`, the first of `shape`: as many as the stamp count gives, each
-    /// scattered, when the brush scatters; else one.
+    /// The stamps laid at `s`, all of `shape`: as many as the stamp count gives, each scattered,
+    /// when the brush scatters; else one.
     fn stamps(&mut self, s: Sample, shape: StampShape) -> Vec<Dab> {
         let b = &self.brush;
         let p = s.pressure.clamp(0.0, 1.0);
@@ -647,14 +647,15 @@ impl StrokeBuilder {
         if scatter <= 0.0 {
             return vec![self.stamp(s, shape, (0.0, 0.0))];
         }
-        let u = self.random.next();
+        // the count's jitter draws a count of up to ten, weighed against the brush's
+        let u = self.random.next() * COUNT_JITTER_MOST;
         let count = mix(count, count, &[(u, jitter), (p, pressure)]).clamp(1.0, 64.0).trunc() as usize;
         let by_pressure = if c >= 0.0 { p } else { 1.0 - p };
         let reach_per_size = scatter * (1.0 - c.abs() + c.abs() * by_pressure) / 2.0;
         let mut out = Vec::with_capacity(count);
-        for k in 0..count {
-            // each stamp after the first its own size
-            let d = if k == 0 { shape } else { self.shape_at(s) };
+        for _ in 0..count {
+            // every stamp of the place its size (the place's), each its own offset
+            let d = shape;
             let reach = reach_per_size * d.size;
             let mut off = (0.0, 0.0);
             if reach >= 1e-4 {
@@ -820,6 +821,9 @@ impl StrokeBuilder {
         out
     }
 }
+
+/// The most stamps the stamp count's jitter draws at a place (before its weight).
+const COUNT_JITTER_MOST: f32 = 10.0;
 
 /// How many straight pieces a bent stretch is walked in.
 const BEND_PIECES: usize = 16;
@@ -1205,13 +1209,16 @@ mod tests {
         let offsets: Vec<(f32, f32)> = many.iter().skip(1).zip(places).map(|(d, p)| (d.x - p.x, d.y - p.y)).collect();
         assert!(offsets.iter().all(|(x, y)| x.abs() <= 10.0 + 1e-3 && y.abs() <= 10.0 + 1e-3));
         assert!(offsets.iter().any(|(x, y)| x.hypot(*y) > 10.5), "no corner reached");
-        // with jitter the count is cut down, never up
+        // the count's jitter draws a count of up to ten weighed against the brush's: a whole
+        // jitter on three lays 0..30 a place (at least one), about fifteen on average
         let jittered = brush(|b| {
             b.stamp_count = 3.0;
             b.stamp_count_jitter = 1.0;
             b.scatter = 1.0;
         });
-        assert!(line(&jittered, 20.0, 100.0).len() < many.len());
+        let places = (plain.len() - 1) as f32;
+        let per_place = (line(&jittered, 20.0, 100.0).len() - 1) as f32 / places;
+        assert!((11.0..18.0).contains(&per_place), "{per_place} a place over {places} places");
         // across the path only: no stamp moves along it
         let across = brush(|b| {
             b.scatter = 1.0;

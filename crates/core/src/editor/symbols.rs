@@ -161,6 +161,17 @@ impl Editor {
         self.symbol_pictures.frames_memory()
     }
 
+    /// Whether what the symbols' frames are drawn from changed since `before` (a copy of the
+    /// project): the symbol clips (shared with it until one of them changes them), the videos and
+    /// the file's ids. A step changing only the scene keeps every frame drawn.
+    pub(crate) fn symbols_changed_since(&self, before: &tooncraft_engine::project::Project) -> bool {
+        let videos =
+            |p: &tooncraft_engine::project::Project| p.videos.iter().map(|v| (v.id, v.bytes.len())).collect::<Vec<_>>();
+        !self.project.symbols.shares(&before.symbols)
+            || videos(&self.project) != videos(before)
+            || self.project.file != before.file
+    }
+
     /// What symbols hold may have changed: their pictures are made again.
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();
@@ -599,6 +610,27 @@ mod tests {
         assert!(e.undo());
         assert!(e.project.symbols.is_empty());
         assert!(!e.drawing_layers()[0].symbol);
+    }
+
+    /// A step changing only the scene keeps the symbols' frames drawn (a big rig isn't drawn again
+    /// after each stroke beside it); one changing a symbol's clip lets them go.
+    #[test]
+    fn a_step_in_the_scene_keeps_the_symbols_frames_and_one_in_a_symbol_lets_them_go() {
+        let mut e = editor();
+        assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.frames_kept().0, 1);
+        assert!(e.add_drawing_layer());
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.frames_kept().0, 1, "kept through a step in the scene");
+        // painted inside the symbol: drawn again from what it now holds
+        let at = e.current_drawing().unwrap().layers.iter().position(|l| l.symbol.is_some()).unwrap();
+        assert!(e.edit_clip(at));
+        let v = e.view().to_screen();
+        assert!(e.stroke_begin(v.apply(Vec2::new(30.0, 15.0)), 1.0));
+        e.stroke_to(v.apply(Vec2::new(34.0, 15.0)), 1.0);
+        e.stroke_end();
+        assert_eq!(e.symbol_pictures.frames_kept().0, 0, "let go when the symbol changed");
     }
 
     #[test]

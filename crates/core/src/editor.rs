@@ -1352,8 +1352,11 @@ impl Editor {
             self.tidy_secondary();
             // redone, the step brings back the rows and keys selected after it
             before.keys_other = Some(self.keys_now());
+            let symbols_changed = self.symbols_changed_since(&before.project);
             self.record_step(name, before);
-            self.forget_symbol_pictures();
+            if symbols_changed {
+                self.forget_symbol_pictures();
+            }
             self.merging = None;
             self.changed();
             true
@@ -1380,10 +1383,13 @@ impl Editor {
             return done;
         }
         self.end_stroke();
+        let symbols = self.project.symbols.clone();
         let changed = f(self);
         if changed {
             self.settle_groups();
-            self.forget_symbol_pictures();
+            if !self.project.symbols.shares(&symbols) {
+                self.forget_symbol_pictures();
+            }
             let project = &self.project;
             if let Some(last) = self.history.last_undo_mut() {
                 last.held = last.project.pixel_bytes_beyond(project);

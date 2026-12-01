@@ -34,6 +34,9 @@ const MASK_LEN: usize = (TILE * TILE) as usize;
 pub(crate) struct Look {
     /// None for the exact round.
     shape: Option<&'static BrushTexture>,
+    /// The round's own picture, which a smooth round stamp reads drawn at its size as other shapes
+    /// are (its edge a pixel of that size in; none without anti-aliasing: the exact round).
+    round: Option<&'static BrushTexture>,
     inverted: bool,
     flip_x: bool,
     flip_y: bool,
@@ -57,6 +60,7 @@ impl Look {
         let grain = textures::find_or_default(&b.grain, TextureKind::Grain);
         Look {
             shape: (shape.id != crate::brush::ROUND_SHAPE).then_some(shape),
+            round: (shape.id == crate::brush::ROUND_SHAPE && b.anti_aliasing).then_some(shape),
             inverted: b.shape_inverted,
             flip_x: b.shape_flip_x,
             flip_y: b.shape_flip_y,
@@ -122,13 +126,45 @@ impl Look {
 
     /// How far a stamp of `radius` can reach from its centre.
     pub(crate) fn reach(&self, radius: f32) -> f32 {
-        if self.shape.is_some() || self.inverted { radius * std::f32::consts::SQRT_2 } else { radius }
+        if self.shape.is_some() || self.inverted {
+            radius * std::f32::consts::SQRT_2
+        } else if self.round.is_some() {
+            // read between the drawn pixels, a round fades half of one past its edge
+            radius + 1.0
+        } else {
+            radius
+        }
     }
 
-    /// The shape drawn at `dab`'s whole-pixel size, for [`Look::coverage`] (none for the round,
-    /// a stamp without anti-aliasing, or one as large as its picture: read from the picture).
+    /// The shape drawn at `dab`'s whole-pixel size, for [`Look::coverage`] (none for a stamp
+    /// without anti-aliasing, or one as large as its picture: read from the picture; a smooth round
+    /// from [`ROUND_DRAWN_MOST`] across is worked out, its edge where the drawn one's would be).
     pub(crate) fn cell(&self, dab: &Dab) -> Option<std::sync::Arc<crate::brush::atlas::ShapeCell>> {
-        self.shape.filter(|_| self.anti_aliasing).and_then(|s| crate::brush::atlas::cell(s, dab.radius * 2.0))
+        let round = self.round.filter(|_| dab.radius * 2.0 < ROUND_DRAWN_MOST);
+        self.shape.or(round).filter(|_| self.anti_aliasing).and_then(|s| crate::brush::atlas::cell(s, dab.radius * 2.0))
+    }
+
+    /// The radius a round stamp's edge lies at: a smooth one's a pixel of its drawn size in, half
+    /// each side (as its drawn picture's edges lie at the outer pixels' middles).
+    // (const already: the lint misreads the Android target's thread locals)
+    #[allow(clippy::missing_const_for_thread_local)]
+    fn round_edge(&self, radius: f32) -> f32 {
+        let Some(shape) = self.round else { return radius };
+        // asked for every pixel of a stamp: the last stamp's answer kept
+        thread_local! {
+            static LAST: std::cell::Cell<(u32, usize, f32)> = const { std::cell::Cell::new((u32::MAX, 0, 0.0)) };
+        }
+        let side = shape.side();
+        LAST.with(|last| {
+            let (bits, s, edge) = last.get();
+            if bits == radius.to_bits() && s == side {
+                return edge;
+            }
+            let n = crate::brush::atlas::level_for(radius * 2.0, side) as f32;
+            let edge = radius * (n - 1.0).max(0.0) / n.max(1.0);
+            last.set((radius.to_bits(), side, edge));
+            edge
+        })
     }
 
     /// The stamp's coverage at offset (`dx`, `dy`) from its centre, before any grain (a stamp
@@ -155,9 +191,11 @@ impl Look {
         }
         let inside = u.abs() <= 1.0 && v.abs() <= 1.0;
         let c = match self.shape {
+            // the smooth round drawn at its size (squashed as other shapes are)
+            None if cell.is_some() => cell.map_or(0.0, |c| c.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0)),
             // squashed, the round's edge is measured across its short side
-            None if aspect < 1.0 => dab_coverage(u.hypot(v) * r * aspect, dab.radius * aspect, 0.0),
-            None => dab_coverage(dx.hypot(dy), dab.radius, 0.0),
+            None if aspect < 1.0 => dab_coverage(u.hypot(v) * r * aspect, self.round_edge(dab.radius) * aspect, 0.0),
+            None => dab_coverage(dx.hypot(dy), self.round_edge(dab.radius), 0.0),
             Some(shape) => {
                 let small = if dab.radius < 0.5 { (dab.radius * 2.0).powi(2) } else { 1.0 };
                 let (u, v) = ((u + 1.0) / 2.0, (v + 1.0) / 2.0);
@@ -179,6 +217,10 @@ impl Look {
         }
     }
 }
+
+/// A smooth round this many pixels across or more is worked out rather than read from its drawn
+/// picture (the same edge, a pixel of its drawn size in; far quicker for large stamps).
+pub(crate) const ROUND_DRAWN_MOST: f32 = 32.0;
 
 type Mask = Vec<Option<Box<[f32]>>>;
 type ColourTiles = Vec<Option<Box<[[f32; 3]]>>>;
@@ -968,7 +1010,7 @@ mod tests {
         let r = behind.add_dabs(&[dab(8.0, 10.0, 6.0)]);
         behind.apply(&mut layer, r);
         assert_eq!(layer.pixel(5, 10), [255, 0, 0, 255]);
-        assert_eq!(layer.pixel(12, 10), [0, 0, 255, 255]);
+        assert_eq!(layer.pixel(10, 10), [0, 0, 255, 255]);
         let m = BrushSettings { blend_mode: BlendMode::Multiply, ..BrushSettings::new_brush() };
         let mut multiply = StrokePaint::new(&layer, Rgba::from_rgb_hex(0x808080), 1.0, &m, PaintMode::Paint);
         let r = multiply.add_dabs(&[dab(5.0, 10.0, 2.0)]);
@@ -1039,16 +1081,18 @@ mod tests {
         // turned a quarter it stands up
         let tall = laid(Dab { aspect: 1.0 / 3.0, angle: std::f32::consts::FRAC_PI_2, ..dab(30.0, 30.0, 10.0) });
         assert_eq!((tall.pixel(30, 37)[3], tall.pixel(37, 30)[3]), (255, 0));
-        // faded across: whole at its left side, about half in the middle (118 and 137 either side of
-        // it), nearly none at its right
+        // faded across: nearly whole at its left side (the round's own edge softening it a little),
+        // about half in the middle (118 and 137 either side of it), nearly none at its right
         let faded = laid(Dab { gradation: 1.0, ..dab(30.0, 30.0, 10.0) });
         let (left, middle, right) = (faded.pixel(21, 30)[3], faded.pixel(30, 30)[3], faded.pixel(38, 30)[3]);
-        assert!(left > 245 && (middle as i32 - 118).abs() <= 2 && right < 15, "{left} {middle} {right}");
+        assert!(left > 235 && (middle as i32 - 118).abs() <= 2 && right < 15, "{left} {middle} {right}");
         assert_eq!(faded.pixel(29, 30)[3], 137);
-        // bled from 0.5 to 0.6: the soft part of the rim (0.3 covered) is cut, the middle stays
-        let rim = laid(dab(30.3, 30.0, 10.0)).pixel(40, 30)[3];
+        // bled from 0.5 to 0.6: the soft part of the rim (under half covered) is cut, the middle stays
+        let rimmed = laid(dab(30.3, 30.0, 10.0));
         let bled = laid(Dab { bleed: (0.5, 0.6), ..dab(30.3, 30.0, 10.0) });
-        assert!(rim > 50 && bled.pixel(40, 30)[3] == 0 && bled.pixel(30, 30)[3] == 255, "{rim}");
+        let soft: Vec<u32> = (30..45).filter(|&x| (10..127).contains(&rimmed.pixel(x, 30)[3])).collect();
+        assert!(!soft.is_empty() && soft.iter().all(|&x| bled.pixel(x, 30)[3] == 0), "{soft:?}");
+        assert_eq!(bled.pixel(30, 30)[3], 255);
     }
 
     #[test]
@@ -1245,6 +1289,10 @@ mod tests {
                     let d = Dab::round(50.0 + fx, 50.0 + fy, r);
                     let cell = look.cell(&d);
                     assert!(cell.is_some(), "{id} {diameter}");
+                    // the picture as a stamp lays it: its edges at the drawn pixels' middles, a
+                    // pixel of the drawn size in from the square's edges all round
+                    let n = cell.as_ref().map_or(1, |c| c.size()) as f32;
+                    let inset = if n > 1.0 { n / (n - 1.0) } else { 1.0 };
                     for (which, cell) in [None, cell.as_deref()].into_iter().enumerate() {
                         let mut total = 0.0;
                         for y in 40..61 {
@@ -1258,7 +1306,11 @@ mod tests {
                                     for i in 0..8 {
                                         let (sx, sy) =
                                             (dx - 0.5 + (i as f32 + 0.5) / 8.0, dy - 0.5 + (j as f32 + 0.5) / 8.0);
-                                        truth += shape.sample((sx / r + 1.0) / 2.0, (sy / r + 1.0) / 2.0);
+                                        let (u, v) = (sx / r * inset, sy / r * inset);
+                                        let inside = u.abs() <= 1.0 && v.abs() <= 1.0;
+                                        if inside {
+                                            truth += shape.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0);
+                                        }
                                     }
                                 }
                                 let e = c - truth / 64.0;
@@ -1287,6 +1339,31 @@ mod tests {
         println!("worst ratios now / before: flicker {:.2}, error {:.2}", worst.0, worst.1);
         assert!(worst.0 < 0.5, "flicker at least halved at every size: {worst:?}");
         assert!(worst.1 < 0.7, "each pixel nearer the picture's average: {worst:?}");
+    }
+
+    #[test]
+    fn a_large_smooth_round_is_worked_out_with_the_drawn_ones_edge() {
+        // at the size where a smooth round stops reading its drawn picture: worked out, it lays the
+        // ink the drawn picture of that size would (within a percent), about a pixel narrower than
+        // its size
+        let look = Look::of(&BrushSettings::new_brush());
+        let d = Dab::round(50.0, 50.0, ROUND_DRAWN_MOST / 2.0);
+        assert!(look.cell(&d).is_none(), "worked out from here");
+        let round = textures::find(crate::brush::ROUND_SHAPE).unwrap();
+        let drawn = crate::brush::atlas::cell(round, ROUND_DRAWN_MOST).unwrap();
+        let ink = |cell: Option<&crate::brush::atlas::ShapeCell>| {
+            let mut total = 0.0;
+            for y in 0..100 {
+                for x in 0..100 {
+                    total += look.coverage(&d, cell, 1.0, 0.0, x as f32 + 0.5 - d.x, y as f32 + 0.5 - d.y);
+                }
+            }
+            total
+        };
+        let (from_picture, worked) = (ink(Some(&drawn)), ink(None));
+        assert!((worked / from_picture - 1.0).abs() < 0.01, "{from_picture} {worked}");
+        let across = 2.0 * (worked / std::f32::consts::PI).sqrt();
+        assert!((across - (ROUND_DRAWN_MOST - 1.0)).abs() < 0.3, "{across}");
     }
 
     #[test]

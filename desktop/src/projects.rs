@@ -11,6 +11,7 @@ use crate::ui::looks;
 use crate::ui::theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::alert;
+use tooncraft_core::chrome::cards::{SliderDrag, slider_drag};
 use tooncraft_core::library::{self, LibraryItem, LibraryView, ProjectConfig, ProjectLibrary};
 use tooncraft_core::projects as pj;
 use tooncraft_core::{DropOutcome, DropTarget, ItemKind, SortOrder, TapOutcome, ViewMode};
@@ -81,6 +82,20 @@ pub struct Sheet {
     name_focused: bool,
     /// It lies over a sheet that is itself over the editor (the Library), so its layers go higher.
     pub raised: bool,
+    /// How far its rows are scrolled (a short window), and a press on them that may scroll them.
+    pub scroll: f32,
+    press: Option<SheetPress>,
+}
+
+/// A press on the sheet's rows, kept between frames: where it went down and was last, whether it
+/// began on the FPS slider, and the way it goes (the core's `slider_drag`: up or down scrolls the
+/// rows while they don't all show; across is the slider's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SheetPress {
+    start: Pos2,
+    last: Pos2,
+    slider: bool,
+    way: SliderDrag,
 }
 
 impl Sheet {
@@ -101,6 +116,8 @@ impl Sheet {
             dragging: false,
             name_focused: false,
             raised: false,
+            scroll: 0.0,
+            press: None,
         }
     }
 
@@ -1302,6 +1319,50 @@ pub enum SheetOutcome {
     Create(ProjectConfig),
 }
 
+/// Scrolls the sheet's `rows` (shown in `card` as `frame` lays it out) by the wheel over the card
+/// and a press on them going up or down past 10 (the core's `slider_drag`; one on the FPS slider's
+/// `track` going across is the slider's), kept within. A press on the slider let go before it
+/// went either way while the rows scroll: the tap's place across, for the slider to take.
+fn scroll_sheet(ui: &Ui, sheet: &mut Sheet, card: Rect, rows: Rect, track: Rect, frame: pj::SheetFrame) -> Option<f32> {
+    let can_scroll = frame.scroll_most > 0.0;
+    let (pressed, down, at, hover) = ui.input(|i| {
+        (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.pointer.hover_pos())
+    });
+    if hover.is_some_and(|q| card.contains(q)) {
+        sheet.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    if pressed {
+        sheet.press = at.filter(|q| rows.contains(*q)).map(|q| SheetPress {
+            start: q,
+            last: q,
+            slider: track.contains(q),
+            way: SliderDrag::Undecided,
+        });
+    }
+    if let (Some(press), Some(q)) = (sheet.press.as_mut(), at) {
+        if press.way == SliderDrag::Undecided {
+            press.way = slider_drag(q.x - press.start.x, q.y - press.start.y, can_scroll);
+        }
+        // (from where it went down: once it is a scroll, the rows follow the pointer)
+        if press.way == SliderDrag::Scroll {
+            sheet.scroll -= q.y - press.last.y;
+        }
+        if press.way != SliderDrag::Undecided {
+            press.last = q;
+        }
+    }
+    let mut tap = None;
+    if !down
+        && let Some(press) = sheet.press.take()
+        && press.slider
+        && press.way == SliderDrag::Undecided
+    {
+        tap = Some(press.start.x);
+    }
+    sheet.scroll = pj::sheet_scroll_within(frame, sheet.scroll);
+    tap
+}
+
 /// A field of the sheet: its outline, caption, and the value's text field.
 fn field(
     ui: &mut Ui,
@@ -1311,6 +1372,7 @@ fn field(
     value: &mut String,
     id: &str,
     over: egui::Order,
+    clip: Rect,
 ) -> egui::Response {
     layer.rect_stroke(rect, pj::FIELD_RADIUS, Stroke::new(1.0, c(looks().field_border)), StrokeKind::Inside);
     text(
@@ -1327,6 +1389,8 @@ fn field(
     );
     let area = egui::Area::new(ui.scope_id().with(("sheet field", id))).constrain(false).order(over).fixed_pos(at.min);
     area.show(ui.ctx(), |ui| {
+        // (scrolled under the buttons or past the sheet's top: hidden, and not reached)
+        ui.set_clip_rect(clip);
         ui.put(
             Rect::from_min_size(at.min, at.size()),
             egui::TextEdit::singleline(value)
@@ -1352,35 +1416,48 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     let p = ui.ctx().layer_painter(layer);
     // the screen dims; taps on it go nowhere
     p.rect_filled(screen, 0, Color32::from_black_alpha((looks().dim * 255.0).round() as u8));
-    let origin = tooncraft_core::projects::sheet_origin(screen.width(), screen.height());
+    // where it lies (on a short window shorter, its rows scrolling under its buttons; on a narrow
+    // one filling it): the core's
+    let frame = pj::sheet_frame(screen.width(), screen.height(), 0.0);
     let card = Rect::from_min_size(
-        pos2(
-            screen.left() + origin.first().copied().unwrap_or(0.0),
-            screen.top() + origin.get(1).copied().unwrap_or(0.0),
-        ),
-        vec2(pj::SHEET_WIDTH, pj::SHEET_HEIGHT),
+        pos2(screen.left() + frame.left, screen.top() + frame.top),
+        vec2(frame.width, frame.height),
     );
     for k in 1..=6 {
         let spread = k as f32 * 6.0;
-        p.rect_filled(card.expand(spread), pj::SHEET_RADIUS + spread, Color32::from_black_alpha(10));
+        p.rect_filled(card.expand(spread), frame.radius + spread, Color32::from_black_alpha(10));
     }
-    p.rect_filled(card, pj::SHEET_RADIUS, c(looks().sheet));
+    p.rect_filled(card, frame.radius, c(looks().sheet));
     let blocker =
         egui::Area::new(ui.scope_id().with("sheet blocker")).constrain(false).order(under).fixed_pos(screen.min);
     blocker.show(ui.ctx(), |ui| ui.allocate_rect(screen, Sense::click()));
     let x0 = card.left() + pj::SHEET_PAD;
-    let inner_w = pj::SHEET_WIDTH - 2.0 * pj::SHEET_PAD;
+    let inner_w = frame.inner;
+    // the rows show down to the buttons' backing, scrolled by the wheel over the sheet or a press
+    // on them going up or down
+    let rows = Rect::from_min_max(card.min, pos2(card.right(), card.top() + frame.rows_bottom));
+    let track_at = |top: f32| {
+        Rect::from_min_max(
+            pos2(x0 + 0.5, top + pj::FPS_TRACK_Y - 2.0),
+            pos2(card.right() - pj::SHEET_PAD, top + pj::FPS_TRACK_Y + 2.0),
+        )
+    };
+    let can_scroll = frame.scroll_most > 0.0;
+    let tap = scroll_sheet(ui, sheet, card, rows, track_at(card.top() - sheet.scroll).expand2(vec2(10.0, 14.0)), frame);
+    let top = card.top() - sheet.scroll;
+    let pr = p.with_clip_rect(rows);
+    let p_rows = &pr;
     text(
-        &p,
-        pos2(x0 + 1.5, card.top() + pj::SHEET_TITLE_MID),
+        p_rows,
+        pos2(x0 + 1.5, top + pj::SHEET_TITLE_MID),
         Align2::LEFT_CENTER,
         title,
         semibold(pj::SHEET_TITLE_SIZE),
         c(looks().title),
     );
 
-    let name_rect = Rect::from_min_size(pos2(x0, card.top() + pj::NAME_TOP), vec2(inner_w, pj::FIELD_HEIGHT));
-    let name = field(ui, &p, name_rect, "Name", &mut sheet.name, "name", over);
+    let name_rect = Rect::from_min_size(pos2(x0, top + pj::NAME_TOP), vec2(inner_w, pj::FIELD_HEIGHT));
+    let name = field(ui, p_rows, name_rect, "Name", &mut sheet.name, "name", over, rows);
     // the name is chosen whole when the field gets the keyboard
     if name.gained_focus() || (name.has_focus() && !sheet.name_focused) {
         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), name.id) {
@@ -1397,32 +1474,30 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         sheet.name_focused = false;
     }
     let half = (inner_w - pj::FIELD_GAP) / 2.0;
-    let wr = Rect::from_min_size(pos2(x0, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
-    let hr =
-        Rect::from_min_size(pos2(x0 + half + pj::FIELD_GAP, card.top() + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
-    if field(ui, &p, wr, "Width", &mut sheet.width, "width", over).lost_focus() {
+    let wr = Rect::from_min_size(pos2(x0, top + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
+    let hr = Rect::from_min_size(pos2(x0 + half + pj::FIELD_GAP, top + pj::SIZE_TOP), vec2(half, pj::FIELD_HEIGHT));
+    if field(ui, p_rows, wr, "Width", &mut sheet.width, "width", over, rows).lost_focus() {
         sheet.width = library::number_from_text(sheet.width.clone(), 1, 4096, 1920).to_string();
     }
-    if field(ui, &p, hr, "Height", &mut sheet.height, "height", over).lost_focus() {
+    if field(ui, p_rows, hr, "Height", &mut sheet.height, "height", over, rows).lost_focus() {
         sheet.height = library::number_from_text(sheet.height.clone(), 1, 4096, 1080).to_string();
     }
 
     // FPS: its label, its number (typed or dragged), the slider
     text(
-        &p,
-        pos2(x0 + 1.0, card.top() + pj::FPS_MID),
+        p_rows,
+        pos2(x0 + 1.0, top + pj::FPS_MID),
         Align2::LEFT_CENTER,
         "FPS",
         regular(pj::CAPTION_SIZE),
         c(looks().caption),
     );
-    let fps_at = Rect::from_min_size(
-        pos2(card.right() - pj::SHEET_PAD - 60.0, card.top() + pj::FPS_VALUE_MID - 9.0),
-        vec2(60.0, 18.0),
-    );
+    let fps_at =
+        Rect::from_min_size(pos2(card.right() - pj::SHEET_PAD - 60.0, top + pj::FPS_VALUE_MID - 9.0), vec2(60.0, 18.0));
     let fps_area = egui::Area::new(ui.scope_id().with("sheet fps")).constrain(false).order(over).fixed_pos(fps_at.min);
     let fps_edit = fps_area
         .show(ui.ctx(), |ui| {
+            ui.set_clip_rect(rows);
             ui.put(
                 Rect::from_min_size(fps_at.min, fps_at.size()),
                 egui::TextEdit::singleline(&mut sheet.fps_text)
@@ -1438,57 +1513,76 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         sheet.fps = library::number_from_text(sheet.fps_text.clone(), 1, 60, sheet.fps);
         sheet.fps_text = sheet.fps.to_string();
     }
-    let track = Rect::from_min_max(
-        pos2(x0 + 0.5, card.top() + pj::FPS_TRACK_Y - 2.0),
-        pos2(card.right() - pj::SHEET_PAD, card.top() + pj::FPS_TRACK_Y + 2.0),
-    );
+    let track = track_at(top);
     let slider_area = egui::Area::new(ui.scope_id().with("sheet slider"))
         .constrain(false)
         .order(over)
         .fixed_pos(track.min - vec2(10.0, 14.0));
     let drag = slider_area
-        .show(ui.ctx(), |ui| ui.allocate_rect(track.expand2(vec2(10.0, 14.0)), Sense::click_and_drag()))
+        .show(ui.ctx(), |ui| {
+            ui.set_clip_rect(rows);
+            ui.allocate_rect(track.expand2(vec2(10.0, 14.0)), Sense::click_and_drag())
+        })
         .inner;
-    if (drag.dragged() || drag.clicked())
-        && let Some(at) = drag.interact_pointer_pos()
-    {
-        sheet.fps = library::fps_at((at.x - track.left()) / track.width());
+    let set_fps = |sheet: &mut Sheet, x: f32| {
+        sheet.fps = library::fps_at((x - track.left()) / track.width());
         sheet.fps_text = sheet.fps.to_string();
+    };
+    if can_scroll {
+        // the rows scroll: a press on the slider waits for the way it goes (`scroll_sheet`)
+        let across = sheet.press.filter(|p| p.slider && p.way == SliderDrag::Slider);
+        if let Some(press) = across {
+            set_fps(sheet, press.last.x);
+        }
+        if let Some(x) = tap {
+            set_fps(sheet, x);
+        }
+        sheet.dragging = across.is_some();
+    } else {
+        if (drag.dragged() || drag.clicked())
+            && let Some(at) = drag.interact_pointer_pos()
+        {
+            set_fps(sheet, at.x);
+        }
+        sheet.dragging = drag.dragged();
     }
-    sheet.dragging = drag.dragged();
     let t = library::fps_slider(sheet.fps);
     let tx = track.left() + track.width() * t;
-    p.rect_filled(track, 2, c(looks().slider_track));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(looks().slider_fill));
+    p_rows.rect_filled(track, 2, c(looks().slider_track));
+    p_rows.rect_filled(Rect::from_min_max(track.min, pos2(tx, track.bottom())), 2, c(looks().slider_fill));
     let thumb = if sheet.dragging { pj::FPS_THUMB_DRAGGED } else { pj::FPS_THUMB };
-    p.circle_filled(pos2(tx, track.center().y), thumb / 2.0, c(theme().thumb));
+    p_rows.circle_filled(pos2(tx, track.center().y), thumb / 2.0, c(theme().thumb));
 
     // the workflow
     text(
-        &p,
-        pos2(x0 + 1.0, card.top() + pj::WORKFLOW_MID),
+        p_rows,
+        pos2(x0 + 1.0, top + pj::WORKFLOW_MID),
         Align2::LEFT_CENTER,
         "Default Workflow",
         regular(pj::CAPTION_SIZE),
         c(looks().caption),
     );
-    let seg = Rect::from_min_size(pos2(x0, card.top() + pj::SEGMENTS_TOP), vec2(inner_w, pj::SEGMENTS_HEIGHT));
-    p.rect_filled(seg, pj::SEGMENT_RADIUS, c(looks().segments));
+    let seg = Rect::from_min_size(pos2(x0, top + pj::SEGMENTS_TOP), vec2(inner_w, pj::SEGMENTS_HEIGHT));
+    p_rows.rect_filled(seg, pj::SEGMENT_RADIUS, c(looks().segments));
     for (i, label) in ["Traditional", "Keyframing"].iter().enumerate() {
         let part = Rect::from_min_size(
             pos2(seg.left() + i as f32 * seg.width() / 2.0, seg.top()),
             vec2(seg.width() / 2.0, seg.height()),
         );
         if sheet.keyframing == (i == 1) {
-            p.rect_filled(
+            p_rows.rect_filled(
                 part.shrink(pj::SEGMENT_INSET),
                 pj::SEGMENT_RADIUS - pj::SEGMENT_INSET,
                 c(looks().segment_selected),
             );
         }
-        text(&p, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
+        text(p_rows, part.center(), Align2::CENTER_CENTER, label, medium(pj::SEGMENT_TEXT_SIZE), c(theme().text));
         let area = egui::Area::new(ui.scope_id().with(("segment", i))).constrain(false).order(over).fixed_pos(part.min);
-        if area.show(ui.ctx(), |ui| ui.allocate_rect(part, Sense::click()).clicked()).inner {
+        let hit = area.show(ui.ctx(), |ui| {
+            ui.set_clip_rect(rows);
+            ui.allocate_rect(part, Sense::click()).clicked()
+        });
+        if hit.inner {
             sheet.keyframing = i == 1;
         }
     }
@@ -1499,8 +1593,8 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     let mut take = None;
     for (title, left, configs) in columns {
         text(
-            &p,
-            pos2(left + 1.5, card.top() + pj::PRESETS_MID),
+            p_rows,
+            pos2(left + 1.5, top + pj::PRESETS_MID),
             Align2::LEFT_CENTER,
             title,
             semibold(pj::PRESETS_SIZE),
@@ -1508,14 +1602,14 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
         );
         for (i, config) in configs.iter().enumerate() {
             let chip = Rect::from_min_size(
-                pos2(left, card.top() + pj::CHIPS_TOP + i as f32 * pj::CHIP_PITCH),
+                pos2(left, top + pj::CHIPS_TOP + i as f32 * pj::CHIP_PITCH),
                 vec2(half, pj::CHIP_HEIGHT),
             );
-            p.rect_filled(chip, pj::CHIP_RADIUS, c(looks().chip));
+            p_rows.rect_filled(chip, pj::CHIP_RADIUS, c(looks().chip));
             let labels = library::config_labels(config.clone());
             if let [size, fps] = labels.as_slice() {
                 text(
-                    &p,
+                    p_rows,
                     pos2(chip.left() + pj::CHIP_TEXT_X, chip.center().y),
                     Align2::LEFT_CENTER,
                     size,
@@ -1523,7 +1617,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                     c(looks().chip_text),
                 );
                 text(
-                    &p,
+                    p_rows,
                     pos2(chip.right() - pj::CHIP_FPS_RIGHT, chip.center().y),
                     Align2::RIGHT_CENTER,
                     fps,
@@ -1535,12 +1629,16 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
                 pos2(chip.right() - pj::CHIP_DIVIDER, chip.center().y),
                 vec2(2.0, pj::CHIP_HEIGHT - 12.0),
             );
-            p.rect_filled(divider, 1, c(looks().chip_divider));
+            p_rows.rect_filled(divider, 1, c(looks().chip_divider));
             let area = egui::Area::new(ui.scope_id().with(("chip", title, i)))
                 .constrain(false)
                 .order(over)
                 .fixed_pos(chip.min);
-            if area.show(ui.ctx(), |ui| ui.allocate_rect(chip, Sense::click()).clicked()).inner {
+            let hit = area.show(ui.ctx(), |ui| {
+                ui.set_clip_rect(rows);
+                ui.allocate_rect(chip, Sense::click()).clicked()
+            });
+            if hit.inner {
                 take = Some(config.clone());
             }
         }
@@ -1550,7 +1648,7 @@ pub fn config_sheet(ui: &mut Ui, sheet: &mut Sheet, screen: Rect, title: &str) -
     }
 
     // Cancel and Create
-    let by = card.bottom() - pj::SHEET_PAD - pj::BUTTON_HEIGHT;
+    let by = card.top() + frame.buttons_top;
     let cancel = Rect::from_min_size(pos2(x0, by), vec2(pj::CANCEL_WIDTH, pj::BUTTON_HEIGHT));
     let create = Rect::from_min_max(
         pos2(cancel.right() + pj::BUTTON_GAP, by),

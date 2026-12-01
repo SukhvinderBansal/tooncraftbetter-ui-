@@ -431,24 +431,96 @@ pub fn select_bar_layout(width: f32, widths: Vec<f32>) -> Vec<f32> {
         .collect()
 }
 
-/// The New Project sheet's top left on a screen `width` × `height`.
+/// The New Project sheet's top left on a screen `width` × `height` (where it has the room: see
+/// [`sheet_frame`]).
 #[uniffi::export]
 pub fn sheet_origin(width: f32, height: f32) -> Vec<f32> {
     vec![((width - SHEET_WIDTH) / 2.0).max(0.0), ((height - SHEET_HEIGHT) / 2.0 - SHEET_RAISE).max(0.0)]
 }
 
-/// The gap the sheet keeps over the keyboard.
+/// The gap the sheet keeps over the keyboard, and from the screen's top and bottom when the
+/// screen is shorter than the sheet.
 pub const SHEET_KEYBOARD_GAP: f32 = 10.0;
+pub const SHEET_MARGIN: f32 = 10.0;
 
-/// The sheet's top left while the keyboard covers `keyboard` of the screen's bottom: raised clear
-/// of it (Create in sight) as far as the screen's top allows.
+/// A screen narrower than the sheet with its padding each side shows it filling the screen,
+/// its corners square (a window that narrow is a compact one).
+pub const SHEET_FULL_BELOW: f32 = SHEET_WIDTH + 2.0 * SHEET_PAD;
+
+/// The backing behind Cancel and Create, in the sheet's colour, starts this far above them: the
+/// rows scroll under it.
+pub const BUTTONS_BACKING: f32 = 4.0;
+
+/// The least the sheet is made, however little room the keyboard leaves: its buttons and a field.
+pub const SHEET_LEAST: f32 = 2.0 * SHEET_PAD + BUTTON_HEIGHT + BUTTONS_BACKING + FIELD_HEIGHT;
+
+/// Where the New Project sheet lies, from the screen's top left: as measured where it has the
+/// room; on a short screen as tall as the room left, its rows (the title to the presets) scrolling
+/// under its buttons, which keep to its bottom over a backing in its colour; on a narrow screen
+/// filling it. The rows keep their places (from the sheet's top, scrolled) and widths (the width
+/// less the padding each side).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct SheetFrame {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    /// The rows' width.
+    pub inner: f32,
+    /// How far the rows scroll (0 when all of them show) and how tall they are: shown down to
+    /// `rows_bottom` (from the sheet's top), they scroll by the difference.
+    pub scroll_most: f32,
+    pub rows_height: f32,
+    pub rows_bottom: f32,
+    /// The buttons' top, from the sheet's top.
+    pub buttons_top: f32,
+}
+
+/// The New Project sheet on a screen `width` × `height` whose bottom `keyboard` covers (0: none):
+/// centred, as measured, where there is room; past the keyboard, raised to end 10 over it as far
+/// as the screen's top allows (Create in sight), and made shorter than that, its rows scrolling,
+/// when even that leaves too little room; 10 from the top and bottom of a screen shorter than it
+/// (shorter still over the keyboard, never under [`SHEET_LEAST`]); filling a screen narrower than
+/// [`SHEET_FULL_BELOW`] down to the keyboard.
 #[uniffi::export]
-pub fn sheet_origin_over_keyboard(width: f32, height: f32, keyboard: f32) -> Vec<f32> {
-    let at = sheet_origin(width, height);
-    let (x, y) = (at.first().copied().unwrap_or(0.0), at.get(1).copied().unwrap_or(0.0));
-    let keyboard = if keyboard.is_finite() { keyboard.max(0.0) } else { 0.0 };
-    let clear = height - keyboard - SHEET_HEIGHT - SHEET_KEYBOARD_GAP;
-    vec![x, y.min(clear).max(0.0)]
+pub fn sheet_frame(width: f32, height: f32, keyboard: f32) -> SheetFrame {
+    let fin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (width, height, keyboard) = (fin(width), fin(height), fin(keyboard));
+    let full = width < SHEET_FULL_BELOW;
+    let (left, top, w, h, radius) = if full {
+        let h = (height - keyboard).max(SHEET_LEAST.min(height));
+        (0.0, 0.0, width, h, 0.0)
+    } else {
+        // the room: the screen within its margins, and above the keyboard
+        let room_bottom = (height - SHEET_MARGIN).min(height - keyboard - SHEET_KEYBOARD_GAP);
+        let room = room_bottom - SHEET_MARGIN;
+        let h = SHEET_HEIGHT.min(room).max(SHEET_LEAST.min(SHEET_HEIGHT));
+        let centred = (height - SHEET_HEIGHT) / 2.0 - SHEET_RAISE;
+        let top = centred.min(room_bottom - h).max(SHEET_MARGIN);
+        (((width - SHEET_WIDTH) / 2.0).max(0.0), top, SHEET_WIDTH, h, SHEET_RADIUS)
+    };
+    let buttons_top = h - SHEET_PAD - BUTTON_HEIGHT;
+    let rows_bottom = (buttons_top - BUTTONS_BACKING).max(0.0);
+    let rows_height = SHEET_HEIGHT - SHEET_PAD - BUTTON_HEIGHT - BUTTONS_BACKING;
+    SheetFrame {
+        left,
+        top,
+        width: w,
+        height: h,
+        radius,
+        inner: (w - 2.0 * SHEET_PAD).max(0.0),
+        scroll_most: (rows_height - rows_bottom).max(0.0),
+        rows_height,
+        rows_bottom,
+        buttons_top,
+    }
+}
+
+/// The sheet's rows scrolled to `scroll` kept within how far they scroll in `frame`.
+#[uniffi::export]
+pub fn sheet_scroll_within(frame: SheetFrame, scroll: f32) -> f32 {
+    if scroll.is_finite() { scroll.clamp(0.0, frame.scroll_most) } else { 0.0 }
 }
 
 /// The view popover's height: Grid and List, the separator, "Sort by" and the four orders.
@@ -887,17 +959,66 @@ mod tests {
         }
         // the sheet: 403 wide, from y 237 on the iPad's portrait screen
         assert_eq!(sheet_origin(744.0, 1133.0), [170.5, 237.0]);
-        // over a keyboard: no keyboard, where it was; a 300 tall one, raised to end 10 over it
-        // (from 182.5 to 65.5); the Legion's portrait keyboard (372 of 1024) or a landscape one,
-        // too tall for both, at the top
-        assert_eq!(sheet_origin_over_keyboard(744.0, 1133.0, 0.0), [170.5, 237.0]);
         assert_eq!(sheet_origin(640.0, 1024.0), [118.5, 182.5]);
-        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, 300.0), [118.5, 65.5]);
-        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, 372.0), [118.5, 0.0]);
-        assert_eq!(sheet_origin_over_keyboard(1024.0, 640.0, 300.0), [310.5, 0.0]);
-        assert_eq!(sheet_origin_over_keyboard(640.0, 1024.0, f32::NAN), sheet_origin(640.0, 1024.0));
         // the popover, 297 tall (y 94 to 391)
         assert!((view_popover_height() - 297.0).abs() < 0.5);
+    }
+
+    /// The sheet's place, size and scroll: `(left, top, width, height, radius, scroll_most)`.
+    fn frame_of(w: f32, h: f32, keyboard: f32) -> (f32, f32, f32, f32, f32, f32) {
+        let f = sheet_frame(w, h, keyboard);
+        (f.left, f.top, f.width, f.height, f.radius, f.scroll_most)
+    }
+
+    #[test]
+    fn the_new_project_sheet_fits_short_and_narrow_screens_its_rows_scrolling_under_its_buttons() {
+        // where it has the room, as measured (the iPad's portrait screen) and nothing scrolls; the
+        // rows end under the buttons' backing (4 over them, 20 + 44 from the bottom), the last
+        // preset chip (387.5 + 3 × 43 + 33 = 549.5) above it
+        let f = sheet_frame(744.0, 1133.0, 0.0);
+        assert_eq!(frame_of(744.0, 1133.0, 0.0), (170.5, 237.0, 403.0, 648.5, 10.0, 0.0));
+        assert_eq!((f.inner, f.buttons_top, f.rows_bottom, f.rows_height), (363.0, 584.5, 580.5, 580.5));
+        assert!(CHIPS_TOP + 3.0 * CHIP_PITCH + CHIP_HEIGHT <= f.rows_bottom);
+        assert_eq!(frame_of(1133.0, 744.0, 0.0), (365.0, 42.5, 403.0, 648.5, 10.0, 0.0));
+        // over a keyboard: a 300 tall one, raised to end 10 over it (from 182.5 to 65.5); the
+        // Legion's portrait keyboard (372 of 1024), too tall for it: 10 from the top, 10 over the
+        // keyboard, its rows scrolling the 16.5 it lacks; a landscape one leaves 320
+        assert_eq!(frame_of(640.0, 1024.0, 300.0), (118.5, 65.5, 403.0, 648.5, 10.0, 0.0));
+        assert_eq!(frame_of(640.0, 1024.0, 372.0), (118.5, 10.0, 403.0, 632.0, 10.0, 16.5));
+        assert_eq!(frame_of(1024.0, 640.0, 300.0), (310.5, 10.0, 403.0, 320.0, 10.0, 328.5));
+        assert_eq!(sheet_frame(640.0, 1024.0, f32::NAN), sheet_frame(640.0, 1024.0, 0.0));
+        // the tester's phone in landscape (1273 x 571 at 72 %) and a desktop window 480 tall: 10
+        // from the top and the bottom, Create on the screen, the rows scrolling what is missing
+        for (w, h, top_of_create) in [(1273.0, 571.0, 497.0), (640.0, 480.0, 406.0)] {
+            let f = sheet_frame(w, h, 0.0);
+            assert_eq!((f.top, f.height, f.scroll_most), (10.0, h - 20.0, SHEET_HEIGHT - (h - 20.0)));
+            assert_eq!(f.top + f.buttons_top, top_of_create);
+            assert!(f.top + f.buttons_top + BUTTON_HEIGHT <= h - SHEET_MARGIN);
+            // scrolled to its end the last chip shows above the backing
+            assert!(CHIPS_TOP + 3.0 * CHIP_PITCH + CHIP_HEIGHT - f.scroll_most <= f.rows_bottom);
+            assert_eq!(f.rows_bottom + f.scroll_most, f.rows_height);
+        }
+        // between a screen it fits with its margins and one it doesn't, no jump
+        let tall = sheet_frame(800.0, SHEET_HEIGHT + 2.0 * SHEET_MARGIN, 0.0);
+        assert_eq!((tall.top, tall.height, tall.scroll_most), (10.0, SHEET_HEIGHT, 0.0));
+        let a = sheet_frame(800.0, 675.0, 0.0);
+        assert_eq!((a.top, a.height), (10.0, SHEET_HEIGHT));
+        // a phone held upright (411 wide): filling the screen, square, the rows as wide as it less
+        // 20 each side, Create 20 from its bottom; down to the keyboard when one shows
+        let f = sheet_frame(411.0, 917.0, 0.0);
+        assert_eq!(frame_of(411.0, 917.0, 0.0), (0.0, 0.0, 411.0, 917.0, 0.0, 0.0));
+        assert_eq!((f.inner, f.buttons_top), (371.0, 853.0));
+        let f = sheet_frame(411.0, 917.0, 400.0);
+        assert_eq!((f.height, f.buttons_top, f.scroll_most), (517.0, 453.0, 131.5));
+        // however little room the keyboard leaves, a field and the buttons
+        assert_eq!(sheet_frame(800.0, 300.0, 280.0).height, SHEET_LEAST);
+        assert_eq!(sheet_frame(411.0, 300.0, 280.0).height, SHEET_LEAST);
+        // the scroll kept within
+        let f = sheet_frame(640.0, 480.0, 0.0);
+        assert_eq!(sheet_scroll_within(f, -5.0), 0.0);
+        assert_eq!(sheet_scroll_within(f, 100.0), 100.0);
+        assert_eq!(sheet_scroll_within(f, 900.0), f.scroll_most);
+        assert_eq!(sheet_scroll_within(f, f32::NAN), 0.0);
     }
 
     #[test]

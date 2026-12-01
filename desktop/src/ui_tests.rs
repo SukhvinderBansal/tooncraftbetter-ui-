@@ -2775,3 +2775,75 @@ fn a_grip_dragged_as_the_testers_phone_did_retimes_with_the_finger_until_it_lift
     assert_eq!(state.timeline_scroll, 0.0);
     assert_eq!(length(&session), 3);
 }
+
+#[test]
+fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_reach_every_preset_and_create() {
+    use tooncraft_core::projects as pj;
+    let dir = std::env::temp_dir().join(format!("tooncraft-sheet-fit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+    let ctx = context();
+    // a desktop window 480 tall, the tester's phone in landscape (1273 x 571), a window too narrow
+    // for the card (filled), and the window's first size (as measured: nothing scrolls)
+    for (n, screen) in [(640.0, 480.0), (1273.0, 571.0), (420.0, 700.0), (1440.0, 900.0)].into_iter().enumerate() {
+        let (w, h) = screen;
+        let f = pj::sheet_frame(w, h, 0.0);
+        let mut st = crate::projects::ProjectsUi::default();
+        st.sheet = Some(crate::projects::Sheet::new(library.recent_configs()));
+        let show = |ctx: &egui::Context, st: &mut crate::projects::ProjectsUi, events: Vec<egui::Event>| {
+            feed_at(ctx, screen, events, |ui| {
+                crate::projects::show(ui, &library, st);
+            });
+        };
+        show(&ctx, &mut st, vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0)); 3]);
+        let scroll = |st: &crate::projects::ProjectsUi| st.sheet.as_ref().map_or(-1.0, |s| s.scroll);
+        let (x0, inner) = (f.left + pj::SHEET_PAD, f.inner);
+        let create = egui::pos2(x0 + inner - 40.0, f.top + f.buttons_top + pj::BUTTON_HEIGHT / 2.0);
+        // Create lies on the screen, above its bottom
+        assert!(create.y + pj::BUTTON_HEIGHT / 2.0 <= h, "{screen:?}: Create at {create:?}");
+        let middle = egui::pos2(f.left + f.width / 2.0, f.top + 100.0);
+        // the wheel scrolls the rows to their end and back, kept within
+        show(&ctx, &mut st, wheel_at(middle, -900.0));
+        show(&ctx, &mut st, vec![egui::Event::PointerMoved(middle); 30]);
+        assert_eq!(scroll(&st), f.scroll_most, "{screen:?}");
+        show(&ctx, &mut st, wheel_at(middle, 900.0));
+        show(&ctx, &mut st, vec![egui::Event::PointerMoved(middle); 30]);
+        assert_eq!(scroll(&st), 0.0, "{screen:?}");
+        if f.scroll_most > 0.0 {
+            // a press on the rows dragged up 60 scrolls them 60 (the first 10 deciding the way)
+            let from = egui::pos2(f.left + f.width / 2.0, f.top + pj::WORKFLOW_MID);
+            show(&ctx, &mut st, drag_events(from, from - egui::vec2(0.0, 60.0)));
+            assert!((scroll(&st) - 60.0f32.min(f.scroll_most)).abs() < 0.01, "{screen:?}: {}", scroll(&st));
+            show(&ctx, &mut st, drag_events(from, from + egui::vec2(0.0, 200.0)));
+            assert_eq!(scroll(&st), 0.0);
+            // one begun on the FPS slider going up or down scrolls too, the rate kept; across, it
+            // moves the rate; a tap sets it there
+            let track_y = f.top + pj::FPS_TRACK_Y;
+            let on_slider = egui::pos2(x0 + inner * 0.25, track_y);
+            show(&ctx, &mut st, drag_events(on_slider, on_slider - egui::vec2(0.0, 40.0)));
+            let sheet = st.sheet.as_ref().unwrap();
+            assert_eq!((sheet.fps, (sheet.scroll - 40.0f32.min(f.scroll_most)).abs() < 0.01), (24, true));
+            show(&ctx, &mut st, drag_events(from, from + egui::vec2(0.0, 200.0)));
+            show(&ctx, &mut st, drag_events(on_slider, egui::pos2(x0 + inner, track_y + 3.0)));
+            assert_eq!((st.sheet.as_ref().unwrap().fps, scroll(&st)), (60, 0.0));
+            show(&ctx, &mut st, click_at(egui::pos2(x0 + 0.5, track_y)));
+            assert_eq!(st.sheet.as_ref().unwrap().fps, 1);
+        }
+        // scrolled to the end: the last preset (2048 x 2048) takes a click, then Create makes it
+        show(&ctx, &mut st, wheel_at(middle, -900.0));
+        show(&ctx, &mut st, vec![egui::Event::PointerMoved(middle); 30]);
+        let last = egui::pos2(
+            x0 + pj::CHIP_TEXT_X + 5.0,
+            f.top + pj::CHIPS_TOP + 3.0 * pj::CHIP_PITCH + pj::CHIP_HEIGHT / 2.0 - f.scroll_most,
+        );
+        assert!(last.y < f.top + f.rows_bottom, "{screen:?}: the last chip at {last:?} under the backing");
+        show(&ctx, &mut st, click_at(last));
+        assert_eq!(st.sheet.as_ref().map(|s| (s.width.as_str(), s.height.as_str())), Some(("2048", "2048")));
+        let before = library.view().items.len();
+        show(&ctx, &mut st, click_at(create));
+        assert!(st.sheet.is_none(), "{screen:?}: Create closed the sheet");
+        assert_eq!(library.view().items.len(), before + 1, "{screen:?}: a project made ({n})");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -832,11 +832,16 @@ mod tests {
             }
         }
         // the dither patterns: one picture pixel a canvas pixel, all or nothing
-        for (id, side, on) in [(CHECKER, 2, 2), (PLUS, 4, 5), (DOT_GRID, 2, 1), (COLUMNS, 2, 2), (ROWS, 2, 2)] {
+        for (id, side, on) in [(CHECKER, 2, 2), (PLUS, 4, 6), (DOT_GRID, 2, 1), (COLUMNS, 2, 2), (ROWS, 2, 2)] {
             let t = find(id).unwrap();
             assert_eq!(t.side(), side, "{id}");
             assert_eq!(t.pixels().iter().filter(|p| **p == 255).count(), on, "{id}");
             assert!(t.pixels().iter().all(|p| *p == 0 || *p == 255), "{id}");
+            // the two-pixel patterns paint the canvas's first pixel: a line along a row or column
+            // lands on the same pixels whichever of them it is
+            if side == 2 {
+                assert_eq!(t.pixels()[0], 255, "{id}");
+            }
             for j in 0..side * 3 {
                 for i in 0..side * 3 {
                     let v = t.sample((i as f32 + 0.5) / side as f32, (j as f32 + 0.5) / side as f32);

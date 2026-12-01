@@ -229,18 +229,21 @@ pub(super) fn gauze() -> Vec<u8> {
     toned(&v, 113.0, 18.7)
 }
 
-/// Tiny patterns laid a picture pixel per canvas pixel, white where they paint.
+/// Tiny patterns laid a picture pixel per canvas pixel, white where they paint; the two-pixel ones
+/// paint the canvas's first pixel (their phase on the canvas: a line along a row or column lands on
+/// the same pixels whichever of them it is).
 pub(super) fn checker() -> Vec<u8> {
-    vec![0, 255, 255, 0]
+    vec![255, 0, 0, 255]
 }
 
-/// A plus, four pixels square.
+/// A plus and a dot, four pixels square (six of the sixteen paint: as dense along any band of
+/// rows or columns as the plus tiles allow).
 #[rustfmt::skip]
 const PLUS: [u8; 16] = [
-    0, 0, 255, 0,
-    0, 255, 255, 255,
-    0, 0, 255, 0,
-    0, 0, 0, 0,
+    0, 255, 0, 0,
+    255, 255, 255, 0,
+    0, 255, 0, 0,
+    0, 0, 0, 255,
 ];
 
 pub(super) fn plus() -> Vec<u8> {
@@ -248,15 +251,15 @@ pub(super) fn plus() -> Vec<u8> {
 }
 
 pub(super) fn dot_grid() -> Vec<u8> {
-    vec![0, 0, 0, 255]
+    vec![255, 0, 0, 0]
 }
 
 pub(super) fn columns() -> Vec<u8> {
-    vec![0, 255, 0, 255]
+    vec![255, 0, 255, 0]
 }
 
 pub(super) fn rows() -> Vec<u8> {
-    vec![0, 0, 255, 255]
+    vec![255, 255, 0, 0]
 }
 
 // ---- shapes ----

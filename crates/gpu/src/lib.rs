@@ -409,6 +409,53 @@ pub struct Area {
 /// zooms keep the composite.
 pub const AREA_STEP: f64 = 256.0;
 
+/// A composite made for a view of the plane holds what a view zoomed out this many times as far
+/// (about the same middle) would show, so that a pinch out or a pan within that keeps it.
+pub const AREA_ROOM: f32 = 2.0;
+
+/// `view` zoomed out `k` times about the middle of a target `target` pixels.
+fn widened(view: ViewMap, target: (u32, u32), k: f32) -> ViewMap {
+    let (cx, cy) = (target.0 as f32 / 2.0, target.1 as f32 / 2.0);
+    let [a, b, c, d, e, f] = view;
+    [a / k, b / k, c / k, d / k, cx + (e - cx) / k, cy + (f - cy) / k]
+}
+
+impl Area {
+    fn pixels(self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    /// Whether it holds all of `other`.
+    fn holds(self, other: Area) -> bool {
+        let end = |at: i32, len: u32| i64::from(at) + i64::from(len);
+        self.x <= other.x
+            && self.y <= other.y
+            && end(self.x, self.width) >= end(other.x, other.width)
+            && end(self.y, self.height) >= end(other.y, other.height)
+    }
+}
+
+/// The area to composite in: the page while the view needs no more (`need`, see
+/// [`composite_area`]); else the last composite's (`kept`, with its page) while it holds what the
+/// view needs and is no larger than four times that or the roomy one; else the roomy one
+/// (`roomy`: the area for the view zoomed out [`AREA_ROOM`] times, when it holds what is needed).
+/// Pans and pinches over layers reaching past the page then make the composite again now and then
+/// rather than at every step of the plane.
+fn kept_area(kept: Option<(Area, (u32, u32))>, need: Area, roomy: Area, page: (u32, u32)) -> Area {
+    if need == (Area { x: 0, y: 0, width: page.0, height: page.1 }) {
+        return need;
+    }
+    let fresh = if roomy.holds(need) { roomy } else { need };
+    match kept {
+        Some((area, at))
+            if at == page && area.holds(need) && area.pixels() <= fresh.pixels().max(4 * need.pixels()) =>
+        {
+            area
+        }
+        _ => fresh,
+    }
+}
+
 /// The bounding box `[x0, y0, x1, y1]` of `points`.
 fn bounds_of(points: impl IntoIterator<Item = (f64, f64)>) -> Option<[f64; 4]> {
     points.into_iter().fold(None, |acc, (u, v)| {
@@ -1330,13 +1377,15 @@ impl Renderer {
         let shown: u64 = placements.values().map(Placement::bytes).sum();
         let in_turns = shown > self.budget;
         let max_side = composite_side(frame, device.limits().max_texture_dimension_2d, in_turns);
-        let area = composite_area(frame, view, target_size, max_side);
+        let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
+        let need = composite_area(frame, view, target_size, max_side);
+        let roomy = composite_area(frame, widened(view, target_size, AREA_ROOM), target_size, max_side);
+        let area = kept_area(self.canvas.as_ref().map(|c| (c.area, c.page)), need, roomy, page);
         // an infinite paper takes the place of the surround and the grid round the canvas
         let (surround, grid) = match frame.paper {
             Some([r, g, b]) if frame.paper_infinite => ([r, g, b, 1.0], false),
             _ => (surround, true),
         };
-        let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
         let wanted = texture_size(area, page, max_side);
         let fits = |c: &CanvasTex| {
             c.size.0 >= area.width
@@ -2347,6 +2396,70 @@ mod tests {
         // a view reaching 156 past the right edge takes the plane up to its next step, 1280
         let edge = [1.0, 0.0, 0.0, 1.0, -156.0, 0.0];
         assert_eq!(composite_area(&f, edge, (1000, 600), 8192), Area { x: 0, y: 0, width: 1280, height: 600 });
+    }
+
+    /// A pinch out from four times close to a tenth over a page with a layer reaching a page past
+    /// each side, and back in, a step of 3 % a frame (and a pan across): the area the composite is
+    /// made in changes every step of the plane when it follows the view, a few times when kept
+    /// while it holds what shows; it never fails to hold what shows; with nothing past the page it
+    /// is the page throughout.
+    #[test]
+    fn a_pinch_over_layers_past_the_page_keeps_the_composites_area_while_it_holds_what_shows() {
+        let mut ink = Raster::new(1000, 600);
+        for (x, y) in [(0, 0), (999, 599)] {
+            if let Some(t) = ink.tile_mut(x / TILE, y / TILE) {
+                t.px[0..4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let past = [3.0, 0.0, 0.0, 3.0, -1000.0, -600.0];
+        let target = (1600, 1000);
+        // the page's middle in the target's, at zoom z, moved by `pan` target pixels
+        let view_at = |z: f32, pan: f32| -> ViewMap { [z, 0.0, 0.0, z, 800.0 - 500.0 * z + pan, 500.0 - 300.0 * z] };
+        let mut zooms: Vec<f32> = Vec::new();
+        let mut z = 4.0f32;
+        while z > 0.1 {
+            zooms.push(z);
+            z /= 1.03;
+        }
+        let back: Vec<f32> = zooms.iter().rev().copied().collect();
+        zooms.extend(back);
+        let views: Vec<ViewMap> =
+            zooms.iter().map(|&z| view_at(z, 0.0)).chain((0..60).map(|i| view_at(1.0, i as f32 * 20.0))).collect();
+        let count = |f: &Frame<'_>, keep: bool| {
+            let (mut kept, mut changes) = (None::<(Area, (u32, u32))>, 0);
+            for &v in &views {
+                let need = composite_area(f, v, target, 8192);
+                let area = if keep {
+                    let roomy = composite_area(f, widened(v, target, AREA_ROOM), target, 8192);
+                    kept_area(kept, need, roomy, f.canvas)
+                } else {
+                    need
+                };
+                assert!(area.holds(need), "{area:?} holds {need:?}");
+                if kept.map(|k| k.0) != Some(area) {
+                    changes += 1;
+                }
+                kept = Some((area, f.canvas));
+            }
+            changes
+        };
+        let f = frame((1000, 600), &[(&ink, past)]);
+        let (following, keeping) = (count(&f, false), count(&f, true));
+        println!("{} views: the area changed {following} times following the view, {keeping} kept", views.len());
+        assert!(following > 20, "{following}");
+        assert!(keeping <= 8, "{keeping}");
+        let on_page = frame((1000, 600), &[(&ink, UNMOVED)]);
+        assert_eq!(count(&on_page, true), 1);
+        // a kept area much larger than what a close view needs gives way to a roomy one; one
+        // needing only the page has the page
+        let huge = Area { x: -1000, y: -600, width: 3000, height: 1800 };
+        let near = Area { x: 0, y: 0, width: 1256, height: 600 };
+        let page = Area { x: 0, y: 0, width: 1000, height: 600 };
+        assert_eq!(kept_area(Some((huge, (1000, 600))), near, near, (1000, 600)), near);
+        assert_eq!(kept_area(Some((huge, (1000, 600))), near, huge, (1000, 600)), huge);
+        assert_eq!(kept_area(Some((huge, (1000, 600))), page, huge, (1000, 600)), page);
+        // another page: made anew
+        assert_eq!(kept_area(Some((huge, (999, 600))), near, near, (1000, 600)), near);
     }
 
     #[test]

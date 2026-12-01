@@ -2037,6 +2037,51 @@ fn a_click_beside_an_open_menu_only_closes_it_even_on_the_spot_that_opened_it() 
     assert!(state.layer_menu.is_none());
 }
 
+/// The text drawn in `shapes` (nested ones too), with its place in the order and where it lies.
+fn texts_in(shapes: &[egui::epaint::ClippedShape]) -> Vec<(usize, String, egui::Rect)> {
+    fn walk(s: &egui::Shape, i: usize, out: &mut Vec<(usize, String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((i, t.galley.text().to_owned(), t.visual_bounding_rect())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, i, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for (i, s) in shapes.iter().enumerate() {
+        walk(&s.shape, i, &mut out);
+    }
+    out
+}
+
+#[test]
+fn settings_backup_now_tells_how_it_went_on_its_card_over_the_sheet() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    state.settings.open(tooncraft_core::SettingsTab::General, false);
+    state.popover = Some(Popover::Settings);
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let button = tooncraft_core::SettingsControl::Button { button: tooncraft_core::SettingsButton::BackupNow };
+    let mut outcome = Some(session.settings_button(button));
+    frames(&ctx, screen, 1, |ui| {
+        if let Some(o) = outcome.take() {
+            state.settings.outcome(ui, o);
+        }
+        ui::editor(ui, &session, &mut state)
+    });
+    let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+    // the card (the alerts' fill), the title on it, both over the sheet
+    let card = rects_in(&shapes, ui::c(ui::looks().alert_fill));
+    let (at, card) = card.into_iter().max_by_key(|(i, _)| *i).expect("the notice's card");
+    let title = texts_in(&shapes).into_iter().find(|(_, t, _)| t.as_str() == tooncraft_core::backup::NOT_BACKED_UP);
+    let (text_at, _, text) = title.expect("the notice's title");
+    assert!(card.contains_rect(text), "{text:?} on {card:?}");
+    assert!(text_at >= at);
+    let sheet = rects_in(&shapes, ui::c(ui::theme().background3));
+    assert!(!sheet.is_empty() && sheet.iter().all(|(i, _)| *i < at), "the card over the sheet");
+}
+
 #[test]
 fn the_properties_cards_scroll_when_dragged_up_or_down_and_their_controls_keep_their_values() {
     let ctx = context();

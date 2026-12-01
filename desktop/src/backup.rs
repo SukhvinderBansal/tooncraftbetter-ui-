@@ -92,13 +92,15 @@ pub fn notice(ui: &Ui, screen: Rect, (title, message): (&str, &str), since: f64,
     let sizes = alert::alert_sizes();
     let layout = alert::alert_layout(screen.width(), screen.height(), 1, u32::from(!message.is_empty()), Vec::new());
     let card = rect(screen.min, &layout.card);
-    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("backup notice"));
+    // over everything (a sheet such as Settings included)
+    let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("backup notice"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(card, sizes.radius, c(looks.alert_fill));
     p.rect_stroke(card, sizes.radius, egui::Stroke::new(sizes.edge, c(looks.alert_edge)), egui::StrokeKind::Inside);
+    // the layout's places are from the screen's corner, as the card's
     let mid = layout.title_mids.first().copied().unwrap_or(0.0);
     p.text(
-        pos2(card.left() + layout.text_x, card.top() + mid),
+        pos2(screen.left() + layout.text_x, screen.top() + mid),
         Align2::LEFT_CENTER,
         title,
         crate::ui::semibold(sizes.title_size),
@@ -106,7 +108,7 @@ pub fn notice(ui: &Ui, screen: Rect, (title, message): (&str, &str), since: f64,
     );
     if let Some(mid) = layout.message_mids.first().filter(|_| !message.is_empty()) {
         p.text(
-            pos2(card.left() + layout.text_x, card.top() + mid),
+            pos2(screen.left() + layout.text_x, screen.top() + mid),
             Align2::LEFT_CENTER,
             message,
             crate::projects::regular(sizes.message_size),

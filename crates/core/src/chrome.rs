@@ -701,6 +701,68 @@ pub fn place_popover(
     PopoverPlace { card, arrow, tip_x, tip_y }
 }
 
+/// A card put beside its source: its left, its arrow's tip across, and whether the arrow points
+/// right (the card left of the source) or left (the card right of it).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BesidePlace {
+    pub left: f32,
+    pub tip_x: f32,
+    pub arrow_right: bool,
+}
+
+/// A card `width` wide beside a source spanning `from`..`to` across: its arrow's tip `gap` off the
+/// source's right side and the card `depth` past the tip (the arrow pointing left), or the same off
+/// its left side (pointing right) when that shows more of the card within a screen `screen_width`
+/// wide less `margin` each side; of equals the right side, the way wanted first. The rule of
+/// [`place_popover`], down to its two ways beside the source.
+#[uniffi::export]
+pub fn beside_source(
+    from: f32,
+    to: f32,
+    gap: f32,
+    depth: f32,
+    width: f32,
+    screen_width: f32,
+    margin: f32,
+) -> BesidePlace {
+    let after = BesidePlace { left: to + gap + depth, tip_x: to + gap, arrow_right: false };
+    let before = BesidePlace { left: from - gap - depth - width, tip_x: from - gap, arrow_right: true };
+    let (lo, hi) = (margin, (screen_width - margin).max(margin));
+    let shown = |p: &BesidePlace| ((p.left + width).min(hi) - p.left.max(lo)).max(0.0);
+    if !screen_width.is_finite() || shown(&after) >= shown(&before) { after } else { before }
+}
+
+/// The margin a tool's popover keeps from the screen's sides: a side bar and the usual 10.
+pub const TOOL_POPOVER_MARGIN: f32 = SIDE_BAR + POPOVER_MARGIN;
+/// The gap from the tool bar to the tip of the brush library's and Liquify's arrows.
+pub const TOOL_POPOVER_TIP_GAP: f32 = 11.5;
+
+/// The popovers opened from a tool on the tool bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolPopover {
+    BrushLibrary,
+    Liquify,
+    AddShape,
+}
+
+/// Where `popover` goes on a screen `screen_width` wide: beside the tool bar on the side it shows
+/// most on (see [`beside_source`]), so right of it, or left of it when the bar is at the screen's
+/// right (left-handed); its arrow's tip off the bar by its gap.
+#[uniffi::export]
+pub fn tool_popover_place(popover: ToolPopover, screen_width: f32, left_handed: bool) -> BesidePlace {
+    let library = crate::brush_api::brush_sizes();
+    let (width, gap, depth) = match popover {
+        ToolPopover::BrushLibrary => (library.library_width, TOOL_POPOVER_TIP_GAP, library.library_arrow_depth),
+        ToolPopover::Liquify => (LIQUIFY_WIDTH, TOOL_POPOVER_TIP_GAP, library.library_arrow_depth),
+        ToolPopover::AddShape => {
+            let l = crate::path_api::shape_popover_looks();
+            (l.width, l.arrow_gap, l.arrow_depth)
+        }
+    };
+    let x = crate::appearance::editor_sides(screen_width, left_handed).tools_x;
+    beside_source(x, x + SIDE_BAR, gap, depth, width, screen_width, TOOL_POPOVER_MARGIN)
+}
+
 /// The Layers panel's menus: its "+" (Layer, Group), a layer's actions (the selected layer tapped)
 /// and the empty list's Paste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -2277,6 +2339,41 @@ mod tests {
         // the source under the card (a card taller than the screen pushed onto it): no arrow
         let m = place_popover(b(300.0, 50.0, 10.0, 10.0), 200.0, 2000.0, (744.0, 1133.0), &[ArrowPoints::Up]);
         assert_eq!((m.arrow, m.card.y), (ArrowPoints::Nowhere, POPOVER_MARGIN));
+    }
+
+    /// The brush library, Liquify and Add Shape open beside the tool bar on the side they show on:
+    /// right of it as measured (the card 74 in), and left of it when the bar is at the screen's right
+    /// (left-handed), mirrored, wholly on the screen either way.
+    #[test]
+    fn a_tools_popover_opens_beside_the_tool_bar_on_the_side_it_shows_on() {
+        let library = crate::brush_api::brush_sizes();
+        let shapes = crate::path_api::shape_popover_looks();
+        let popovers = [
+            (ToolPopover::BrushLibrary, library.library_width, TOOL_POPOVER_TIP_GAP),
+            (ToolPopover::Liquify, LIQUIFY_WIDTH, TOOL_POPOVER_TIP_GAP),
+            (ToolPopover::AddShape, shapes.width, shapes.arrow_gap),
+        ];
+        assert_eq!((library.library_arrow_depth, shapes.arrow_depth), (12.5, 12.5));
+        for w in [744.0, 1024.0, 1133.0, 1440.0, 2560.0] {
+            for (kind, width, gap) in popovers {
+                let right = tool_popover_place(kind, w, false);
+                assert_eq!(right, BesidePlace { left: 74.0, tip_x: SIDE_BAR + gap, arrow_right: false }, "{kind:?}");
+                let left = tool_popover_place(kind, w, true);
+                let bar = w - SIDE_BAR;
+                let want = BesidePlace { left: bar - 24.0 - width, tip_x: bar - gap, arrow_right: true };
+                assert_eq!(left, want, "{kind:?} on {w}");
+                assert_eq!(left.left + width, w - right.left, "{kind:?}: mirrored on {w}");
+                assert!(left.left >= POPOVER_MARGIN && left.left + width <= bar, "{kind:?} on {w}: {left:?}");
+            }
+        }
+        // the side showing more of the card wins, the right on equals; within the margins given
+        let p = beside_source(300.0, 350.0, 10.0, 5.0, 200.0, 1000.0, 10.0);
+        assert_eq!(p, BesidePlace { left: 365.0, tip_x: 360.0, arrow_right: false });
+        let p = beside_source(800.0, 850.0, 10.0, 5.0, 200.0, 1000.0, 10.0);
+        assert_eq!(p, BesidePlace { left: 585.0, tip_x: 790.0, arrow_right: true });
+        let p = beside_source(400.0, 600.0, 0.0, 0.0, 500.0, 1000.0, 0.0);
+        assert!(!p.arrow_right, "equal: the right side");
+        assert!(!beside_source(10.0, 60.0, 0.0, 0.0, 50.0, f32::NAN, 0.0).arrow_right);
     }
 
     #[test]

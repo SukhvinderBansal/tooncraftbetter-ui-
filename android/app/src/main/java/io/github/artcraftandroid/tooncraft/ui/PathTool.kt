@@ -22,7 +22,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
@@ -37,6 +36,8 @@ import io.github.artcraftandroid.tooncraft.core.pathModeLooks
 import io.github.artcraftandroid.tooncraft.core.pathModes
 import io.github.artcraftandroid.tooncraft.core.pathOptionLefts
 import io.github.artcraftandroid.tooncraft.core.shapePopoverLooks
+import io.github.artcraftandroid.tooncraft.core.ToolPopover
+import io.github.artcraftandroid.tooncraft.core.toolPopoverPlace
 import io.github.artcraftandroid.tooncraft.core.shapePresetPicture
 import io.github.artcraftandroid.tooncraft.core.shapePresets
 import io.github.artcraftandroid.tooncraft.core.transformLooks
@@ -138,10 +139,12 @@ private fun presetBitmaps(side: Int): List<ImageBitmap> = shapePresets().map { p
  * its arrow toward the tool: the title, then the presets two to a row; a tap puts one in and closes it.
  */
 @Composable
-fun AddShapePopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, onClose: () -> Unit) {
+fun AddShapePopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
-    val tipX = Look.sizes.sideBar + shapes.arrowGap
-    val left = tipX + shapes.arrowDepth
+    // beside the tool bar, on its left when it is at the screen's right (left-handed)
+    val place = remember(vm.version, w) { toolPopoverPlace(ToolPopover.ADD_SHAPE, w, s.appearance().leftHanded) }
+    val tipX = place.tipX
+    val left = place.left
     val top = (anchorY - shapes.height / 2f).coerceIn(10f, maxOf(10f, h - shapes.height - 10f))
     val side = with(LocalDensity.current) { shapes.icon.dp.toPx() }.toInt().coerceAtLeast(1)
     val pictures = remember(side) { presetBitmaps(side) }
@@ -150,20 +153,7 @@ fun AddShapePopover(s: Session, vm: CanvasViewModel, h: Float, anchorY: Float, o
     Box(Modifier.offset(left.dp, top.dp).size(shapes.width.dp, shapes.height.dp).popoverCard().blockTouches())
     // the arrow toward the tool
     val ay = anchorY.coerceIn(top + 26f, top + shapes.height - 26f)
-    val half = shapes.arrowHalf
-    At(tipX, ay - half, shapes.arrowDepth + 1.5f, 2 * half) {
-        Canvas(Modifier.fillMaxSize()) {
-            val p = Path().apply {
-                moveTo(size.width, 0f)
-                lineTo(0f, size.height / 2)
-                lineTo(size.width, size.height)
-                close()
-            }
-            drawPath(p, rgb(t.background3))
-            drawLine(rgb(t.popoverBorder), Offset(size.width - density, 0f), Offset(0f, size.height / 2), density)
-            drawLine(rgb(t.popoverBorder), Offset(0f, size.height / 2), Offset(size.width - density, size.height), density)
-        }
-    }
+    SideArrow(tipX, ay, shapes.arrowDepth, shapes.arrowHalf, place.arrowRight)
     Box(
         Modifier.offset((left + shapes.titleX).dp, (top + shapes.titleY).dp).size((shapes.width - shapes.titleX).dp, shapes.titleHeight.dp),
         contentAlignment = Alignment.CenterStart,

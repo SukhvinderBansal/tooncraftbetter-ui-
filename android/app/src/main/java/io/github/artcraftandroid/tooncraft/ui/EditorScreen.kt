@@ -635,13 +635,13 @@ fun EditorScreen(vm: CanvasViewModel) {
                 if (m == null) popover = null else EffectMenuPopover(s, vm, h, m.first, m.second, anchor.x, anchor.y) { popover = null }
             }
             Popover.BRUSHES -> BrushLibraryPopover(s, vm, w, h, anchor.y) { popover = null }
-            Popover.LIQUIFY -> LiquifyPopover(s, vm, h, anchor.y) { popover = null }
+            Popover.LIQUIFY -> LiquifyPopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.SCALING_MODES -> ScalingModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.RESIZING_FILTERS -> ResizingFilterList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.SELECTION_MODES -> SelectionModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.SELECTION_MORE -> SelectionMoreMenu(s, vm, w, anchor.x, anchor.y, onSoftEdge = { popover = Popover.SOFT_EDGE }) { popover = null }
             Popover.SOFT_EDGE -> SoftEdgePopover(s, vm, w) { popover = null }
-            Popover.ADD_SHAPE -> AddShapePopover(s, vm, h, anchor.y) { popover = null }
+            Popover.ADD_SHAPE -> AddShapePopover(s, vm, w, h, anchor.y) { popover = null }
             Popover.PATH_MODES -> PathModeList(s, vm, w, anchor.x, anchor.y) { popover = null }
             null -> {
                 TransformMenuPopover(s, vm, w)
@@ -1005,6 +1005,31 @@ private fun RightBar(
 /** A popover's card: the panel colour, a thin edge, corners 14. */
 fun Modifier.popoverCard(): Modifier =
     background(rgb(Look.theme.background3), RoundedCornerShape(14.dp)).border(1.dp, rgb(Look.theme.popoverBorder), RoundedCornerShape(14.dp))
+
+/**
+ * A popover's arrow beside its card: its tip at ([tipX], [tipY]), [depth] deep, its base [half] each way on the card's
+ * side; pointing left (the card right of its source) or right ([pointsRight]: the card left of it).
+ */
+@Composable
+fun SideArrow(tipX: Float, tipY: Float, depth: Float, half: Float, pointsRight: Boolean) {
+    val t = Look.theme
+    val across = depth + 1.5f
+    At(if (pointsRight) tipX - across else tipX, tipY - half, across, 2 * half) {
+        Canvas(Modifier.fillMaxSize()) {
+            val (base, tip) = if (pointsRight) 0f to size.width else size.width to 0f
+            val p = Path().apply {
+                moveTo(base, 0f)
+                lineTo(tip, size.height / 2)
+                lineTo(base, size.height)
+                close()
+            }
+            drawPath(p, rgb(t.background3))
+            val edge = if (pointsRight) base + density else base - density
+            drawLine(rgb(t.popoverBorder), Offset(edge, 0f), Offset(tip, size.height / 2), density)
+            drawLine(rgb(t.popoverBorder), Offset(tip, size.height / 2), Offset(edge, size.height), density)
+        }
+    }
+}
 
 /** Taps outside a popover close it; taps on it stay with it. */
 @Composable

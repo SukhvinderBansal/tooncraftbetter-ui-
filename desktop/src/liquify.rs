@@ -64,15 +64,14 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
     let l = tooncraft_core::liquify_looks();
     let s = tooncraft_core::brush_sizes();
     let height = tooncraft_core::liquify_popover_height(screen.height());
-    let tip_x = screen.left() + chrome::SIDE_BAR + 11.5;
-    let left = tip_x + s.library_arrow_depth;
+    let left_handed = session.appearance().left_handed;
+    let side = chrome::tool_popover_place(chrome::ToolPopover::Liquify, screen.width(), left_handed);
+    let (tip_x, left) = (screen.left() + side.tip_x, screen.left() + side.left);
     let lowest = screen.top() + chrome::TOP_BAR + s.library_top_gap;
     let highest = (screen.bottom() - s.library_bottom_gap - height).max(lowest);
     let top = (anchor.y - height / 2.0).clamp(lowest, highest);
     let card = Rect::from_min_size(pos2(left, top), vec2(l.width, height));
     let ay = crate::ui::within(anchor.y, top + 26.0, card.bottom() - 26.0);
-    let half = s.library_arrow_half;
-    let (a0, tip, a1) = (pos2(left + 1.0, ay - half), pos2(tip_x, ay), pos2(left + 1.0, ay + half));
     let modes = session.liquify_modes();
     let rows = session.liquify_card();
     let content = modes.len() as f32 * l.mode_row + rows.rows.iter().map(|r| r.height).sum::<f32>();
@@ -85,7 +84,7 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
     egui::Area::new(ui.scope_id().with("liquify popover"))
         .constrain(false)
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(tip_x, top))
+        .fixed_pos(pos2(tip_x.min(left), top))
         .show(ui.ctx(), |ui| {
             // the card is this area's, so a press on it finds the popover
             ui.allocate_rect(card, Sense::hover());
@@ -94,9 +93,7 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
             let edge = Stroke::new(1.0, c(theme().popover_border));
             p.rect_filled(card, CornerRadius::same(l.radius as u8), fill);
             p.rect_stroke(card, CornerRadius::same(l.radius as u8), edge, StrokeKind::Inside);
-            p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
-            p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
-            p.line_segment([tip, a1 + vec2(-0.5, 0.0)], edge);
+            crate::ui::side_arrow(&p, card, pos2(tip_x, ay), s.library_arrow_half, side.arrow_right);
             // the Filter row's list pushed in the popover: back to Liquify on its bar, the list
             // under it
             if let Some((row, id, control)) =
@@ -165,7 +162,12 @@ pub fn popover(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2
                 y += spec.height;
             }
         });
-    card.union(Rect::from_points(&[a0, tip, a1]))
+    card.union(Rect::from_points(&crate::ui::side_arrow_points(
+        card,
+        pos2(tip_x, ay),
+        s.library_arrow_half,
+        side.arrow_right,
+    )))
 }
 
 /// The Filter row's list pushed in the popover `card` (its rows in `view`, under the bar): the bar

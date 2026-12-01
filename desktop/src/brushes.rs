@@ -42,8 +42,10 @@ pub struct BrushUi {
     /// The library's menus: "+" open; a brush's (collection, brush) and a collection's, each with
     /// the point its arrow points at.
     add_menu: bool,
-    brush_menu: Option<(u32, u32, Pos2)>,
-    collection_menu: Option<(u32, Pos2)>,
+    /// A brush's menu: its collection, its number and its cell.
+    brush_menu: Option<(u32, u32, Rect)>,
+    /// A collection's menu: its number and its row.
+    collection_menu: Option<(u32, Rect)>,
     /// A brush's or collection's name being typed in place.
     renaming_brush: Option<(u32, u32, String)>,
     renaming_collection: Option<(u32, String)>,
@@ -73,11 +75,13 @@ enum Pending {
     DeleteCollection(u32),
 }
 
-/// Where a menu sits: under a point (its arrow up at it) or right of one (its arrow left).
+/// Where a menu sits: under a point (its arrow up at it) or beside a row or cell, its arrow's tip 4
+/// in from the row's end on the side it shows on (right of it, its arrow pointing left; else left
+/// of it).
 #[derive(Clone, Copy, Debug)]
 enum MenuAt {
     Below(Pos2),
-    Right(Pos2),
+    Beside(Rect),
 }
 
 /// Draws a menu of `items` (label and icon) at `at`; returns the item picked and the card with
@@ -96,11 +100,22 @@ fn action_menu<T: Copy>(ui: &mut Ui, id: &str, at: MenuAt, items: &[(T, String, 
             let card = Rect::from_min_size(pos2(left, tip.y + s.menu_arrow), vec2(s.menu_width, h));
             (card, [pos2(tip.x - 13.0, card.top() + 0.5), tip, pos2(tip.x + 13.0, card.top() + 0.5)])
         }
-        MenuAt::Right(tip) => {
-            let top =
-                (tip.y - h / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - h - 10.0).max(screen.top() + 10.0));
-            let card = Rect::from_min_size(pos2(tip.x + s.menu_arrow, top), vec2(s.menu_width, h));
-            (card, [pos2(card.left() + 0.5, tip.y - 13.0), tip, pos2(card.left() + 0.5, tip.y + 13.0)])
+        MenuAt::Beside(row) => {
+            let y = row.center().y;
+            let top = (y - h / 2.0).clamp(screen.top() + 10.0, (screen.bottom() - h - 10.0).max(screen.top() + 10.0));
+            let side = tooncraft_core::chrome::beside_source(
+                row.left() + 4.0 - screen.left(),
+                row.right() - 4.0 - screen.left(),
+                0.0,
+                s.menu_arrow,
+                s.menu_width,
+                screen.width(),
+                tooncraft_core::chrome::POPOVER_MARGIN,
+            );
+            let card = Rect::from_min_size(pos2(screen.left() + side.left, top), vec2(s.menu_width, h));
+            let tip = pos2(screen.left() + side.tip_x, y);
+            let base = if side.arrow_right { card.right() - 0.5 } else { card.left() + 0.5 };
+            (card, [pos2(base, y - 13.0), tip, pos2(base, y + 13.0)])
         }
     };
     let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with((id, "menu")));
@@ -181,13 +196,18 @@ fn regular(size: f32) -> FontId {
 
 // ---- the library popover ----
 
+/// Where the library goes on a screen `width` wide (see [`tooncraft_core::chrome::tool_popover_place`]).
+fn library_side(width: f32, left_handed: bool) -> tooncraft_core::chrome::BesidePlace {
+    tooncraft_core::chrome::tool_popover_place(tooncraft_core::chrome::ToolPopover::BrushLibrary, width, left_handed)
+}
+
 /// The library popover beside the tool bar, its arrow toward the tool at `anchor` (the button's
 /// middle). Returns the card's rect and whether the editor was asked for.
 pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, screen: Rect) -> (Rect, bool) {
     let s = tooncraft_core::brush_sizes();
-    let bar_right = screen.left() + tooncraft_core::chrome::SIDE_BAR;
-    let tip_x = bar_right + 11.5;
-    let left = tip_x + s.library_arrow_depth;
+    let left_handed = session.appearance().left_handed;
+    let side = library_side(screen.width(), left_handed);
+    let (tip_x, left) = (screen.left() + side.tip_x, screen.left() + side.left);
     let top = screen.top() + tooncraft_core::chrome::TOP_BAR + s.library_top_gap;
     let bottom = (screen.bottom() - s.library_bottom_gap).max(top + 200.0);
     let card = Rect::from_min_max(pos2(left, top), pos2(left + s.library_width, bottom));
@@ -199,11 +219,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
     p.rect_stroke(card, CornerRadius::same(14), edge, StrokeKind::Inside);
     // the arrow toward the tool
     let ay = anchor.y.clamp(top + 26.0, bottom - 26.0);
-    let half = s.library_arrow_half;
-    let (a0, tip, a1) = (pos2(left + 1.0, ay - half), pos2(tip_x, ay), pos2(left + 1.0, ay + half));
-    p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
-    p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
-    p.line_segment([tip, a1 + vec2(-0.5, 0.0)], edge);
+    let arrow = crate::ui::side_arrow(&p, card, pos2(tip_x, ay), s.library_arrow_half, side.arrow_right);
     let view = session.brush_library();
     text(
         &p,
@@ -267,10 +283,10 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
         }
         let response = area(row, &format!("collection {i}"));
         if response.secondary_clicked() || response.long_touched() {
-            st.collection_menu = Some((i as u32, pos2(row.right() - 4.0, row.center().y)));
+            st.collection_menu = Some((i as u32, row));
         } else if response.clicked() && session.show_brush_collection(i as u32) {
             // a second tap on the collection shown opens its menu
-            st.collection_menu = Some((i as u32, pos2(row.right() - 4.0, row.center().y)));
+            st.collection_menu = Some((i as u32, row));
         }
     }
     let edit = Rect::from_min_max(
@@ -380,17 +396,17 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                     tooncraft_core::brush_list_scroll(count, visible, st.list_scroll - response.drag_delta().y);
             }
             if response.secondary_clicked() || response.long_touched() {
-                st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
+                st.brush_menu = Some((view.shown, i as u32, cell));
             } else if response.clicked() && session.pick_brush(i as u32) {
                 // a second tap on the chosen brush opens its menu
-                st.brush_menu = Some((view.shown, i as u32, pos2(cell.right() - 4.0, cell.center().y)));
+                st.brush_menu = Some((view.shown, i as u32, cell));
             }
         }
     }
     p.rect_filled(edit, 8, c(theme().row_selected));
     text(&p, edit.center(), Align2::CENTER_CENTER, "Edit Brush", regular(s.edit_button_size), theme().chosen_text);
     let mut open = area(edit, "edit brush").clicked() && session.open_brush_editor();
-    let mut bounds = card.union(Rect::from_min_max(pos2(tip_x, ay - half), pos2(left, ay + half)));
+    let mut bounds = card.union(Rect::from_points(&arrow));
     // "+" and its menu
     if area(add, "library add").clicked() {
         st.add_menu = !st.add_menu;
@@ -425,7 +441,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             .into_iter()
             .map(|a| (a, tooncraft_core::brush_action_label(a), tooncraft_core::brush_action_icon(a)))
             .collect();
-        let (picked, r) = action_menu(ui, "brush menu", MenuAt::Right(at), &items);
+        let (picked, r) = action_menu(ui, "brush menu", MenuAt::Beside(at), &items);
         bounds = bounds.union(r);
         if let Some(action) = picked {
             st.brush_menu = None;
@@ -456,7 +472,7 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
             .into_iter()
             .map(|a| (a, tooncraft_core::collection_action_label(a), tooncraft_core::collection_action_icon(a)))
             .collect();
-        let (picked, r) = action_menu(ui, "collection menu", MenuAt::Right(at), &items);
+        let (picked, r) = action_menu(ui, "collection menu", MenuAt::Beside(at), &items);
         bounds = bounds.union(r);
         if let Some(action) = picked {
             st.collection_menu = None;
@@ -518,21 +534,28 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
 }
 
 /// Opens one of the library's menus for a snapshot: `add` ("+"), `brush` (the shown collection's
-/// second brush) or `collection` (the shown collection), for a screen whose top left is `origin`.
+/// second brush) or `collection` (the shown collection), for a screen whose top left is `origin`
+/// (the library right of the tool bar, as the snapshots lay it).
 pub fn open_menu(session: &Session, st: &mut BrushUi, which: &str, origin: Pos2) {
     let s = tooncraft_core::brush_sizes();
-    let left = origin.x + tooncraft_core::chrome::SIDE_BAR + 11.5 + s.library_arrow_depth;
+    let left = origin.x + library_side(f32::INFINITY, false).left;
     let list_top = origin.y + tooncraft_core::chrome::TOP_BAR + s.library_top_gap + s.library_header + 1.0;
     let shown = session.brush_library().shown;
     match which {
         "add" => st.add_menu = true,
         "brush" => {
-            let y = list_top + 1.5 * s.brush_cell_height;
-            st.brush_menu = Some((shown, 1, pos2(left + s.brush_cell_x + s.brush_cell_width - 4.0, y)));
+            let cell = Rect::from_min_size(
+                pos2(left + s.brush_cell_x, list_top + s.brush_cell_height),
+                vec2(s.brush_cell_width, s.brush_cell_height),
+            );
+            st.brush_menu = Some((shown, 1, cell));
         }
         "collection" => {
-            let y = list_top + (shown as f32 + 0.5) * s.collection_row;
-            st.collection_menu = Some((shown, pos2(left + 1.0 + s.collection_width - 4.0, y)));
+            let row = Rect::from_min_size(
+                pos2(left + 1.0, list_top + shown as f32 * s.collection_row),
+                vec2(s.collection_width, s.collection_row),
+            );
+            st.collection_menu = Some((shown, row));
         }
         _ => {}
     }

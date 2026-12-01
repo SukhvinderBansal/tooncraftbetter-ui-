@@ -2386,6 +2386,81 @@ fn a_drag_from_just_past_the_chosen_drawings_end_retimes_it() {
     assert_eq!(state.timeline_scroll, 0.0);
 }
 
+/// The brush library, Liquify and Add Shape open beside the tool bar: right of it, or left of it
+/// left-handed (the bar at the screen's right), wholly on the screen, and take a click there.
+#[test]
+fn left_handed_the_tools_popovers_open_left_of_the_tool_bar_on_the_screen_and_take_a_click() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    for (w, h) in [(1440.0, 900.0), (1024.0, 768.0)] {
+        for left_handed in [false, true] {
+            let session = Session::new();
+            session.add_drawing();
+            let pref = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::LeftHanded };
+            session.settings_toggle(pref, left_handed);
+            let mut state = UiState::default();
+            frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+            let sides = tooncraft_core::appearance::editor_sides(w, left_handed);
+            let tool = |i: f32| egui::pos2(sides.tools_x + chrome::SIDE_BAR / 2.0, chrome::TOP_BAR + (i + 0.5) * 50.0);
+            let card_of = |state: &mut UiState, width: f32| {
+                let shapes = painted(&ctx, (w, h), |ui| ui::editor(ui, &session, state));
+                rects_in(&shapes, ui::c(ui::theme().background3))
+                    .into_iter()
+                    .map(|(_, r)| r)
+                    .find(|r| (r.width() - width).abs() < 0.5)
+                    .unwrap_or_else(|| panic!("a card {width} wide"))
+            };
+            let check = |card: egui::Rect, what: &str| {
+                let at = format!("{what}: {card:?} on {w} wide, left-handed {left_handed}");
+                assert!(card.left() >= 0.0 && card.right() <= w, "{at}");
+                if left_handed {
+                    assert_eq!(card.right(), sides.tools_x - 24.0, "{at}: left of the bar");
+                } else {
+                    assert_eq!(card.left(), chrome::SIDE_BAR + 24.0, "{at}: right of the bar");
+                }
+            };
+            // the brush tool tapped twice (from the pointer): the library; a click on its second collection
+            // shows it
+            feed_at(&ctx, (w, h), [click_at(tool(0.0)), click_at(tool(2.0)), click_at(tool(2.0))].concat(), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            assert_eq!(state.popover, Some(Popover::Brushes), "{w} {left_handed}");
+            let s = tooncraft_core::brush_sizes();
+            let card = card_of(&mut state, s.library_width);
+            check(card, "library");
+            let row = egui::pos2(card.left() + 60.0, card.top() + s.library_header + 1.0 + 1.5 * s.collection_row);
+            let shown = session.brush_library().shown;
+            feed_at(&ctx, (w, h), click_at(row), |ui| ui::editor(ui, &session, &mut state));
+            assert_ne!(session.brush_library().shown, shown, "{w} {left_handed}: the row took the click");
+            // the path tool tapped twice: Add Shape; a click on its first preset adds a path layer
+            feed_at(&ctx, (w, h), [click_at(tool(0.0)), click_at(tool(8.0)), click_at(tool(8.0))].concat(), |ui| {
+                ui::editor(ui, &session, &mut state)
+            });
+            assert_eq!(state.popover, Some(Popover::AddShape), "{w} {left_handed}");
+            let l = tooncraft_core::shape_popover_looks();
+            let card = card_of(&mut state, l.width);
+            check(card, "add shape");
+            let before = session.drawing_layers().len();
+            let preset = egui::pos2(card.left() + l.cell / 2.0, card.top() + l.grid_top + l.cell / 2.0);
+            feed_at(&ctx, (w, h), click_at(preset), |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(session.drawing_layers().len(), before + 1, "{w} {left_handed}: a shape added");
+            // the smudge tool with Liquify on, tapped again: Liquify's popover; a mode row takes a click
+            session.undo();
+            feed_at(&ctx, (w, h), click_at(tool(4.0)), |ui| ui::editor(ui, &session, &mut state));
+            assert!(session.toggle_liquify());
+            feed_at(&ctx, (w, h), click_at(tool(4.0)), |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(state.popover, Some(Popover::Liquify), "{w} {left_handed}");
+            let looks = tooncraft_core::liquify_looks();
+            let card = card_of(&mut state, looks.width);
+            check(card, "liquify");
+            let mode = egui::pos2(card.center().x, card.top() + looks.bar + 1.5 * looks.mode_row);
+            feed_at(&ctx, (w, h), click_at(mode), |ui| ui::editor(ui, &session, &mut state));
+            let chosen = session.liquify_modes().into_iter().find(|m| m.chosen).map(|m| m.mode);
+            assert_eq!(chosen, Some(1), "{w} {left_handed}: the second mode picked");
+        }
+    }
+}
+
 #[test]
 fn left_handed_the_colour_button_opens_the_colour_popover_on_the_screen_right_of_it() {
     use tooncraft_core::chrome;

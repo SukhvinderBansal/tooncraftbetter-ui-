@@ -21,6 +21,9 @@ import io.github.artcraftandroid.tooncraft.core.BrushAction
 import io.github.artcraftandroid.tooncraft.core.ClipAddItem
 import io.github.artcraftandroid.tooncraft.core.clipAddLabel
 import io.github.artcraftandroid.tooncraft.core.librarySizes
+import io.github.artcraftandroid.tooncraft.core.ToolPopover
+import io.github.artcraftandroid.tooncraft.core.besideSource
+import io.github.artcraftandroid.tooncraft.core.toolPopoverPlace
 import io.github.artcraftandroid.tooncraft.core.textureAddMenu
 import io.github.artcraftandroid.tooncraft.core.CollectionAction
 import io.github.artcraftandroid.tooncraft.core.LibraryAdd
@@ -185,14 +188,16 @@ private sealed class LibraryPending {
 fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorY: Float, onClose: () -> Unit) {
     val t = Look.theme
     val view = remember(vm.version) { s.brushLibrary() }
-    val tipX = Look.sizes.sideBar + 11.5f
-    val left = tipX + Z.libraryArrowDepth
+    // beside the tool bar, on its left when it is at the screen's right (left-handed)
+    val side = remember(vm.version, w) { toolPopoverPlace(ToolPopover.BRUSH_LIBRARY, w, s.appearance().leftHanded) }
+    val tipX = side.tipX
+    val left = side.left
     val top = Look.sizes.topBar + Z.libraryTopGap
     val bottom = maxOf(h - Z.libraryBottomGap, top + 200f)
     val pw = Z.libraryWidth
     var addMenu by remember { mutableStateOf(false) }
-    var brushMenu by remember { mutableStateOf<Triple<UInt, UInt, Offset>?>(null) }
-    var collectionMenu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
+    var brushMenu by remember { mutableStateOf<Triple<UInt, UInt, LibraryMenuAt.Beside>?>(null) }
+    var collectionMenu by remember { mutableStateOf<Pair<UInt, LibraryMenuAt.Beside>?>(null) }
     var renamingBrush by remember { mutableStateOf<Triple<UInt, UInt, String>?>(null) }
     var renamingCollection by remember { mutableStateOf<Pair<UInt, String>?>(null) }
     var pending by remember { mutableStateOf<LibraryPending?>(null) }
@@ -214,20 +219,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     Box(Modifier.offset(left.dp, top.dp).size(pw.dp, (bottom - top).dp).popoverCard().blockTouches())
     // the arrow toward the tool
     val ay = anchorY.coerceIn(top + 26f, bottom - 26f)
-    val half = Z.libraryArrowHalf
-    At(tipX, ay - half, Z.libraryArrowDepth + 1.5f, 2 * half) {
-        Canvas(Modifier.fillMaxSize()) {
-            val p = Path().apply {
-                moveTo(size.width, 0f)
-                lineTo(0f, size.height / 2)
-                lineTo(size.width, size.height)
-                close()
-            }
-            drawPath(p, rgb(t.background3))
-            drawLine(rgb(t.popoverBorder), Offset(size.width - density, 0f), Offset(0f, size.height / 2), density)
-            drawLine(rgb(t.popoverBorder), Offset(0f, size.height / 2), Offset(size.width - density, size.height), density)
-        }
-    }
+    SideArrow(tipX, ay, Z.libraryArrowDepth, Z.libraryArrowHalf, side.arrowRight)
     LeftAt(left + Z.libraryTitleX, top, 200f, Z.libraryHeader) { T("Brushes", Z.libraryTitleSize, BrushColours.libraryText, FontWeight.SemiBold) }
     At(left + Z.libraryAddX, top, 50f, 50f) {
         Canvas(Modifier.fillMaxSize().tap {
@@ -248,7 +240,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
             ) {
                 // a second tap on the collection shown opens its menu
                 if (s.showBrushCollection(i.toUInt())) {
-                    collectionMenu = i.toUInt() to Offset(left + 1f + Z.collectionWidth - 4f, y + Z.collectionRow / 2f)
+                    collectionMenu = i.toUInt() to LibraryMenuAt.Beside(left + 1f, left + 1f + Z.collectionWidth, y + Z.collectionRow / 2f)
                 }
                 vm.changed()
             },
@@ -305,7 +297,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
                             if (s.pickBrush(i.toUInt())) {
                                 // its menu's arrow at the cell's place on the screen
                                 val screenY = listTop + y - listScroll.value / density
-                                brushMenu = Triple(view.shown, i.toUInt(), Offset(left + Z.brushCellX + Z.brushCellWidth - 4f, screenY + Z.brushCellHeight / 2f))
+                                brushMenu = Triple(view.shown, i.toUInt(), LibraryMenuAt.Beside(left + Z.brushCellX, left + Z.brushCellX + Z.brushCellWidth, screenY + Z.brushCellHeight / 2f))
                             }
                             vm.changed()
                         },
@@ -355,7 +347,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     }
     brushMenu?.let { (col, i, at) ->
         val items = remember(vm.version, col, i) { s.brushActions(col, i) }.map { Triple(it, brushActionLabel(it), brushActionIcon(it)) }
-        LibraryMenu(w, h, LibraryMenuAt.Right(at), items, onClose = { brushMenu = null }) { action ->
+        LibraryMenu(w, h, at, items, onClose = { brushMenu = null }) { action ->
             brushMenu = null
             when (action) {
                 BrushAction.RENAME -> renamingBrush = Triple(col, i, view.brushes.getOrNull(i.toInt())?.name ?: "")
@@ -370,7 +362,7 @@ fun BrushLibraryPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anc
     }
     collectionMenu?.let { (col, at) ->
         val items = remember(vm.version, col) { s.collectionActions(col) }.map { Triple(it, collectionActionLabel(it), collectionActionIcon(it)) }
-        LibraryMenu(w, h, LibraryMenuAt.Right(at), items, onClose = { collectionMenu = null }) { action ->
+        LibraryMenu(w, h, at, items, onClose = { collectionMenu = null }) { action ->
             collectionMenu = null
             when (action) {
                 CollectionAction.RENAME -> renamingCollection = col to (view.collections.getOrNull(col.toInt())?.name ?: "")
@@ -427,10 +419,13 @@ private fun InPlaceName(value: String, size: Float, colour: Color, onChange: (St
     LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
-/** Where a library menu sits: under a point (its arrow up at it) or right of one (its arrow left). */
+/**
+ * Where a library menu sits: under a point (its arrow up at it) or beside a row or cell from [x0] to [x1] at [y], its
+ * arrow's tip 4 in from the end on the side it shows on (right of it, else left of it: the core's besideSource).
+ */
 private sealed class LibraryMenuAt {
     data class Below(val tip: Offset) : LibraryMenuAt()
-    data class Right(val tip: Offset) : LibraryMenuAt()
+    data class Beside(val x0: Float, val x1: Float, val y: Float) : LibraryMenuAt()
 }
 
 /** A library menu of [items] (each with its label and icon); a tap outside closes it. */
@@ -444,10 +439,11 @@ private fun <T> LibraryMenu(w: Float, h: Float, at: LibraryMenuAt, items: List<T
             val tp = at.tip.y + Z.menuArrow
             Triple(l, tp, listOf(Offset(at.tip.x - 13f, tp + 0.5f), at.tip, Offset(at.tip.x + 13f, tp + 0.5f)))
         }
-        is LibraryMenuAt.Right -> {
-            val tp = (at.tip.y - height / 2f).coerceIn(10f, (h - height - 10f).coerceAtLeast(10f))
-            val l = at.tip.x + Z.menuArrow
-            Triple(l, tp, listOf(Offset(l + 0.5f, at.tip.y - 13f), at.tip, Offset(l + 0.5f, at.tip.y + 13f)))
+        is LibraryMenuAt.Beside -> {
+            val tp = (at.y - height / 2f).coerceIn(10f, (h - height - 10f).coerceAtLeast(10f))
+            val side = besideSource(at.x0 + 4f, at.x1 - 4f, 0f, Z.menuArrow, Z.menuWidth, w, 10f)
+            val base = if (side.arrowRight) side.left + Z.menuWidth - 0.5f else side.left + 0.5f
+            Triple(side.left, tp, listOf(Offset(base, at.y - 13f), Offset(side.tipX, at.y), Offset(base, at.y + 13f)))
         }
     }
     val source = remember { MutableInteractionSource() }

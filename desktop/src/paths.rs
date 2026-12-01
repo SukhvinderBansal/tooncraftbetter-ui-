@@ -129,8 +129,9 @@ pub fn add_shape(
     screen: Rect,
 ) -> (Rect, bool) {
     let l = shape_popover_looks();
-    let tip_x = screen.left() + chrome::SIDE_BAR + l.arrow_gap;
-    let left = tip_x + l.arrow_depth;
+    let left_handed = session.appearance().left_handed;
+    let side = chrome::tool_popover_place(chrome::ToolPopover::AddShape, screen.width(), left_handed);
+    let (tip_x, left) = (screen.left() + side.tip_x, screen.left() + side.left);
     let top = crate::ui::within(anchor.y - l.height / 2.0, screen.top() + 10.0, screen.bottom() - l.height - 10.0);
     let card = Rect::from_min_size(pos2(left, top), vec2(l.width, l.height));
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("add shape"));
@@ -140,10 +141,7 @@ pub fn add_shape(
     p.rect_filled(card, CornerRadius::same(14), fill);
     p.rect_stroke(card, CornerRadius::same(14), edge, StrokeKind::Inside);
     let ay = crate::ui::within(anchor.y, top + 26.0, card.bottom() - 26.0);
-    let (a0, tip, a1) = (pos2(left + 1.0, ay - l.arrow_half), pos2(tip_x, ay), pos2(left + 1.0, ay + l.arrow_half));
-    p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], fill, Stroke::NONE));
-    p.line_segment([a0 + vec2(-0.5, 0.0), tip], edge);
-    p.line_segment([tip, a1 + vec2(-0.5, 0.0)], edge);
+    let arrow = crate::ui::side_arrow(&p, card, pos2(tip_x, ay), l.arrow_half, side.arrow_right);
     p.text(
         pos2(left + l.title_x, top + l.title_y + l.title_height / 2.0),
         Align2::LEFT_CENTER,
@@ -176,5 +174,5 @@ pub fn add_shape(
             picked = true;
         }
     }
-    (card.union(Rect::from_points(&[a0, tip, a1])), picked)
+    (card.union(Rect::from_points(&arrow)), picked)
 }

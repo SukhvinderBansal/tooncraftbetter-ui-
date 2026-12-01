@@ -1176,6 +1176,25 @@ pub fn popover_card(p: &egui::Painter, rect: Rect) {
     p.rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, c(theme().popover_border)), StrokeKind::Inside);
 }
 
+/// A popover's arrow on its card's side toward its source: its tip at `tip`, its base `half` each
+/// way of it on the card's left side, or its right side when it points right (the card left of the
+/// source). Its three corners.
+pub fn side_arrow_points(card: Rect, tip: Pos2, half: f32, points_right: bool) -> [Pos2; 3] {
+    let x = if points_right { card.right() - 1.0 } else { card.left() + 1.0 };
+    [pos2(x, tip.y - half), tip, pos2(x, tip.y + half)]
+}
+
+/// Paints the arrow of [`side_arrow_points`]; returns its three corners.
+pub fn side_arrow(p: &egui::Painter, card: Rect, tip: Pos2, half: f32, points_right: bool) -> [Pos2; 3] {
+    let out = if points_right { 0.5 } else { -0.5 };
+    let [a0, tip, a1] = side_arrow_points(card, tip, half, points_right);
+    p.add(egui::Shape::convex_polygon(vec![a0, tip, a1], c(theme().background3), Stroke::NONE));
+    let edge = Stroke::new(1.0, c(theme().popover_border));
+    p.line_segment([a0 + egui::vec2(out, 0.0), tip], edge);
+    p.line_segment([tip, a1 + egui::vec2(out, 0.0)], edge);
+    [a0, tip, a1]
+}
+
 fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
     // the gradient's canvas gizmo shows while the colour popover is open
     session.set_colour_picker_open(state.popover == Some(Popover::Colour));

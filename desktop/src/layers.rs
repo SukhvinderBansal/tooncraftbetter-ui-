@@ -454,7 +454,7 @@ fn paste_menu(ui: &mut Ui, session: &Session, state: &mut UiState, at: egui::Pos
 }
 
 fn clicked_outside(ui: &Ui, card: Rect) -> bool {
-    ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !card.contains(at)))
+    crate::menu_guard::beside(ui, card)
 }
 
 /// A timeline row's markers (a locked row's padlock, a locked transparency's, a fill reference's

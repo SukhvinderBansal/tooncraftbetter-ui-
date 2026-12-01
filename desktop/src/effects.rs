@@ -224,9 +224,7 @@ fn effect_menu(ui: &mut Ui, session: &Session, state: &mut UiState) {
             session.effect_action(at.row, action);
         }
         None => {
-            let pressed_outside =
-                ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !card.contains(q)));
-            if pressed_outside {
+            if crate::menu_guard::beside(ui, card) {
                 state.effect_menu = None;
             }
         }

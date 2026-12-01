@@ -123,8 +123,7 @@ pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
         session.transform_action(action);
         return None;
     }
-    let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !card.contains(p)));
-    if outside {
+    if crate::menu_guard::beside(ui, card) {
         session.close_transform_menu();
     }
     Some(card)

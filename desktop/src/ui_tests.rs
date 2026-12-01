@@ -620,8 +620,13 @@ fn the_size_slider_shows_its_preview_while_held_and_keeps_it_after_a_tap_on_its_
     assert_eq!(session.tool_state().size, before.size);
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.popover, Some(ui::Popover::SliderPreview));
-    // a drag on the Strength knob: its preview while held, gone when let go, the strength moved
+    // a click beside it (on the other slider) only closes it, the strength as it was
     let knob = egui::pos2(strength_left + bar_slider_knob_x(width, before.strength), 25.0);
+    feed(&ctx, click_at(knob - egui::vec2(30.0, 0.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    assert_eq!(session.tool_state().strength, before.strength);
+    // a drag on the Strength knob: its preview while held, gone when let go, the strength moved
     let to = egui::pos2((knob.x - 60.0).max(strength_left + 20.0), 25.0);
     let press = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -1848,6 +1853,24 @@ fn a_selected_sound_rows_cell_shows_its_waveform_inside_the_selections_outline()
     assert!(over > 10, "{over} of the waveform's bars over the selection's outline at {sel:?}");
 }
 
+/// Where row `i`'s header in the timeline's layer column is, `x` across it, on a 1440 × 900 screen.
+fn row_header(session: &Session, x: f32, i: usize) -> egui::Pos2 {
+    use tooncraft_core::chrome;
+    let tl = session.timeline();
+    let markers = !tl.markers.is_empty();
+    let h =
+        chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, markers, tl.expanded, tl.dragged_height, 900.0);
+    let top = 900.0 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(markers);
+    egui::pos2(x, top + (i as f32 + 0.5) * chrome::TIMELINE_ROW)
+}
+
+/// Where layer `i`'s row in the Layers panel is, `x` across it, on a 1440 × 900 screen.
+fn layer_row(x: f32, i: usize) -> egui::Pos2 {
+    use tooncraft_core::chrome;
+    let left = tooncraft_core::appearance::editor_sides(1440.0, false).panel_x;
+    egui::pos2(left + x, chrome::TOP_BAR + chrome::PANEL_HEADER + (i as f32 + 0.5) * chrome::PANEL_ROW)
+}
+
 #[test]
 fn a_name_typed_in_place_is_kept_by_enter_or_a_click_away_and_left_as_it_was_by_escape() {
     let ctx = context();
@@ -1909,6 +1932,77 @@ fn a_name_typed_in_place_is_kept_by_enter_or_a_click_away_and_left_as_it_was_by_
     assert!(state.transform_edit.is_none());
     assert_ne!(x(&session), before);
     assert!(x(&session).is_some_and(|t| t.starts_with("12")), "{:?}", x(&session));
+}
+
+#[test]
+fn a_click_beside_an_open_menu_only_closes_it_even_on_the_spot_that_opened_it() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    session.add_layer();
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let selected = |s: &Session| s.timeline().rows.iter().position(|r| r.selected);
+    assert_eq!(selected(&session), Some(0));
+    // the selected row's header opens its menu; a second click there closes it, for good
+    let at = row_header(&session, 60.0, 0);
+    feed(&ctx, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::RowMenu));
+    feed(&ctx, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    // open again, a click on another row closes it and reaches nothing: that row stays unpicked
+    feed(&ctx, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::RowMenu));
+    feed(&ctx, click_at(row_header(&session, 60.0, 1)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((state.popover, selected(&session)), (None, Some(0)));
+    // the next click goes through as any
+    feed(&ctx, click_at(row_header(&session, 60.0, 1)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(selected(&session), Some(1));
+    // the Layers panel's layer menu: a second click on its layer closes it
+    state.layers_open = true;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let row = layer_row(120.0, 0);
+    feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    if state.layer_menu.is_none() {
+        // (the click picked the layer first)
+        feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    }
+    assert!(state.layer_menu.is_some());
+    feed(&ctx, click_at(row), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.layer_menu.is_none());
+}
+
+#[test]
+fn the_settings_and_library_sheets_stay_through_a_click_above_them_and_close_pulled_down() {
+    let ctx = context();
+    let screen = (1440.0, 900.0);
+    let top = tooncraft_core::library_sizes().sheet_top;
+    for library in [false, true] {
+        let session = Session::new();
+        let mut state = UiState::default();
+        if library {
+            state.clip_library.open(&session);
+            state.popover = Some(Popover::Library);
+        } else {
+            state.settings.open(session.settings_tab(), false);
+            state.popover = Some(Popover::Settings);
+        }
+        let which = state.popover;
+        frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        // the dimmed editor above the sheet: a click there leaves it open
+        feed(&ctx, click_at(egui::pos2(700.0, top / 2.0)), |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, which, "library: {library}");
+        // its header pulled down far enough: it closes
+        let head = egui::pos2(100.0, top + 20.0);
+        feed(&ctx, drag_events(head, head + egui::vec2(0.0, 200.0)), |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, None, "library: {library}");
+    }
 }
 
 #[test]

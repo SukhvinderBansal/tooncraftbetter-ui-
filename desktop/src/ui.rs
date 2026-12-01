@@ -1587,10 +1587,15 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         state.popover = None;
         return;
     }
-    // a click outside closes it
-    let clicked_outside =
-        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)));
-    if clicked_outside {
+    // a press beside it closes it and goes no further (a size or strength preview shown only while
+    // its slider is held takes none)
+    let held_preview = which == Popover::SliderPreview && !state.slider_preview.as_ref().is_some_and(|p| p.kept);
+    let pressed_beside = if held_preview {
+        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)))
+    } else {
+        crate::menu_guard::beside(ui, rect)
+    };
+    if pressed_beside {
         state.popover = None;
     }
 }
@@ -1872,6 +1877,8 @@ pub fn install_fonts(ctx: &egui::Context) {
 /// size is the core's: Settings › Appearance › Interface Size, and its keys).
 pub fn prepare(ctx: &egui::Context) {
     install_fonts(ctx);
+    // a press beside an open menu only closes it
+    ctx.add_plugin(crate::menu_guard::MenuGuard::default());
     ctx.options_mut(|o| {
         o.zoom_with_keyboard = false;
         // a press held a while is still a click (a desktop's buttons take one; a tablet's pen's tap

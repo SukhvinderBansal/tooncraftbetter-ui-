@@ -32,6 +32,7 @@ mod liquify;
 mod logfile;
 mod markers;
 mod media;
+mod menu_guard;
 mod mesh;
 mod paths;
 mod pen;

@@ -5,7 +5,8 @@
 //! [`crate::editor::pipette`]); three fingers moved up or down flick through the frames (see
 //! [`crate::page_flip`]). A finger's stroke with the brush, the eraser or the smudge lays nothing
 //! where it went down: it begins where the finger first moves (or lifts, for a dot), so a finger
-//! held still for the pipette leaves no mark.
+//! held still for the pipette leaves no mark; and it takes nothing the finger gave in its first
+//! thirtieth of a second (a quicker tap lays no dot).
 
 use tooncraft_engine::geom::Vec2;
 
@@ -100,6 +101,9 @@ pub fn tap_radius_limit(s: f32) -> Option<f32> {
 /// A second finger this soon after the first (seconds) makes the first one's stroke a gesture
 /// (later, the stroke is kept).
 pub const STROKE_GRACE: f64 = 0.3;
+/// A finger's stroke takes nothing it gave in this long (seconds) after it went down: it begins
+/// with its first move after that, and a finger lifted sooner lays no dot.
+pub const FINGER_START: f64 = 0.03;
 /// A tap lasts at most this long (seconds) and moves at most this far (interface units).
 pub const TAP_TIME: f64 = 0.35;
 pub const TAP_SLOP: f32 = 10.0;
@@ -429,9 +433,13 @@ impl Touches {
                 {
                     t.moved = true;
                 }
-                if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id) {
-                    // the stroke begins where the finger first moved
+                if let Some((id, down)) =
+                    self.waiting.take_if(|(id, down)| *id == ev.id && ev.time - *down >= FINGER_START)
+                {
+                    // the stroke begins where the finger first moved once it had been down long enough
                     self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((id, down));
+                } else if self.waiting.is_some_and(|(id, _)| id == ev.id) {
+                    // too soon after it went down: what it gave is dropped
                 } else if e.ruler_pinching() {
                     if let [a, b, ..] = self.fingers[..] {
                         e.ruler_pinch_to(a.at, b.at);
@@ -462,9 +470,11 @@ impl Touches {
                     e.ruler_pinch_end(ev.phase == Phase::Up);
                     self.held = !self.fingers.is_empty();
                 }
-                // a finger lifted without moving: its dot, where it lifts
+                // a finger lifted without moving: its dot, where it lifts (none when it was down too
+                // short a time to begin a stroke)
                 if let Some((id, down)) = self.waiting.take_if(|(id, _)| *id == ev.id)
                     && ev.phase == Phase::Up
+                    && ev.time - down >= FINGER_START
                 {
                     self.drawing = self.stroke_begin(e, &ev, at, 1.0).then_some((id, down));
                 }
@@ -836,6 +846,37 @@ mod tests {
         let (mut e, mut t) = (editor(), Touches::default());
         t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 150.0, 100.0, 0.0));
         assert!(e.stroking() && ink_at(&e, 150.0, 100.0) > 0);
+    }
+
+    #[test]
+    fn a_fingers_stroke_takes_nothing_from_its_first_thirtieth_of_a_second() {
+        // a finger landing at 60 and moving 1 unit a millisecond: its moves in the first 30 ms
+        // are dropped, the stroke begins at its first move after them (as measured on the
+        // reference: a quick finger stroke starts about 30 ms of travel after where it landed)
+        let (mut e, mut t) = (editor(), Touches::default());
+        e.set_brush_size_px(4.0);
+        touch(&mut t, &mut e, 1, Phase::Down, 60.0, 100.0, 0.0);
+        for ms in [8, 16, 24] {
+            touch(&mut t, &mut e, 1, Phase::Move, 60.0 + ms as f32, 100.0, f64::from(ms) / 1000.0);
+            assert!(!e.stroking() && inked(&e) == 0, "nothing yet at {ms} ms");
+        }
+        touch(&mut t, &mut e, 1, Phase::Move, 92.0, 100.0, 0.032);
+        assert!(e.stroking() && ink_at(&e, 92.0, 100.0) > 0);
+        touch(&mut t, &mut e, 1, Phase::Up, 110.0, 100.0, 0.05);
+        assert!(ink_at(&e, 110.0, 100.0) > 0 && ink_at(&e, 70.0, 100.0) == 0 && ink_at(&e, 60.0, 100.0) == 0);
+        // a tap shorter than that lays no dot; one as long lays its dot
+        let (mut e, mut t) = (editor(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 0.0);
+        touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 0.02);
+        assert!(inked(&e) == 0 && !e.can_undo());
+        touch(&mut t, &mut e, 2, Phase::Down, 150.0, 100.0, 1.0);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 100.0, 1.03);
+        assert!(ink_at(&e, 150.0, 100.0) > 0);
+        // the pen begins at once
+        let (mut e, mut t) = (editor(), Touches::default());
+        t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));
+        t.handle(&mut e, ev(1, Phase::Move, PointerKind::Pen, 108.0, 100.0, 0.008));
+        assert!(ink_at(&e, 100.0, 100.0) > 0);
     }
 
     #[test]

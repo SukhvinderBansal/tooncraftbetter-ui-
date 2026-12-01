@@ -72,7 +72,9 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
     let picked = std::cell::Cell::new(false);
     let screen = ui.ctx().content_rect();
     let top = crate::ui::within(anchor.y - 15.5, screen.top() + 10.0, screen.bottom() - SIZE.y - 10.0);
-    let card = Rect::from_min_size(pos2(anchor.x - 25.0 - 24.0 - SIZE.x, top), SIZE);
+    // left of the button, or right of it when there's no room (left-handed)
+    let side = tooncraft_core::colours::colour_popover_side(anchor.x - screen.left(), screen.width());
+    let card = Rect::from_min_size(pos2(screen.left() + side.left, top), SIZE);
     egui::Area::new(ui.scope_id().with("colour popover"))
         .constrain(false)
         .order(egui::Order::Foreground)
@@ -81,13 +83,14 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             ui.allocate_rect(card, Sense::click());
             let p = ui.painter().clone();
             popover_card(&p, card);
-            // the arrow, pointing right at the button
+            // the arrow, pointing at the button
+            let (edge, tip) = if side.arrow_right {
+                (card.right() - 1.0, card.right() + 12.0)
+            } else {
+                (card.left() + 1.0, card.left() - 12.0)
+            };
             p.add(Shape::convex_polygon(
-                vec![
-                    pos2(card.right() - 1.0, anchor.y - 13.0),
-                    pos2(card.right() + 12.0, anchor.y),
-                    pos2(card.right() - 1.0, anchor.y + 13.0),
-                ],
+                vec![pos2(edge, anchor.y - 13.0), pos2(tip, anchor.y), pos2(edge, anchor.y + 13.0)],
                 c(theme().background3),
                 Stroke::NONE,
             ));

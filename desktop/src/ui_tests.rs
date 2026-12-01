@@ -2381,3 +2381,36 @@ fn a_drag_from_just_past_the_chosen_drawings_end_retimes_it() {
     assert_eq!(after, Some(length + 1));
     assert_eq!(state.timeline_scroll, 0.0);
 }
+
+#[test]
+fn left_handed_the_colour_button_opens_the_colour_popover_on_the_screen_right_of_it() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    for (w, h) in [(1440.0, 900.0), (1024.0, 600.0)] {
+        for left_handed in [false, true] {
+            let session = Session::new();
+            let pref = tooncraft_core::SettingsControl::Pref { pref: tooncraft_core::Pref::LeftHanded };
+            session.settings_toggle(pref, left_handed);
+            let mut state = UiState::default();
+            frames(&ctx, (w, h), 3, |ui| ui::editor(ui, &session, &mut state));
+            // the colour button, first in the other bar (at the right, or the left left-handed)
+            let sides = tooncraft_core::appearance::editor_sides(w, left_handed);
+            let button = egui::pos2(sides.other_x + chrome::SIDE_BAR / 2.0, chrome::TOP_BAR + chrome::BUTTON / 2.0);
+            feed_at(&ctx, (w, h), click_at(button), |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(state.popover, Some(Popover::Colour), "{w} × {h}, left-handed {left_handed}");
+            // its card (the popover's ground, 400 wide) wholly on the screen, beside the button
+            let shapes = painted(&ctx, (w, h), |ui| ui::editor(ui, &session, &mut state));
+            let card = rects_in(&shapes, ui::c(ui::theme().background3))
+                .into_iter()
+                .map(|(_, r)| r)
+                .find(|r| (r.width() - tooncraft_core::colours::POPOVER_WIDTH).abs() < 0.5)
+                .expect("the colour popover's card");
+            assert!(card.left() >= 0.0 && card.right() <= w, "{card:?} on {w} wide, left-handed {left_handed}");
+            if left_handed {
+                assert!(card.left() > button.x, "{card:?} right of the button at {button:?}");
+            } else {
+                assert!(card.right() < button.x, "{card:?} left of the button at {button:?}");
+            }
+        }
+    }
+}

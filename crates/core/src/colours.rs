@@ -11,6 +11,37 @@ use tooncraft_engine::colour::Rgba;
 /// The popover, its tab bar (five tabs of 80) and the swatches (centres, radius 20; the
 /// secondary behind, 26 to the right).
 pub const POPOVER_WIDTH: f32 = 400.0;
+/// The colour popover's card stands this far from the middle of the button it opens from (its
+/// arrow, [`POPOVER_ARROW_DEPTH`] deep, in the gap), on the button's left; on its right when there
+/// isn't room on the left (left-handed, the button is at the screen's left edge), as a popover
+/// takes the side it shows most on; its top [`POPOVER_RAISE`] above the button's middle.
+pub const POPOVER_OFFSET: f32 = 49.0;
+pub const POPOVER_ARROW_DEPTH: f32 = 13.0;
+pub const POPOVER_RAISE: f32 = 15.5;
+/// The screen's margin a popover keeps.
+pub const POPOVER_MARGIN: f32 = 10.0;
+
+/// Where the colour popover goes for a button whose middle is at `anchor_x` on a screen
+/// `screen_width` wide: its card's left, and whether its arrow points right (the card left of the
+/// button) or left (the card right of it).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PopoverSide {
+    pub left: f32,
+    pub arrow_right: bool,
+}
+
+#[uniffi::export]
+pub fn colour_popover_side(anchor_x: f32, screen_width: f32) -> PopoverSide {
+    let before = anchor_x - POPOVER_OFFSET - POPOVER_WIDTH;
+    let after = anchor_x + POPOVER_OFFSET;
+    // the side it shows more of (the left when equal), as a popover picks its arrow
+    let shown = |left: f32| (left + POPOVER_WIDTH).min(screen_width - POPOVER_MARGIN) - left.max(POPOVER_MARGIN);
+    if shown(before) >= shown(after) || !screen_width.is_finite() {
+        PopoverSide { left: before, arrow_right: true }
+    } else {
+        PopoverSide { left: after, arrow_right: false }
+    }
+}
 pub const POPOVER_HEIGHT: f32 = 718.0;
 pub const TAB_BAR: f32 = 50.0;
 pub const TAB_WIDTH: f32 = 80.0;
@@ -634,6 +665,23 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn the_colour_popover_opens_beside_its_button_on_the_side_it_shows_on() {
+        // the button at the screen's right (its middle 25 in): the card left of it, as measured (its
+        // right 24 short of the button's left), the arrow pointing right
+        assert_eq!(colour_popover_side(1415.0, 1440.0), PopoverSide { left: 966.0, arrow_right: true });
+        // left-handed, the button at the left edge: no room on its left, the card right of it (74),
+        // the arrow pointing left; on a small screen too
+        assert_eq!(colour_popover_side(25.0, 1440.0), PopoverSide { left: 74.0, arrow_right: false });
+        assert_eq!(colour_popover_side(25.0, 640.0), PopoverSide { left: 74.0, arrow_right: false });
+        // a colour well in a panel docked on the left: right of it while that shows more
+        assert!(!colour_popover_side(200.0, 1440.0).arrow_right);
+        // as much room each way: the left, the side wanted first
+        assert!(colour_popover_side(720.0, 1440.0).arrow_right);
+        // no number: the usual side
+        assert!(colour_popover_side(f32::NAN, f32::NAN).arrow_right);
     }
 
     #[test]

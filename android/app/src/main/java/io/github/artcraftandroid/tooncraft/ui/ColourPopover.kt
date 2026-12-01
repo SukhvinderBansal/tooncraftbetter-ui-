@@ -59,6 +59,7 @@ import androidx.core.content.FileProvider
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import androidx.compose.runtime.DisposableEffect
 import io.github.artcraftandroid.tooncraft.core.ColourKind
+import io.github.artcraftandroid.tooncraft.core.colourPopoverSide
 import io.github.artcraftandroid.tooncraft.core.ColourPickerView
 import io.github.artcraftandroid.tooncraft.core.valuesShift
 import io.github.artcraftandroid.tooncraft.core.ColourState
@@ -140,7 +141,9 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     val view = remember(vm.version) { s.colourPicker() }
     val pw = z.popoverWidth
     val ph = z.popoverHeight
-    val left = anchorX - 25f - 24f - pw
+    // left of the button, or right of it when there's no room (left-handed)
+    val side = colourPopoverSide(anchorX, w)
+    val left = side.left
     val top = (anchorY - 15.5f).coerceIn(10f, (h - ph - 10f).coerceAtLeast(10f))
     var menu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
     var slotMenu by remember { mutableStateOf<Triple<UInt, UInt, Offset>?>(null) }
@@ -175,12 +178,18 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to at }, onClose = onClose))
     GradientGizmoLayer(s, vm)
     Box(Modifier.offset(left.dp, top.dp).size(pw.dp, ph.dp).popoverCard().blockTouches())
-    At(left + pw - 1f, anchorY - 13f, 13f, 26f) {
+    At(if (side.arrowRight) left + pw - 1f else left - 12f, anchorY - 13f, 13f, 26f) {
         Canvas(Modifier.fillMaxSize()) {
             drawPath(Path().apply {
-                moveTo(0f, 0f)
-                lineTo(size.width, size.height / 2)
-                lineTo(0f, size.height)
+                if (side.arrowRight) {
+                    moveTo(0f, 0f)
+                    lineTo(size.width, size.height / 2)
+                    lineTo(0f, size.height)
+                } else {
+                    moveTo(size.width, 0f)
+                    lineTo(0f, size.height / 2)
+                    lineTo(size.width, size.height)
+                }
                 close()
             }, rgb(t.background3))
         }

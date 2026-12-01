@@ -3925,3 +3925,34 @@ fn a_file_opens_with_its_pictures_packed_and_writes_them_back_without_unpacking(
         assert_eq!(a.layers[0].pixels.cropped(), b.layers[0].pixels.cropped());
     }
 }
+
+/// Pixels past the canvas (a selection dropped past the page) are saved as the file holds them,
+/// the picture's area reaching past the canvas (its row's x and y negative), and read back whole,
+/// then saved again alike.
+#[test]
+fn pixels_past_the_canvas_are_saved_and_read_back_whole() {
+    let (mut p, state) = sample();
+    let layer = &mut p.scenes[0].layers[1].drawings[0].layers[1];
+    layer.pixels.paste_any(-12, -20, 20, 10, &[9, 8, 200, 255].repeat(20 * 10));
+    let (id, want) = (layer.id, layer.pixels.content_bounds());
+    let pixels = layer.pixels.read_rect_any(want);
+    assert_eq!((want.x0, want.y0), (-12, -20));
+    let bytes = write(&p, &state, NOW).unwrap();
+    let (_, files) = unpack(&bytes);
+    let db = sqlite::open(&files["data"]).unwrap();
+    let shared = db.table("res_shared_textures").unwrap();
+    let owner = p.file.uuid(Kind::Object, id);
+    let row = shared.rows.iter().find(|r| shared.get(r, "ownerId") == Some(&Cell::Text(owner.clone()))).unwrap();
+    assert_eq!(shared.get(row, "x"), Some(&Cell::Int(-12)));
+    assert_eq!(shared.get(row, "y"), Some(&Cell::Int(-20)));
+    assert_eq!(shared.get(row, "w"), Some(&Cell::Int(i64::from(want.width()))));
+    let back = read(&bytes).unwrap();
+    let r = &back.project.scenes[0].layers[1].drawings[0].layers[1].pixels;
+    assert!(r.has_beyond());
+    assert_eq!(r.content_bounds(), want);
+    assert_eq!(r.read_rect_any(want), pixels);
+    assert_eq!(pictures(&back.project), pictures(&p));
+    let again = read(&write(&back.project, &back.state, NOW + 60).unwrap()).unwrap();
+    let r = &again.project.scenes[0].layers[1].drawings[0].layers[1].pixels;
+    assert_eq!((r.content_bounds(), r.read_rect_any(want)), (want, pixels));
+}

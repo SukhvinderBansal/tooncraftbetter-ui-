@@ -430,7 +430,7 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
     let (pw, ph) = (f64::from(pw), f64::from(ph));
     // where the layers reach
     let corners = frame.leaves().into_iter().flat_map(|layer| {
-        let b = layer.pixels.tile_bounds();
+        let b = layer.pixels.content_tile_bounds();
         let [a, bb, c, d, e, f] = layer.transform.map(f64::from);
         let shows = !b.is_empty() && layer.transform.iter().all(|v| v.is_finite()) && (a * d - bb * c).abs() > 1e-12;
         let corners = if shows { vec![(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] } else { Vec::new() };
@@ -568,7 +568,8 @@ struct LayerTex {
 /// down, and its size in pixels (cut to the picture's edges).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Placement {
-    origin: (u32, u32),
+    /// Its first tile's column and row (negative past the canvas's top or left).
+    origin: (i32, i32),
     tiles: (u32, u32),
     size: (u32, u32),
 }
@@ -580,43 +581,66 @@ impl Placement {
 
     /// Its top left corner in the picture's pixels.
     fn origin_px(&self) -> [f32; 2] {
-        [(self.origin.0 * TILE) as f32, (self.origin.1 * TILE) as f32]
+        [(self.origin.0 * TILE as i32) as f32, (self.origin.1 * TILE as i32) as f32]
     }
 
     /// Whether it covers tiles `[x0, y0, x1, y1)`.
-    fn covers(&self, [x0, y0, x1, y1]: [u32; 4]) -> bool {
+    fn covers(&self, [x0, y0, x1, y1]: [i32; 4]) -> bool {
         x0 >= self.origin.0
             && y0 >= self.origin.1
-            && x1 <= self.origin.0 + self.tiles.0
-            && y1 <= self.origin.1 + self.tiles.1
+            && i64::from(x1) <= i64::from(self.origin.0) + i64::from(self.tiles.0)
+            && i64::from(y1) <= i64::from(self.origin.1) + i64::from(self.tiles.1)
     }
 }
 
-/// The tiles of `pixels` painted, `[x0, y0, x1, y1)`; none when none is.
-fn painted_tiles(pixels: &Raster) -> Option<[u32; 4]> {
-    let b = pixels.tile_bounds();
+/// The tiles of `pixels` painted (past the canvas too), `[x0, y0, x1, y1)`; none when none is.
+fn painted_tiles(pixels: &Raster) -> Option<[i32; 4]> {
+    let b = pixels.content_tile_bounds();
     if b.is_empty() {
         return None;
     }
-    let t = |v: i32| v.max(0).unsigned_abs();
-    Some([t(b.x0) / TILE, t(b.y0) / TILE, t(b.x1).div_ceil(TILE), t(b.y1).div_ceil(TILE)])
+    let t = TILE as i32;
+    Some([b.x0.div_euclid(t), b.y0.div_euclid(t), (b.x1 - 1).div_euclid(t) + 1, (b.y1 - 1).div_euclid(t) + 1])
+}
+
+/// The tiles a texture of `pixels` may cover: its grid, and past it as far as the picture reaches
+/// when it holds pixels there (see [`Raster::reach`]).
+fn reach_tiles(pixels: &Raster) -> [i32; 4] {
+    let (cols, rows) = pixels.grid();
+    let grid = [0, 0, cols.max(1) as i32, rows.max(1) as i32];
+    if !pixels.has_beyond() {
+        return grid;
+    }
+    let (r, t) = (pixels.reach(), TILE as i32);
+    [r.x0.div_euclid(t), r.y0.div_euclid(t), (r.x1 - 1).div_euclid(t) + 1, (r.y1 - 1).div_euclid(t) + 1]
 }
 
 /// The texture for a picture `full` pixels across a grid of `grid` tiles, painted over `painted`:
 /// those tiles and more each way within the grid ([`TEXTURE_MARGIN`] and a quarter of what is
 /// painted, so that a picture painted further and further gets a new texture less and less often);
 /// one tile for a picture with none painted.
-fn cover(painted: Option<[u32; 4]>, grid: (u32, u32), full: (u32, u32)) -> Placement {
-    let margin = painted.map_or(0, |[x0, y0, x1, y1]| TEXTURE_MARGIN + (x1 - x0).max(y1 - y0) / 4);
+#[cfg(test)]
+fn cover(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32)) -> Placement {
+    cover_within(painted, grid, full, [0, 0, grid.0.max(1) as i32, grid.1.max(1) as i32])
+}
+
+/// As [`cover`], within tiles `within` (`[x0, y0, x1, y1)`: past the grid when the picture holds
+/// pixels past its canvas).
+fn cover_within(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), within: [i32; 4]) -> Placement {
+    let margin = painted.map_or(0, |[x0, y0, x1, y1]| TEXTURE_MARGIN as i32 + (x1 - x0).max(y1 - y0) / 4);
     let [x0, y0, x1, y1] = painted.unwrap_or([0, 0, 1, 1]);
-    let (x0, y0) = (x0.saturating_sub(margin), y0.saturating_sub(margin));
-    let x1 = x1.saturating_add(margin).min(grid.0.max(1)).max(x0 + 1);
-    let y1 = y1.saturating_add(margin).min(grid.1.max(1)).max(y0 + 1);
-    let tiles = (x1 - x0, y1 - y0);
-    let size = (
-        (tiles.0 * TILE).min(full.0.saturating_sub(x0 * TILE)).max(1),
-        (tiles.1 * TILE).min(full.1.saturating_sub(y0 * TILE)).max(1),
-    );
+    let (x0, y0) = ((x0 - margin).max(within[0]), (y0 - margin).max(within[1]));
+    let x1 = (x1 + margin).min(within[2]).max(x0 + 1);
+    let y1 = (y1 + margin).min(within[3]).max(y0 + 1);
+    let tiles = ((x1 - x0) as u32, (y1 - y0) as u32);
+    // on the grid the last tiles end at the picture's edge; past it, whole
+    let t = i64::from(TILE);
+    let right = |end: i32, g: u32, f: u32| {
+        if i64::from(end) > i64::from(g) { i64::from(end) * t } else { (i64::from(end) * t).min(i64::from(f)) }
+    };
+    let side =
+        |end: i32, start: i32, g: u32, f: u32| (right(end, g, f) - i64::from(start) * t).clamp(1, 1 << 20) as u32;
+    let size = (side(x1, x0, grid.0, full.0), side(y1, y0, grid.1, full.1));
     Placement { origin: (x0, y0), tiles, size }
 }
 
@@ -798,6 +822,10 @@ fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
                 for tx in 0..cols {
                     l.pixels.tile_version(tx, ty).hash(h);
                 }
+            }
+            // (and those past the canvas)
+            for (at, t) in l.pixels.beyond_tiles().iter().flat_map(|b| b.iter()) {
+                (at, t.version).hash(h);
             }
             l.opacity.to_bits().hash(h);
             l.tint.map(|t| t.map(f32::to_bits)).hash(h);
@@ -1374,7 +1402,10 @@ impl Renderer {
     fn placement(&self, id: u64, pixels: &Raster) -> Placement {
         let full = (pixels.width(), pixels.height());
         let painted = painted_tiles(pixels);
-        let need = cover(painted, pixels.grid(), full);
+        // (past the canvas, the last tiles whole: pixels past its edge may lie in them)
+        let (cols, rows) = pixels.grid();
+        let sized = if pixels.has_beyond() { (cols * TILE, rows * TILE) } else { full };
+        let need = cover_within(painted, pixels.grid(), sized, reach_tiles(pixels));
         match self.layers.get(&id) {
             Some(t)
                 if t.full == full
@@ -1429,15 +1460,17 @@ impl Renderer {
         let mut sent = false;
         let row_bytes = (TILE * 4) as usize;
         let ((ox, oy), (cols, rows)) = (place.origin, place.tiles);
-        for ty in oy..oy + rows {
-            let y = (ty - oy) * TILE;
+        let (end_x, end_y) = (ox + cols as i32, oy + rows as i32);
+        for ty in oy..end_y {
+            let y = (ty - oy) as u32 * TILE;
             let mut tx = ox;
-            while tx < ox + cols {
+            while tx < end_x {
                 // a run of changed tiles along the row: one write for all of it
                 let start = tx;
-                while tx < ox + cols {
-                    let Some(kept) = tex.versions.get_mut(((ty - oy) * cols + (tx - ox)) as usize) else { break };
-                    let version = pixels.tile_version(tx, ty);
+                while tx < end_x {
+                    let at = (ty - oy) as usize * cols as usize + (tx - ox) as usize;
+                    let Some(kept) = tex.versions.get_mut(at) else { break };
+                    let version = pixels.tile_version_at(tx, ty);
                     if *kept == version {
                         break;
                     }
@@ -1451,7 +1484,7 @@ impl Renderer {
                 sent = true;
                 let run = (tx - start) as usize;
                 // (the run's tiles held while they are sent: a packed picture may let go of its own)
-                let tiles: Vec<_> = (start..tx).map(|t| pixels.tile(t, ty)).collect();
+                let tiles: Vec<_> = (start..tx).map(|t| pixels.tile_at(t, ty)).collect();
                 let tile = |i: usize| tiles.get(i).and_then(Option::as_ref).map_or(&ZEROS[..], |t| &t.px[..]);
                 let data: &[u8] = if run == 1 {
                     tile(0)
@@ -1468,7 +1501,7 @@ impl Renderer {
                     }
                     &self.strip
                 };
-                let x = (start - ox) * TILE;
+                let x = (start - ox) as u32 * TILE;
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &tex.texture,
@@ -2374,6 +2407,25 @@ mod tests {
         assert_eq!(layer_budget_for(Some(12 * gb)), LAYER_BUDGET_MOST);
         assert_eq!(layer_budget_for(Some(6 * gb)), gb);
         assert_eq!(layer_budget_for(Some(2 * gb)), LAYER_BUDGET_LEAST);
+    }
+
+    /// A picture holding pixels past its canvas gets a texture reaching past it (its first tile's
+    /// column and row negative), and the composite reaches them where its layer shows them.
+    #[test]
+    fn a_layer_texture_reaches_the_pixels_past_its_canvas() {
+        let mut r = Raster::new(1000, 600);
+        r.paste_any(-100, -70, 10, 10, &[1, 2, 3, 255].repeat(100));
+        assert_eq!(painted_tiles(&r), Some([-2, -2, -1, 0]), "(rows -70 to -60 cross the tile edge at -64)");
+        assert_eq!(reach_tiles(&r), [-26, -26, 42, 36]);
+        let p = cover_within(painted_tiles(&r), r.grid(), (1000, 600), reach_tiles(&r));
+        assert!(p.covers([-2, -2, -1, 0]) && p.origin.0 < 0 && p.origin.1 < 0, "{:?}", (p.origin, p.tiles));
+        assert_eq!(p.origin_px(), [p.origin.0 as f32 * 64.0, p.origin.1 as f32 * 64.0]);
+        // left where it is, the composite reaches past the page's top left to them
+        let f = frame((1000, 600), &[(&r, UNMOVED)]);
+        let a = composite_area(&f, FAR, (1000, 1000), 8192);
+        assert!(a.x <= -100 && a.y <= -70, "{a:?}");
+        // a picture with nothing past its canvas keeps to its grid
+        assert_eq!(reach_tiles(&painted(1000, 600, 0, 0)), [0, 0, 16, 10]);
     }
 
     #[test]

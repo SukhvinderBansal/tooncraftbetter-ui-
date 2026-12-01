@@ -261,6 +261,8 @@ pub fn budget_memory(total: Option<u64>, pointer_bits: u32) -> Option<u64> {
 
 /// The notice when pictures couldn't be unpacked for want of memory.
 pub const MEMORY_SHORT: &str = "Not enough memory to show every picture";
+/// The notice of a stroke wholly past its layer's area.
+pub const OUTSIDE_LAYER: &str = "Outside the layer's area";
 
 /// The device's memory, bytes, where the system says (Android and Linux).
 pub(crate) fn memory_total() -> Option<u64> {
@@ -357,7 +359,7 @@ type KeysThen = keys::KeyPick;
 
 /// What lays a stroke's stamps: paint (the brush and the eraser) or a smudge.
 enum Painter {
-    Paint(StrokePaint),
+    Paint(Box<StrokePaint>),
     Smudge(Smudge),
 }
 
@@ -2717,10 +2719,10 @@ impl Editor {
             if alpha_locked {
                 p = p.keeping_alpha();
             }
-            Painter::Paint(match clip {
+            Painter::Paint(Box::new(match clip {
                 Some(m) => p.held_in(m),
                 None => p,
-            })
+            }))
         };
         let vector = (target.vector.is_some() || target.is_path() || target.is_group()).then(|| {
             let kind = VectorStroke::kind_for(mode == PaintMode::Erase, &brush);
@@ -2984,11 +2986,18 @@ impl Editor {
             self.changed();
             return;
         }
+        // stamps wholly off the layer's area (its canvas, where its transform puts it) lay nothing:
+        // the notice says so
+        let outside = matches!(&stroke.paint, Painter::Paint(p) if p.outside(dabs));
         let rect = match &mut stroke.paint {
             Painter::Paint(p) => p.add_dabs(dabs),
             // a smudge works on the layer as it goes
             Painter::Smudge(_) => tooncraft_engine::geom::IRect::new(0, 0, 1, 1),
         };
+        if outside {
+            self.notice = Some(Cow::Borrowed(OUTSIDE_LAYER));
+            self.notice_fade = Some(crate::chrome::OUTSIDE_NOTICE_FADE);
+        }
         if rect.is_empty() {
             return;
         }
@@ -6369,6 +6378,37 @@ mod tests {
         // on an empty frame there is nothing to smudge
         e.go_to_frame(5);
         assert!(!e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));
+    }
+
+    /// A stroke wholly past its layer's area (the canvas, where the layer's transform puts it)
+    /// lays nothing and the notice says so, fading over half a second; one on it says nothing.
+    #[test]
+    fn a_stroke_wholly_past_the_layers_area_says_so() {
+        let mut e = editor();
+        let named = |e: &mut Editor| e.take_timed_notice().map(|(t, fade)| (t.into_owned(), fade));
+        let line = |e: &mut Editor, y: f32| {
+            let v = e.view().to_screen();
+            assert!(e.stroke_begin(v.apply(Vec2::new(40.0, y)), 1.0));
+            e.stroke_to(v.apply(Vec2::new(160.0, y)), 1.0);
+            e.stroke_end();
+        };
+        line(&mut e, -60.0);
+        assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), 0.5)));
+        assert!(!painted(&e));
+        line(&mut e, 50.0);
+        assert_eq!(named(&mut e), None);
+        assert!(painted(&e));
+        // the layer moved 300 to the right: the canvas's middle is past its area
+        assert!(e.add_drawing_layer());
+        let i = e.selected_drawing_layer();
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
+            l.transform = tooncraft_engine::transform::Transform {
+                position: Vec2::new(300.0, 0.0),
+                ..tooncraft_engine::transform::Transform::default()
+            };
+        }
+        line(&mut e, 50.0);
+        assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), crate::chrome::OUTSIDE_NOTICE_FADE)));
     }
 
     #[test]

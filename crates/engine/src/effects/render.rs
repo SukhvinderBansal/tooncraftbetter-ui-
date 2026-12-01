@@ -112,21 +112,23 @@ impl Img {
     /// The part of `layer` inside `rect` (within the picture) as a working picture, as
     /// [`Img::from_bytes`] makes of the bytes `read_rect` gives, read straight from its tiles.
     pub(super) fn from_raster(layer: &Raster, rect: IRect) -> Img {
-        let r = rect.intersect(layer.bounds());
+        // (what lies past the canvas too)
+        let r = rect.intersect(if layer.has_beyond() { layer.reach() } else { layer.bounds() });
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut img = Img::new(w, h);
+        let t = TILE as i32;
         in_bands(&mut img.px, w, &|y0, band| {
             for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
-                let y = r.y0 as u32 + (y0 + dy) as u32;
-                let mut x = r.x0 as u32;
-                while x < r.x1 as u32 {
-                    let tx = x / TILE;
-                    let end = ((tx + 1) * TILE).min(r.x1 as u32);
+                let y = r.y0 + (y0 + dy) as i32;
+                let mut x = r.x0;
+                while x < r.x1 {
+                    let tx = x.div_euclid(t);
+                    let end = ((tx + 1) * t).min(r.x1);
                     let len = (end - x) as usize;
-                    let from = (((y % TILE) * TILE + x % TILE) * 4) as usize;
-                    let at = (x - r.x0 as u32) as usize;
+                    let from = ((y.rem_euclid(t) * t + x.rem_euclid(t)) * 4) as usize;
+                    let at = (x - r.x0) as usize;
                     // no tile there: clear, as the row starts
-                    if let (Some(tile), Some(dst)) = (layer.tile(tx, y / TILE), row.get_mut(at..at + len)) {
+                    if let (Some(tile), Some(dst)) = (layer.tile_at(tx, y.div_euclid(t)), row.get_mut(at..at + len)) {
                         for (p, b) in
                             dst.iter_mut().zip(tile.px.get(from..from + len * 4).unwrap_or_default().as_chunks::<4>().0)
                         {
@@ -523,18 +525,32 @@ pub fn apply(layer: &Raster, effects: &[EffectKind], cap: u32, linear: [f32; 4])
     if effects.is_empty() {
         return None;
     }
-    let rect = layer.painted_bounds();
+    let rect = layer.content_bounds();
     if rect.is_empty() {
         return None;
     }
     let img = Img::from_raster(layer, rect);
     let work = Work { img, origin: Vec2::new(rect.x0 as f32, rect.y0 as f32), scale: 1.0 };
-    Some(run_all(work, effects, cap, linear, (layer.width(), layer.height())))
+    let past = layer.has_beyond();
+    Some(run_all_keeping(work, effects, cap, linear, (layer.width(), layer.height()), past))
 }
 
 /// Runs `effects` on the working picture within `cap` pixels a side, then puts it back on a picture
 /// `size` big.
-fn run_all(mut work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], (width, height): (u32, u32)) -> Raster {
+fn run_all(work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], size: (u32, u32)) -> Raster {
+    run_all_keeping(work, effects, cap, linear, size, false)
+}
+
+/// As [`run_all`]; with `past`, what lands past the canvas is kept as far as the picture's reach
+/// (a layer holding pixels past the page: see [`Raster::reach`]).
+fn run_all_keeping(
+    mut work: Work,
+    effects: &[EffectKind],
+    cap: u32,
+    linear: [f32; 4],
+    (width, height): (u32, u32),
+    past: bool,
+) -> Raster {
     let cap = cap.max(4) as usize;
     let longest = work.img.w.max(work.img.h);
     if longest > cap {
@@ -552,7 +568,7 @@ fn run_all(mut work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], (
         };
         work.origin = work.origin - shift * (1.0 / work.scale);
     }
-    place(work, width, height)
+    place(work, width, height, past)
 }
 
 /// `img` (its top left at `origin` in the layer's pixels, `s` of its pixels to one of the layer's,
@@ -611,14 +627,16 @@ fn averaged(img: &Img, origin: Vec2, s: f32, (x0, y0): (i32, i32), (w, h): (usiz
 
 /// The working picture put back on a picture of the layer's size: each of the layer's pixels the
 /// average of what it covers when it was worked on larger, else mixed from the pixels round it.
-fn place(work: Work, width: u32, height: u32) -> Raster {
+fn place(work: Work, width: u32, height: u32, past: bool) -> Raster {
     let out = Raster::new(width, height);
     let s = work.scale;
     let (ox, oy) = (work.origin.x, work.origin.y);
-    let x0 = ox.floor().max(0.0) as i32;
-    let y0 = oy.floor().max(0.0) as i32;
-    let x1 = (ox + work.img.w as f32 / s).ceil().min(width as f32) as i32;
-    let y1 = (oy + work.img.h as f32 / s).ceil().min(height as f32) as i32;
+    // within the canvas, or (with `past`) as far past it as the picture reaches
+    let limit = if past { out.reach() } else { out.bounds() };
+    let x0 = ox.floor().max(limit.x0 as f32) as i32;
+    let y0 = oy.floor().max(limit.y0 as f32) as i32;
+    let x1 = (ox + work.img.w as f32 / s).ceil().min(limit.x1 as f32) as i32;
+    let y1 = (oy + work.img.h as f32 / s).ceil().min(limit.y1 as f32) as i32;
     if x1 <= x0 || y1 <= y0 || s.is_nan() || s <= 0.0 {
         return out;
     }
@@ -679,7 +697,12 @@ fn place(work: Work, width: u32, height: u32) -> Raster {
             }
         });
     }
-    raster_with(out, (x0, y0), (w, h), &bytes)
+    let mut out = raster_with(out, (x0, y0), (w, h), &bytes);
+    let whole = IRect::new(x0, y0, x1, y1);
+    if past && whole.intersect(out.bounds()) != whole {
+        out.paste_past_canvas(x0, y0, w as u32, h as u32, bytes.as_flattened());
+    }
+    out
 }
 
 /// `out` (clear) with `px` (`w` × `h`, row by row) pasted on at `x0`, `y0`, as
@@ -1127,7 +1150,7 @@ pub(super) fn img_of(w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 4]) -
 /// to one of the layer's) put back on a picture `width` × `height`, for the tests.
 #[cfg(test)]
 pub(super) fn place_img(img: Img, origin: Vec2, scale: f32, width: u32, height: u32) -> Raster {
-    place(Work { img, origin, scale }, width, height)
+    place(Work { img, origin, scale }, width, height, false)
 }
 
 #[cfg(test)]

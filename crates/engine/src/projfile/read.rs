@@ -1920,7 +1920,8 @@ impl Reader {
                 .flat_map(|row| row.get(..aw as usize * 4).unwrap_or_default().iter().copied())
                 .collect();
         }
-        pixels.paste(shared.x, shared.y, aw, ah, &px);
+        // (what reaches past the canvas kept: see `Raster::reach`)
+        pixels.paste_any(shared.x, shared.y, aw, ah, &px);
     }
 
     /// The effects a layer's `Ef` lists, read in order, each recorded with `host` as the layer

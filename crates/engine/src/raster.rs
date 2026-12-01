@@ -9,6 +9,12 @@
 //! packed bytes stay with it, so nothing of it is lost however it is unpacked (or if it can't be).
 //! Unpacked, its pixels count against the budget of [`crate::unpack`], which lets go of them again
 //! (the least recently drawn first) when the pictures unpacked take more than it.
+//!
+//! Most of a picture's tiles lie on the canvas, but some may lie past it (a moved selection
+//! dropped past the page, a file's picture reaching past it): those are kept apart, by their
+//! column and row (see [`Beyond`]), within [`Raster::reach`]. What only works on the canvas (a
+//! stroke, a fill, an export) never sees them; what moves the picture (its layer's transform, an
+//! effect, a save) does.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -47,6 +53,44 @@ impl Tile {
 }
 
 type Tiles = Arc<Vec<Option<Arc<Tile>>>>;
+
+/// The tiles painted past the canvas's grid, by their column and row (either may be negative).
+pub type Beyond = Arc<std::collections::BTreeMap<(i32, i32), Arc<Tile>>>;
+
+/// The most pixels a picture's painted part may take, past the canvas included: what a saved
+/// picture may hold and still be read back.
+pub const MOST_CONTENT_PIXELS: u64 = 4096 * 4096;
+
+/// A tile's rectangle in pixels.
+pub fn tile_rect(tx: i32, ty: i32) -> IRect {
+    let t = TILE as i32;
+    IRect::new(tx.saturating_mul(t), ty.saturating_mul(t), tx.saturating_mul(t) + t, ty.saturating_mul(t) + t)
+}
+
+/// The tiles `rect` touches, as (column, row), either negative.
+pub fn tiles_over(rect: IRect) -> impl Iterator<Item = (i32, i32)> {
+    let t = TILE as i32;
+    let (x0, y0) = (rect.x0.div_euclid(t), rect.y0.div_euclid(t));
+    let (x1, y1) =
+        if rect.is_empty() { (x0, y0) } else { ((rect.x1 - 1).div_euclid(t) + 1, (rect.y1 - 1).div_euclid(t) + 1) };
+    (y0..y1).flat_map(move |ty| (x0..x1).map(move |tx| (tx, ty)))
+}
+
+/// The box round `tile`'s pixels with any alpha, in its own pixels (`[x0, y0, x1, y1)`).
+fn ink_box(tile: &Tile) -> Option<(i32, i32, i32, i32)> {
+    let mut b: Option<(usize, usize, usize, usize)> = None;
+    for (y, row) in tile.px.as_chunks::<{ (TILE * 4) as usize }>().0.iter().enumerate() {
+        let row = row.as_chunks::<4>().0;
+        let (Some(first), Some(last)) = (row.iter().position(|p| p[3] > 0), row.iter().rposition(|p| p[3] > 0)) else {
+            continue;
+        };
+        b = Some(match b {
+            None => (first, y, last, y),
+            Some((x0, y0, x1, _)) => (x0.min(first), y0, x1.max(last), y),
+        });
+    }
+    b.map(|(x0, y0, x1, y1)| (x0 as i32, y0 as i32, x1 as i32 + 1, y1 as i32 + 1))
+}
 
 /// A picture's tiles as read: its own, or those its packed picture holds (kept for as long as
 /// they are read, however soon the picture lets go of them).
@@ -100,7 +144,8 @@ impl std::fmt::Debug for Source {
 /// of the picture).
 #[derive(Debug)]
 pub struct Packed {
-    tiles: Mutex<Option<Tiles>>,
+    /// Its tiles while unpacked, and those past the canvas.
+    tiles: Mutex<Option<(Tiles, Option<Beyond>)>>,
     /// Whether `tiles` holds them (looked at without the lock).
     unpacked: AtomicBool,
     /// The bytes its painted tiles took when last unpacked.
@@ -113,6 +158,8 @@ pub struct Packed {
     id: u64,
     source: Source,
     size: (u32, u32),
+    /// Whether its pixels reach past the canvas (known without unpacking it).
+    reaches_past: bool,
 }
 
 static UNPACKED: AtomicU64 = AtomicU64::new(0);
@@ -127,37 +174,38 @@ const KEPT_READ: usize = 4;
 // (const already: the lint misreads the Android target's thread locals)
 #[allow(clippy::missing_const_for_thread_local)]
 mod per_thread {
-    use super::Tiles;
+    use super::{Beyond, Tiles};
 
     thread_local! {
         /// The tiles of the packed pictures this thread read last, by their numbers (the oldest
         /// replaced): a loop reading them pixel by pixel, layer after layer, asks for them once.
         /// (Their tiles never change while unpacked, and come back alike when unpacked again: what is
         /// kept here is never wrong, only kept a little longer.)
-        pub(super) static LAST_READ: std::cell::RefCell<(Vec<(u64, Tiles)>, usize)> =
+        #[allow(clippy::type_complexity)]
+        pub(super) static LAST_READ: std::cell::RefCell<(Vec<(u64, Tiles, Option<Beyond>)>, usize)> =
             const { std::cell::RefCell::new((Vec::new(), 0)) };
     }
 }
 
 use per_thread::LAST_READ;
 
-/// `read` given packed picture `p`'s tiles (unpacked if they weren't).
-fn with_packed_tiles<T>(p: &Arc<Packed>, read: impl FnOnce(&[Option<Arc<Tile>>]) -> T) -> T {
+/// `read` given packed picture `p`'s tiles and those past the canvas (unpacked if they weren't).
+fn with_packed_tiles<T>(p: &Arc<Packed>, read: impl FnOnce(&[Option<Arc<Tile>>], Option<&Beyond>) -> T) -> T {
     LAST_READ.with(|last| {
         if let Ok(kept) = last.try_borrow()
             && p.is_unpacked()
-            && let Some((_, tiles)) = kept.0.iter().find(|(id, _)| *id == p.id)
+            && let Some((_, tiles, beyond)) = kept.0.iter().find(|(id, _, _)| *id == p.id)
         {
-            return read(tiles);
+            return read(tiles, beyond.as_ref());
         }
-        let tiles = Packed::tiles(p);
-        let out = read(&tiles);
+        let (tiles, beyond) = Packed::unpacked(p);
+        let out = read(&tiles, beyond.as_ref());
         if let Ok(mut kept) = last.try_borrow_mut() {
             let (list, next) = &mut *kept;
             if list.len() < KEPT_READ {
-                list.push((p.id, tiles));
+                list.push((p.id, tiles, beyond));
             } else if let Some(slot) = list.get_mut(*next % KEPT_READ) {
-                *slot = (p.id, tiles);
+                *slot = (p.id, tiles, beyond);
                 *next += 1;
             }
         }
@@ -172,8 +220,12 @@ pub fn unpacked_count() -> u64 {
 
 impl Packed {
     fn new(source: Source, size: (u32, u32)) -> Packed {
+        let mut reaches_past = false;
         if let Source::File(s) = &source {
             crate::unpack::packed_made(s.bytes.len() as u64);
+            let (w, h) = (i64::from(s.area.0), i64::from(s.area.1));
+            let (x, y) = (i64::from(s.at.0), i64::from(s.at.1));
+            reaches_past = x < 0 || y < 0 || x + w > i64::from(size.0) || y + h > i64::from(size.1);
         }
         Packed {
             tiles: Mutex::new(None),
@@ -184,34 +236,42 @@ impl Packed {
             id: NEXT_PACKED.fetch_add(1, Ordering::Relaxed),
             source,
             size,
+            reaches_past,
         }
     }
 
-    /// Its tiles, unpacked now if they weren't (a damaged picture unpacks clear, its bytes kept).
-    /// When the system has no memory for its pixels it reads clear this once and stays packed, to
-    /// be tried again (see [`crate::unpack::short_of_memory`]).
+    /// Its tiles, unpacked now if they weren't (see [`Packed::unpacked`]).
     fn tiles(this: &Arc<Packed>) -> Tiles {
+        Packed::unpacked(this).0
+    }
+
+    /// Its tiles and those past the canvas, unpacked now if they weren't (a damaged picture
+    /// unpacks clear, its bytes kept). When the system has no memory for its pixels it reads clear
+    /// this once and stays packed, to be tried again (see [`crate::unpack::short_of_memory`]).
+    fn unpacked(this: &Arc<Packed>) -> (Tiles, Option<Beyond>) {
         this.mark_used();
         let mut held = this.tiles.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(t) = held.as_ref() {
-            return Arc::clone(t);
+        if let Some((t, b)) = held.as_ref() {
+            return (Arc::clone(t), b.clone());
         }
-        let Some(tiles) = this.unpacked_tiles() else {
+        let Some((tiles, beyond)) = this.unpacked_tiles() else {
             drop(held);
             crate::unpack::refused();
-            return Raster::new(this.size.0, this.size.1).tiles;
+            return (Raster::new(this.size.0, this.size.1).tiles, None);
         };
-        *held = Some(Arc::clone(&tiles));
-        this.held.store(tiles.iter().flatten().count() as u64 * TILE_BYTES as u64, Ordering::Relaxed);
+        *held = Some((Arc::clone(&tiles), beyond.clone()));
+        let count = tiles.iter().flatten().count() + beyond.as_ref().map_or(0, |b| b.len());
+        this.held.store(count as u64 * TILE_BYTES as u64, Ordering::Relaxed);
         this.unpacked.store(true, Ordering::Release);
         drop(held);
         UNPACKED.fetch_add(1, Ordering::Relaxed);
         crate::unpack::unpacked(this);
-        tiles
+        (tiles, beyond)
     }
 
-    /// Its pixels unpacked into tiles: clear when damaged, none when the system refused the memory.
-    fn unpacked_tiles(&self) -> Option<Tiles> {
+    /// Its pixels unpacked into tiles (with those past the canvas): clear when damaged, none when
+    /// the system refused the memory.
+    fn unpacked_tiles(&self) -> Option<(Tiles, Option<Beyond>)> {
         let source = match &self.source {
             Source::File(s) => s,
             Source::Drawn(draw) => {
@@ -219,12 +279,12 @@ impl Packed {
                 if (r.width, r.height) != self.size {
                     let mut fitted = Raster::new(self.size.0, self.size.1);
                     if let Some((at, bytes)) = r.cropped() {
-                        fitted.paste(at.x0, at.y0, at.width(), at.height(), &bytes);
+                        fitted.paste_any(at.x0, at.y0, at.width(), at.height(), &bytes);
                     }
                     r = fitted;
                 }
                 r.own();
-                return Some(r.tiles);
+                return Some((r.tiles, r.beyond));
             }
         };
         let mut r = Raster::new(self.size.0, self.size.1);
@@ -233,7 +293,7 @@ impl Packed {
             Ok(t) => t,
             Err(crate::texture::Undecoded::NoMemory) => return None,
             // (damaged: it unpacks clear, its bytes kept)
-            Err(crate::texture::Undecoded::Damaged) => return Some(r.tiles),
+            Err(crate::texture::Undecoded::Damaged) => return Some((r.tiles, None)),
         };
         let (w, h) = (u32::from(t.width), u32::from(t.height));
         let (aw, ah) = (source.area.0.min(w), source.area.1.min(h));
@@ -248,8 +308,8 @@ impl Packed {
                 .flat_map(|row| row.get(..aw as usize * 4).unwrap_or_default().iter().copied())
                 .collect();
         }
-        r.paste(x, y, aw, ah, &px);
-        Some(r.tiles)
+        r.paste_any(x, y, aw, ah, &px);
+        Some((r.tiles, r.beyond))
     }
 
     /// Unpacks it now (a worker getting it ready before it is wanted).
@@ -352,6 +412,27 @@ pub struct Raster {
     /// timeline asks it of every drawing on each frame played, and a tile is looked at pixel by
     /// pixel).
     clear: Arc<OnceLock<bool>>,
+    /// Its tiles past the canvas (none while it is still packed: its packed picture holds them).
+    beyond: Option<Beyond>,
+    /// Whether pixels past the canvas's edge may lie in its own last tiles (those the edge cuts
+    /// through): what a canvas-only reading leaves out there.
+    past_edge: bool,
+}
+
+/// Whether two sets of tiles past the canvas hold the same pixels (a tile missing in one is clear).
+fn same_beyond(a: Option<&Beyond>, b: Option<&Beyond>) -> bool {
+    if let (Some(a), Some(b)) = (a, b)
+        && Arc::ptr_eq(a, b)
+    {
+        return true;
+    }
+    let empty = std::collections::BTreeMap::new();
+    let (a, b) = (a.map_or(&empty, |m| &**m), b.map_or(&empty, |m| &**m));
+    let same = |x: &Arc<Tile>, y: Option<&Arc<Tile>>| match y {
+        Some(y) => Arc::ptr_eq(x, y) || x.px == y.px,
+        None => x.is_clear(),
+    };
+    a.iter().all(|(k, t)| same(t, b.get(k))) && b.iter().all(|(k, t)| a.contains_key(k) || t.is_clear())
 }
 
 impl PartialEq for Raster {
@@ -369,6 +450,7 @@ impl PartialEq for Raster {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.px == b.px,
                 (Some(t), None) | (None, Some(t)) => t.is_clear(),
             })
+            && same_beyond(self.beyond_tiles().as_ref(), other.beyond_tiles().as_ref())
     }
 }
 
@@ -386,6 +468,8 @@ impl Raster {
             packed: None,
             stamp: 0,
             clear: Arc::new(OnceLock::from(true)),
+            beyond: None,
+            past_edge: false,
         }
     }
 
@@ -423,7 +507,209 @@ impl Raster {
     /// About to change: unpacked first if it was still packed, and its own from then on.
     fn own(&mut self) {
         if let Some(p) = self.packed.take() {
-            self.tiles = Packed::tiles(&p);
+            (self.tiles, self.beyond) = Packed::unpacked(&p);
+            self.past_edge |= p.reaches_past;
+        }
+    }
+
+    /// Pixels may have landed past the canvas's edge in its last tiles.
+    pub(crate) fn mark_past_edge(&mut self) {
+        self.past_edge = true;
+    }
+
+    /// Its tiles past the canvas (unpacked now when it was still packed and reaches past it).
+    pub fn beyond_tiles(&self) -> Option<Beyond> {
+        match &self.packed {
+            Some(p) if p.reaches_past => Packed::unpacked(p).1,
+            Some(_) => None,
+            None => self.beyond.clone(),
+        }
+    }
+
+    /// Lets go of its tiles past the canvas (what a selection lifts never holds them).
+    pub fn clear_beyond(&mut self) {
+        if self.has_beyond() {
+            self.own();
+            self.beyond = None;
+            self.stamp = next_version();
+            self.changing();
+        }
+    }
+
+    /// Whether any of its tiles lie past the canvas (told without unpacking it).
+    pub fn has_beyond(&self) -> bool {
+        match &self.packed {
+            Some(p) => p.reaches_past,
+            None => self.past_edge || self.beyond.as_ref().is_some_and(|b| !b.is_empty()),
+        }
+    }
+
+    /// How far past the canvas its pixels may lie: the canvas grown by as much on every side as
+    /// keeps the whole within [`MOST_CONTENT_PIXELS`] (a canvas that large keeps nothing past it).
+    pub fn reach(&self) -> IRect {
+        let (w, h) = (f64::from(self.width), f64::from(self.height));
+        let most = MOST_CONTENT_PIXELS as f64;
+        // (w + 2m)(h + 2m) = most, for m
+        let m = if w * h >= most { 0.0 } else { ((w - h).hypot(2.0 * most.sqrt()) - (w + h)) / 4.0 };
+        let m = (m.floor().max(0.0) as i32).min(1 << 20);
+        let b = self.bounds();
+        IRect::new(b.x0 - m, b.y0 - m, b.x1.saturating_add(m), b.y1.saturating_add(m))
+    }
+
+    /// The tile at column `tx`, row `ty` (either may be negative or past the canvas), if any.
+    pub fn tile_at(&self, tx: i32, ty: i32) -> Option<Arc<Tile>> {
+        if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
+            && x < self.cols
+            && y < self.rows
+        {
+            return self.tile(x, y);
+        }
+        if !self.has_beyond() {
+            return None;
+        }
+        self.beyond_tiles().and_then(|b| b.get(&(tx, ty)).cloned())
+    }
+
+    /// The version of the tile at `tx`, `ty` (see [`Raster::tile_at`]), 0 for none.
+    pub fn tile_version_at(&self, tx: i32, ty: i32) -> u64 {
+        self.tile_at(tx, ty).map_or(0, |t| t.version)
+    }
+
+    /// As [`Raster::tile_mut`] for any tile within [`Raster::reach`]; none outside it.
+    pub fn tile_mut_at(&mut self, tx: i32, ty: i32) -> Option<&mut Tile> {
+        if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
+            && x < self.cols
+            && y < self.rows
+        {
+            return self.tile_mut(x, y);
+        }
+        if tile_rect(tx, ty).intersect(self.reach()).is_empty() {
+            return None;
+        }
+        self.changing();
+        self.own();
+        let map = Arc::make_mut(self.beyond.get_or_insert_with(Beyond::default));
+        let tile = Arc::make_mut(map.entry((tx, ty)).or_insert_with(|| Arc::new(Tile::transparent())));
+        tile.version = next_version();
+        self.stamp = tile.version;
+        Some(tile)
+    }
+
+    /// The pixel at `x`, `y` (premultiplied; past the canvas too), clear where nothing is.
+    pub fn pixel_at(&self, x: i32, y: i32) -> [u8; 4] {
+        if let (Ok(ux), Ok(uy)) = (u32::try_from(x), u32::try_from(y))
+            && ux < self.cols * TILE
+            && uy < self.rows * TILE
+        {
+            return self.pixel(ux, uy);
+        }
+        if !self.has_beyond() {
+            return [0; 4];
+        }
+        let t = TILE as i32;
+        let key = (x.div_euclid(t), y.div_euclid(t));
+        let at = ((y.rem_euclid(t) * t + x.rem_euclid(t)) * 4) as usize;
+        let read = |b: Option<&Beyond>| match b.and_then(|b| b.get(&key)).and_then(|t| t.px.get(at..at + 4)) {
+            Some(&[r, g, b, a]) => [r, g, b, a],
+            _ => [0; 4],
+        };
+        match &self.packed {
+            Some(p) => with_packed_tiles(p, |_, beyond| read(beyond)),
+            None => read(self.beyond.as_ref()),
+        }
+    }
+
+    /// The tiles ever painted, past the canvas too, as one rectangle (within [`Raster::reach`]).
+    pub fn content_tile_bounds(&self) -> IRect {
+        if !self.has_beyond() {
+            return self.tile_bounds();
+        }
+        // (the last tiles whole: pixels past the edge may lie in them)
+        let mut out = IRect::EMPTY;
+        let tiles = self.tiles();
+        for ty in 0..self.rows {
+            for tx in 0..self.cols {
+                if tiles.get((ty * self.cols + tx) as usize).is_some_and(Option::is_some) {
+                    out = out.union(tile_rect(tx as i32, ty as i32));
+                }
+            }
+        }
+        drop(tiles);
+        out = out.intersect(self.reach());
+        if let Some(b) = self.beyond_tiles() {
+            for &(tx, ty) in b.keys() {
+                out = out.union(tile_rect(tx, ty).intersect(self.reach()));
+            }
+        }
+        out
+    }
+
+    /// The smallest rectangle holding every painted pixel, past the canvas too (its content
+    /// area); empty when nothing is.
+    pub fn content_bounds(&self) -> IRect {
+        let reach = self.reach();
+        let mut out = if self.has_beyond() { self.canvas_ink().intersect(reach) } else { self.painted_bounds() };
+        if let Some(b) = self.beyond_tiles() {
+            for (&(tx, ty), tile) in b.iter() {
+                if let Some((x0, y0, x1, y1)) = ink_box(tile) {
+                    let o = tile_rect(tx, ty);
+                    out = out.union(IRect::new(o.x0 + x0, o.y0 + y0, o.x0 + x1, o.y0 + y1).intersect(reach));
+                }
+            }
+        }
+        out
+    }
+
+    /// The pixels inside `rect` (past the canvas too), row by row, premultiplied: `rect`'s size,
+    /// clear where nothing is painted.
+    pub fn read_rect_any(&self, rect: IRect) -> Vec<u8> {
+        if !self.has_beyond() && rect.intersect(self.bounds()) == rect {
+            return self.read_rect(rect);
+        }
+        let w = rect.width() as usize;
+        let mut out = vec![0u8; w * rect.height() as usize * 4];
+        for (tx, ty) in tiles_over(rect) {
+            let Some(tile) = self.tile_at(tx, ty) else { continue };
+            let o = tile_rect(tx, ty);
+            let part = rect.intersect(o);
+            let len = part.width() as usize * 4;
+            for py in part.y0..part.y1 {
+                let from = (((py - o.y0) as u32 * TILE + (part.x0 - o.x0) as u32) * 4) as usize;
+                let to = (((py - rect.y0) as usize) * w + (part.x0 - rect.x0) as usize) * 4;
+                if let (Some(src), Some(dst)) = (tile.px.get(from..from + len), out.get_mut(to..to + len)) {
+                    dst.copy_from_slice(src);
+                }
+            }
+        }
+        out
+    }
+
+    /// As [`Raster::paste`], keeping what falls past the canvas within [`Raster::reach`].
+    pub fn paste_any(&mut self, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
+        let reach = self.reach();
+        self.paste_within(reach, x, y, width, height, pixels);
+    }
+
+    /// As [`Raster::paste_any`], only the tiles past the canvas's grid (those on it left as they are).
+    pub fn paste_past_canvas(&mut self, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
+        let reach = self.reach();
+        let (cols, rows) = (self.cols as i32, self.rows as i32);
+        let target = IRect::new(x, y, x.saturating_add(width as i32), y.saturating_add(height as i32)).intersect(reach);
+        for (tx, ty) in tiles_over(target) {
+            if (0..cols).contains(&tx) && (0..rows).contains(&ty) {
+                continue;
+            }
+            let part = target.intersect(tile_rect(tx, ty));
+            if part.is_empty() {
+                continue;
+            }
+            let bytes = (part.y0..part.y1)
+                .flat_map(|py| {
+                    let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
+                    pixels.get(from..from + part.width() as usize * 4).unwrap_or_default().iter().copied()
+                })
+                .collect::<Vec<u8>>();
+            self.paste_within(part, part.x0, part.y0, part.width(), part.height(), &bytes);
         }
     }
 
@@ -525,7 +811,14 @@ impl Raster {
     pub fn shares_all(&self, other: &Raster) -> bool {
         match (&self.packed, &other.packed) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (None, None) => Arc::ptr_eq(&self.tiles, &other.tiles),
+            (None, None) => {
+                Arc::ptr_eq(&self.tiles, &other.tiles)
+                    && match (&self.beyond, &other.beyond) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    }
+            }
             _ => false,
         }
     }
@@ -553,6 +846,13 @@ impl Raster {
             held = self.tiles().iter().flatten().filter(|t| !kept.contains(&Arc::as_ptr(t))).count() as u64
                 * TILE_BYTES as u64;
         }
+        if let Some(mine) = self.beyond_tiles() {
+            let theirs = later.beyond_tiles();
+            let shared = |k: &(i32, i32), t: &Arc<Tile>| {
+                theirs.as_ref().and_then(|b| b.get(k)).is_some_and(|u| Arc::ptr_eq(t, u))
+            };
+            held += mine.iter().filter(|(k, t)| !shared(k, t)).count() as u64 * TILE_BYTES as u64;
+        }
         held
     }
 
@@ -561,7 +861,8 @@ impl Raster {
         if !self.is_unpacked() {
             return 0;
         }
-        self.tiles().iter().flatten().count() as u64 * TILE_BYTES as u64
+        let beyond = self.beyond_tiles().map_or(0, |b| b.len());
+        (self.tiles().iter().flatten().count() + beyond) as u64 * TILE_BYTES as u64
     }
 
     /// The pixel at `x`, `y` (premultiplied), clear outside the picture. As quick for a packed
@@ -580,13 +881,16 @@ impl Raster {
         };
         match &self.packed {
             None => read(&self.tiles),
-            Some(p) => with_packed_tiles(p, |tiles| read(tiles)),
+            Some(p) => with_packed_tiles(p, |tiles, _| read(tiles)),
         }
     }
 
-    /// Whether nothing is painted.
+    /// Whether nothing is painted (past the canvas either).
     pub fn is_clear(&self) -> bool {
-        *self.clear.get_or_init(|| self.tiles().iter().flatten().all(|t| t.is_clear()))
+        *self.clear.get_or_init(|| {
+            self.tiles().iter().flatten().all(|t| t.is_clear())
+                && self.beyond_tiles().is_none_or(|b| b.values().all(|t| t.is_clear()))
+        })
     }
 
     /// Clears everything.
@@ -603,6 +907,15 @@ impl Raster {
                     *slot = None;
                 }
             }
+        }
+        if self.beyond_tiles().is_some_and(|b| b.values().any(|t| t.is_clear())) {
+            self.own();
+            if let Some(b) = self.beyond.as_mut() {
+                Arc::make_mut(b).retain(|_, t| !t.is_clear());
+            }
+        }
+        if self.beyond.as_ref().is_some_and(|b| b.is_empty()) {
+            self.beyond = None;
         }
     }
 
@@ -650,49 +963,70 @@ impl Raster {
         if upper.grid() != (cols, rows) || o <= 0.0 {
             return;
         }
+        self.past_edge |= upper.past_edge;
+        let lay = |tile: &mut Tile, top: &Tile| {
+            for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
+                let sa = f32::from(s[3]) / 255.0 * o;
+                for (d, s) in d.iter_mut().zip(s) {
+                    let v = f32::from(*s) * o + f32::from(*d) * (1.0 - sa);
+                    *d = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        };
         for ty in 0..rows {
             for tx in 0..cols {
                 let Some(top) = upper.tile(tx, ty) else { continue };
                 let Some(tile) = self.tile_mut(tx, ty) else { continue };
-                for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
-                    let sa = f32::from(s[3]) / 255.0 * o;
-                    for (d, s) in d.iter_mut().zip(s) {
-                        let v = f32::from(*s) * o + f32::from(*d) * (1.0 - sa);
-                        *d = v.round().clamp(0.0, 255.0) as u8;
-                    }
-                }
+                lay(tile, &top);
+            }
+        }
+        // (and what lies past the canvas)
+        for (&(tx, ty), top) in upper.beyond_tiles().iter().flat_map(|b| b.iter()) {
+            if let Some(tile) = self.tile_mut_at(tx, ty) {
+                lay(tile, top);
             }
         }
     }
 
-    /// The painted part: its rectangle and its pixels (premultiplied, row by row); none when
-    /// nothing is painted.
+    /// The painted part, past the canvas too (its content area): its rectangle and its pixels
+    /// (premultiplied, row by row); none when nothing is painted.
     pub fn cropped(&self) -> Option<(IRect, Vec<u8>)> {
-        let r = self.painted_bounds();
-        (!r.is_empty()).then(|| (r, self.read_rect(r)))
+        let r = self.content_bounds();
+        (!r.is_empty()).then(|| (r, self.read_rect_any(r)))
     }
 
     /// Writes `pixels` (premultiplied, `width` x `height`, row by row) with their top-left corner
     /// at `x`, `y`, over what is there; the part off the picture is left out.
     pub fn paste(&mut self, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
+        let b = self.bounds();
+        self.paste_within(b, x, y, width, height, pixels);
+    }
+
+    /// As [`Raster::paste`], the part off `clip` left out.
+    fn paste_within(&mut self, clip: IRect, x: i32, y: i32, width: u32, height: u32, pixels: &[u8]) {
         if pixels.len() < (width as usize) * (height as usize) * 4 {
             return;
         }
-        let target =
-            IRect::new(x, y, x.saturating_add(width as i32), y.saturating_add(height as i32)).intersect(self.bounds());
-        for (tx, ty) in self.tiles_in(target) {
-            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
-            let part = target.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+        let target = IRect::new(x, y, x.saturating_add(width as i32), y.saturating_add(height as i32)).intersect(clip);
+        for (tx, ty) in tiles_over(target) {
+            let o = tile_rect(tx, ty);
+            let (ox, oy) = (o.x0, o.y0);
+            let part = target.intersect(o);
             // a part of only clear pixels makes no tile
             let has_ink = (part.y0..part.y1).any(|py| {
                 let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
                 let to = from + part.width() as usize * 4;
                 pixels.get(from..to).is_some_and(|row| row.iter().skip(3).step_by(4).any(|a| *a > 0))
             });
-            if !has_ink && self.tile(tx, ty).is_none() {
+            if !has_ink && self.tile_at(tx, ty).is_none() {
                 continue;
             }
-            let Some(tile) = self.tile_mut(tx, ty) else { continue };
+            // (a canvas tile the edge cuts through holding pixels past it)
+            let own = (0..self.cols as i32).contains(&tx) && (0..self.rows as i32).contains(&ty);
+            if has_ink && own && part.intersect(self.bounds()) != part {
+                self.past_edge = true;
+            }
+            let Some(tile) = self.tile_mut_at(tx, ty) else { continue };
             for py in part.y0..part.y1 {
                 let from = (((py - y) as usize) * width as usize + (part.x0 - x) as usize) * 4;
                 let to = from + part.width() as usize * 4;
@@ -721,31 +1055,22 @@ impl Raster {
 
     /// The smallest rectangle holding every painted pixel, empty when nothing is.
     pub fn painted_bounds(&self) -> IRect {
+        self.canvas_ink().intersect(self.bounds())
+    }
+
+    /// The box round the painted pixels of its own tiles, past the edge in its last tiles too.
+    fn canvas_ink(&self) -> IRect {
         let mut out = IRect::EMPTY;
         for ty in 0..self.rows {
             for tx in 0..self.cols {
                 let Some(tile) = self.tile(tx, ty) else { continue };
-                // the box round the tile's pixels with any alpha, a row at a time
-                let mut b: Option<(usize, usize, usize, usize)> = None;
-                for (y, row) in tile.px.as_chunks::<{ (TILE * 4) as usize }>().0.iter().enumerate() {
-                    let row = row.as_chunks::<4>().0;
-                    let (Some(first), Some(last)) =
-                        (row.iter().position(|p| p[3] > 0), row.iter().rposition(|p| p[3] > 0))
-                    else {
-                        continue;
-                    };
-                    b = Some(match b {
-                        None => (first, y, last, y),
-                        Some((x0, y0, x1, _)) => (x0.min(first), y0, x1.max(last), y),
-                    });
-                }
-                if let Some((x0, y0, x1, y1)) = b {
+                if let Some((x0, y0, x1, y1)) = ink_box(&tile) {
                     let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
-                    out = out.union(IRect::new(ox + x0 as i32, oy + y0 as i32, ox + x1 as i32 + 1, oy + y1 as i32 + 1));
+                    out = out.union(IRect::new(ox + x0, oy + y0, ox + x1, oy + y1));
                 }
             }
         }
-        out.intersect(self.bounds())
+        out
     }
 }
 
@@ -1073,5 +1398,106 @@ mod tests {
         assert!(!packed.is_unpacked() && crate::unpack::short_of_memory() > refusals);
         crate::memory::refuse_over_here(None);
         assert_eq!(packed.read_rect(packed.bounds()), whole);
+    }
+
+    /// Pixels past the canvas are kept within its reach (the canvas grown on every side as far as
+    /// keeps the whole within what a saved picture may hold), read, cropped, copied and compared
+    /// with the rest; what works on the canvas alone never sees them.
+    #[test]
+    fn pixels_past_the_canvas_are_kept_within_its_reach() {
+        // the reach of a canvas 1984 x 1080: 1294 each way (4572 x 3668 within 4096 x 4096 pixels)
+        let mut r = Raster::new(1984, 1080);
+        let reach = r.reach();
+        let m = -reach.x0;
+        assert_eq!((m, reach), (1294, IRect::new(-1294, -1294, 1984 + 1294, 1080 + 1294)));
+        let area = |m: u64| (1984 + 2 * m) * (1080 + 2 * m);
+        assert!(area(1294) <= MOST_CONTENT_PIXELS && area(1295) > MOST_CONTENT_PIXELS);
+        assert_eq!(Raster::new(4096, 4096).reach(), IRect::from_size(4096, 4096), "nothing past a canvas that large");
+        // a square 50 above the top, pasted keeping what falls past the canvas
+        let red = [200, 10, 10, 255].repeat(10 * 10);
+        r.paste_any(-30, -50, 10, 10, &red);
+        assert!(r.has_beyond() && !r.is_clear());
+        assert_eq!(r.pixel_at(-25, -45), [200, 10, 10, 255]);
+        assert_eq!(r.pixel_at(-25, 45), [0; 4]);
+        assert!(r.painted_bounds().is_empty() && r.tile_bounds().is_empty(), "the canvas holds nothing");
+        assert_eq!(r.content_bounds(), IRect::new(-30, -50, -20, -40));
+        assert_eq!(r.content_tile_bounds(), IRect::new(-64, -64, 0, 0));
+        assert_eq!(r.cropped(), Some((IRect::new(-30, -50, -20, -40), red.clone())));
+        assert_eq!(r.painted_bytes(), TILE_BYTES as u64);
+        // a paste on the canvas alone leaves nothing past it
+        let mut cut = Raster::new(1984, 1080);
+        cut.paste(-30, -50, 10, 10, &red);
+        assert!(!cut.has_beyond() && cut.is_clear());
+        // past the reach, nothing is kept
+        let mut far = Raster::new(1984, 1080);
+        far.paste_any(-1400, 0, 10, 10, &red);
+        assert!(far.is_clear() && far.tile_mut_at(-30, 0).is_none());
+        // copies share it until one changes; they compare with it
+        let copy = r.clone();
+        assert!(copy.shares_all(&r) && copy == r && copy.stamp() == r.stamp());
+        let mut changed = r.clone();
+        changed.paste_any(-30, -50, 1, 1, &[1, 2, 3, 255]);
+        assert!(changed != r && !changed.shares_all(&r) && changed.stamp() != r.stamp());
+        assert_eq!(r.pixel_at(-30, -50), [200, 10, 10, 255]);
+        assert_eq!(changed.bytes_beyond(&r), TILE_BYTES as u64);
+        assert_ne!(r, Raster::new(1984, 1080));
+        // laid over another picture, merged down, it stays
+        let mut lower = Raster::new(1984, 1080);
+        lower.composite_over(&r, 1.0);
+        assert_eq!(lower.pixel_at(-25, -45), [200, 10, 10, 255]);
+        // cleared tiles are let go of; cleared all, nothing is past it
+        let mut gone = r.clone();
+        gone.paste_any(-30, -50, 10, 10, &[0; 400]);
+        gone.drop_clear_tiles();
+        assert!(!gone.has_beyond() && gone.is_clear());
+        let mut lifted = r.clone();
+        lifted.clear_beyond();
+        assert!(!lifted.has_beyond() && lifted.stamp() != r.stamp());
+    }
+
+    /// Pixels just past the canvas's right and bottom edges land in its own last tiles (which the
+    /// edge cuts through): kept there, read, cropped and sampled as those past it elsewhere, left
+    /// out of what reads the canvas alone.
+    #[test]
+    fn pixels_just_past_the_edge_in_its_last_tiles_are_kept() {
+        let mut r = Raster::new(100, 70);
+        let blue = [5, 6, 200, 255].repeat(20 * 20);
+        let mut cut = r.clone();
+        cut.paste(90, 65, 20, 20, &blue);
+        assert!(!cut.has_beyond() && cut.content_bounds() == IRect::new(90, 65, 100, 70));
+        r.paste_any(90, 65, 20, 20, &blue);
+        assert!(r.has_beyond() && r.beyond_tiles().is_none(), "within its own tiles");
+        assert_eq!(r.painted_bounds(), IRect::new(90, 65, 100, 70));
+        assert_eq!(r.content_bounds(), IRect::new(90, 65, 110, 85));
+        assert_eq!(r.content_tile_bounds(), IRect::new(64, 64, 128, 128));
+        assert_eq!(r.pixel_at(105, 80), [5, 6, 200, 255]);
+        assert_eq!(r.cropped(), Some((IRect::new(90, 65, 110, 85), blue)));
+        assert_eq!(crate::transform::sample(&r, 105.5, 80.5, true), [5.0, 6.0, 200.0, 255.0]);
+        assert_eq!(crate::transform::sample(&cut, 105.5, 80.5, true), [0.0; 4]);
+    }
+
+    /// A file's picture reaching past the canvas stays packed until wanted (known to reach past it
+    /// all the same), then unpacks whole, past the canvas too, and counts every tile it holds.
+    #[test]
+    fn a_packed_picture_reaching_past_the_canvas_unpacks_whole() {
+        let (w, h) = (40u16, 30u16);
+        let px: Vec<u8> = (0..usize::from(w) * usize::from(h)).flat_map(|i| [(i % 7) as u8 * 30, 9, 9, 255]).collect();
+        let bytes = crate::texture::encode(&crate::texture::Texture { width: w, height: h, pixels: px }).unwrap();
+        let packed = Raster::packed(100, 80, PackedSource { bytes: Arc::new(bytes), at: (-20, -10), area: (40, 30) });
+        assert!(packed.has_beyond() && !packed.is_unpacked());
+        // (blue, green, red in the file)
+        assert_eq!(packed.pixel_at(-20, -10), [9, 9, 0, 255]);
+        assert_eq!(packed.pixel_at(-19, -10), [9, 9, 30, 255]);
+        assert_eq!(packed.pixel(0, 0), [9, 9, ((10 * 40 + 20) % 7) as u8 * 30, 255]);
+        assert_eq!(packed.content_bounds(), IRect::new(-20, -10, 20, 20));
+        let p = packed.packed_part().unwrap();
+        // four tiles: (-1, -1), (0, -1), (-1, 0), (0, 0)
+        assert_eq!(p.unpacked_bytes(), 4 * TILE_BYTES as u64);
+        let whole = packed.read_rect_any(packed.content_bounds());
+        assert!(p.let_go());
+        assert_eq!(packed.read_rect_any(packed.content_bounds()), whole);
+        // a picture of the canvas alone isn't past it
+        let inside = Raster::packed(100, 80, PackedSource { bytes: Arc::new(vec![]), at: (5, 5), area: (10, 10) });
+        assert!(!inside.has_beyond());
     }
 }

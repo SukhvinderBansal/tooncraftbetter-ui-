@@ -104,7 +104,7 @@ pub const MESH: u32 = 20;
 /// Picture `src` (a pixel layer's, in the space `bend` works in) bent through its warp, drawn on a
 /// picture of its size; none when nothing moves.
 pub fn bent(src: &Raster, bend: &super::bind::Bend) -> Option<Raster> {
-    let area = src.painted_bounds();
+    let area = src.content_bounds();
     let warp = bend.warp(area)?;
     let bounds = [area.x0 as f32, area.y0 as f32, area.x1 as f32, area.y1 as f32];
     let d = Distortion { warp, ..Distortion::default() };

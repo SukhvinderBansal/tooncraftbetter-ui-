@@ -699,3 +699,48 @@ fn shapes_under_a_mesh_are_worked_on_at_the_quality_s_full_size() {
         assert_eq!(alpha(r, 45, 30), 0);
     }
 }
+
+/// A ball drawn partly past the page's top (its pixels kept there) casts its whole drop shadow:
+/// the band under the edge matches the same ball on a taller page, where an effect seeing only
+/// the page's part left a white gap there.
+#[test]
+fn the_drop_shadow_of_pixels_past_the_page_falls_on_it_with_no_gap() {
+    use crate::geom::IRect;
+    // a ball 80 across, its middle 10 below the page's top: 30 of it past the page
+    let ball: Vec<u8> = (0..90 * 90)
+        .flat_map(|i| {
+            let (x, y) = ((i % 90) as f32 - 44.5, (i / 90) as f32 - 44.5);
+            if x * x + y * y <= 40.0 * 40.0 { [40, 40, 200, 255] } else { [0; 4] }
+        })
+        .collect();
+    let shadow = EffectKind::DropShadow {
+        radius: 6.0,
+        colour: Rgba::new(0.0, 0.0, 0.0, 1.0),
+        opacity: 1.0,
+        offset: Vec2::new(20.0, 30.0),
+        global: true,
+    };
+    let run = |layer: &Raster| apply(layer, std::slice::from_ref(&shadow), 4096, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    let mut kept = Raster::new(200, 200);
+    kept.paste_any(55, -35, 90, 90, &ball);
+    let mut cut = Raster::new(200, 200);
+    cut.paste(55, -35, 90, 90, &ball);
+    let mut taller = Raster::new(200, 260);
+    taller.paste(55, 25, 90, 90, &ball);
+    let (kept, cut, taller) = (run(&kept), run(&cut), run(&taller));
+    // the band under the top edge: rows 0 to 30, every column
+    let (mut worst_kept, mut worst_cut) = (0u8, 0u8);
+    for y in 0..30 {
+        for x in 0..200 {
+            let want = taller.pixel(x, y + 60)[3];
+            worst_kept = worst_kept.max(kept.pixel(x, y)[3].abs_diff(want));
+            worst_cut = worst_cut.max(cut.pixel(x, y)[3].abs_diff(want));
+        }
+    }
+    println!("the shadow's band under the edge: kept within {worst_kept} of the taller page, cut {worst_cut} off");
+    assert!(worst_kept <= 2, "{worst_kept}");
+    assert!(worst_cut >= 100, "the cut ball's shadow left a gap: {worst_cut}");
+    // past the page, the ball and its shadow are kept as well
+    assert_eq!(kept.pixel_at(100, -20)[3], 255);
+    assert!(kept.content_bounds().y0 < 0 && kept.content_bounds() != IRect::EMPTY);
+}

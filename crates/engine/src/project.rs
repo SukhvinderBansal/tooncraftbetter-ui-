@@ -161,8 +161,9 @@ impl DrawingLayer {
         self.vector.as_ref().or_else(|| self.path.as_ref().map(|p| &p.drawn))
     }
 
-    /// The box round what it shows, in its own pixels (shapes past the canvas included; a text's
-    /// box with its stroke; a symbol drawn through its clip's camera: the camera's rectangle).
+    /// The box round what it shows, in its own pixels (shapes and pixels past the canvas included;
+    /// a text's box with its stroke; a symbol drawn through its clip's camera: the camera's
+    /// rectangle).
     pub fn content_bounds(&self) -> IRect {
         if let Some(t) = &self.text {
             return t.bounds();
@@ -172,7 +173,7 @@ impl DrawingLayer {
         }
         match self.shapes() {
             Some(art) => art.bounds(),
-            None => self.pixels.painted_bounds(),
+            None => self.pixels.content_bounds(),
         }
     }
 

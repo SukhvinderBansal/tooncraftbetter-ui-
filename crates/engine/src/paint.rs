@@ -286,6 +286,33 @@ impl StrokePaint {
         self.touched
     }
 
+    /// Whether `dabs` hold stamps and every one lies wholly off the layer's canvas (its area in
+    /// its own pixels), so that none of them lays anything.
+    pub fn outside(&self, dabs: &[Dab]) -> bool {
+        let bounds = self.before.bounds();
+        let mut any = false;
+        for dab in dabs {
+            if !(dab.x.is_finite()
+                && dab.y.is_finite()
+                && dab.radius.is_finite()
+                && dab.flow > 0.0
+                && dab.opacity > 0.0)
+            {
+                continue;
+            }
+            let look = match (&self.second, dab.second) {
+                (Some((_, look, _)), true) => *look,
+                (None, true) => continue,
+                _ => self.look,
+            };
+            any = true;
+            if !IRect::around(Vec2::new(dab.x, dab.y), look.reach(dab.radius).max(0.5)).intersect(bounds).is_empty() {
+                return false;
+            }
+        }
+        any
+    }
+
     /// Adds `dabs` to the mask and returns the pixels whose coverage changed. A wet brush's stamps
     /// (those of one pen sample) are laid through the wet mix on the stroke's own picture.
     pub fn add_dabs(&mut self, dabs: &[Dab]) -> IRect {

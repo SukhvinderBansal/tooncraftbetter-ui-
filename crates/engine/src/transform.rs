@@ -18,7 +18,7 @@ use crate::keyframes::{
     Channel, FLOAT, KeyValue, Keyframes, POINT, POSITION, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y,
 };
 use crate::projfile::json::{array_at, bool_at, get, int, number};
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, tile_rect, tiles_over};
 
 /// The channels a transform's keys are kept in.
 pub const CHANNELS: [&str; 6] = [POSITION, POSITION_X, POSITION_Y, ROTATION, SCALE_X, SCALE_Y];
@@ -315,9 +315,17 @@ pub fn mapped_bounds(m: Affine, r: IRect) -> IRect {
 /// The pixel of `src` at `(x, y)` (between pixels, blended from the four nearest; or the one under
 /// it with `nearest`), premultiplied, clear off the picture.
 pub fn sample(src: &Raster, x: f32, y: f32, nearest: bool) -> [f32; 4] {
+    let beyond = src.has_beyond();
+    // (its own tiles reach a little past the canvas where its edge cuts them)
+    let (cols, rows) = src.grid();
+    let (gw, gh) = (i64::from(cols) * i64::from(TILE), i64::from(rows) * i64::from(TILE));
     let get = |ix: i64, iy: i64| -> [f32; 4] {
-        if ix < 0 || iy < 0 || ix >= i64::from(src.width()) || iy >= i64::from(src.height()) {
-            return [0.0; 4];
+        if ix < 0 || iy < 0 || ix >= gw || iy >= gh {
+            // (what lies past the canvas)
+            return match (beyond, i32::try_from(ix), i32::try_from(iy)) {
+                (true, Ok(x), Ok(y)) => src.pixel_at(x, y).map(f32::from),
+                _ => [0.0; 4],
+            };
         }
         src.pixel(ix as u32, iy as u32).map(f32::from)
     };
@@ -347,6 +355,10 @@ pub fn sample(src: &Raster, x: f32, y: f32, nearest: bool) -> [f32; 4] {
 pub fn pixel_under(src: &Raster, inv: Option<Affine>, x: f32, y: f32) -> [u8; 4] {
     let q = inv.map_or(Vec2::new(x, y), |m| m.apply(Vec2::new(x, y)));
     if !(q.x >= 0.0 && q.y >= 0.0 && q.x < src.width() as f32 && q.y < src.height() as f32) {
+        // (what lies past the canvas)
+        if src.has_beyond() && q.x.is_finite() && q.y.is_finite() && q.x.abs() < 1.0e7 && q.y.abs() < 1.0e7 {
+            return src.pixel_at(q.x.floor() as i32, q.y.floor() as i32);
+        }
         return [0; 4];
     }
     src.pixel(q.x as u32, q.y as u32)
@@ -387,22 +399,38 @@ pub fn place(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) ->
 /// with the Resizing Filter).
 pub fn place_exact(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) -> Raster {
     let mut out = Raster::new(width, height);
-    if (src.width(), src.height()) == (out.width(), out.height()) && is_identity(m) {
+    if (src.width(), src.height()) == (out.width(), out.height()) && is_identity(m) && !src.has_beyond() {
         return src.clone();
     }
-    let Some(inv) = m.inverse() else { return out };
-    let reach = mapped_bounds(m, src.tile_bounds()).intersect(out.bounds());
+    let area = out.bounds();
+    place_into(src, m, &mut out, area, nearest);
+    out
+}
+
+/// As [`place_exact`], what lands past the canvas kept as far as the picture's reach (see
+/// [`Raster::reach`]): a selection's lifted pixels dropped past the page.
+pub fn place_keeping(src: &Raster, m: Affine, width: u32, height: u32, nearest: bool) -> Raster {
+    let mut out = Raster::new(width, height);
+    let area = out.reach();
+    place_into(src, m, &mut out, area, nearest);
+    out
+}
+
+/// `src` drawn through `m` into `out` (clear) within `area`.
+fn place_into(src: &Raster, m: Affine, out: &mut Raster, area: IRect, nearest: bool) {
+    let Some(inv) = m.inverse() else { return };
+    let reach = mapped_bounds(m, src.content_tile_bounds()).intersect(area);
     if reach.is_empty() {
-        return out;
+        return;
     }
     let mut block = vec![0u8; (TILE * TILE * 4) as usize];
-    for (tx, ty) in out.tiles_in(reach) {
-        let (ox, oy) = (tx * TILE, ty * TILE);
+    for (tx, ty) in tiles_over(reach) {
+        let o = tile_rect(tx, ty);
         let mut ink = false;
         for (i, px) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (x, y) = (ox + i as u32 % TILE, oy + i as u32 / TILE);
+            let (x, y) = (o.x0 + (i as u32 % TILE) as i32, o.y0 + (i as u32 / TILE) as i32);
             *px = [0; 4];
-            if x >= out.width() || y >= out.height() {
+            if x < area.x0 || y < area.y0 || x >= area.x1 || y >= area.y1 {
                 continue;
             }
             let q = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
@@ -412,11 +440,13 @@ pub fn place_exact(src: &Raster, m: Affine, width: u32, height: u32, nearest: bo
                 ink |= px[3] > 0;
             }
         }
-        if ink && let Some(tile) = out.tile_mut(tx, ty) {
+        if ink && let Some(tile) = out.tile_mut_at(tx, ty) {
             tile.px.copy_from_slice(&block);
+            if o.intersect(out.bounds()) != o && area.intersect(out.bounds()) != area {
+                out.mark_past_edge();
+            }
         }
     }
-    out
 }
 
 #[cfg(test)]

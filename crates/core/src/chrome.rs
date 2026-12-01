@@ -510,6 +510,8 @@ pub const PANEL_ROW: f32 = 50.0;
 pub const NOTICE_HOLD: f32 = 0.5;
 pub const NOTICE_SECONDS: f32 = 2.0;
 pub const STEP_NOTICE_FADE: f32 = 0.5;
+/// A stroke wholly past its layer's area: its notice fades over this.
+pub const OUTSIDE_NOTICE_FADE: f32 = 0.5;
 pub const NOTICE_Y: f32 = 25.0;
 pub const NOTICE_HEIGHT: f32 = 30.0;
 pub const NOTICE_RADIUS: f32 = 10.0;

@@ -8,7 +8,7 @@ use crate::distort::{Distortion, place_mesh};
 use crate::geom::{Affine, IRect, Vec2};
 use crate::project::Id;
 use crate::raster::{Raster, TILE};
-use crate::transform::{Transform, place_exact};
+use crate::transform::{Transform, place_exact, place_keeping};
 
 /// How lifted pixels are resampled when they are dropped moved, turned or scaled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +41,9 @@ pub struct Lift {
     pub transform: Transform,
     /// The box's perspective and warp, before the transform.
     pub distortion: Distortion,
+    /// Whether a selection lifted them: moved (not bent), they are dropped as far past the canvas
+    /// as they go (the layer's reach); else, as when bent, within the canvas.
+    pub selected: bool,
 }
 
 /// A bent box is drawn as this many quads across and down.
@@ -54,6 +57,8 @@ impl Lift {
         let mut rest = Raster::new(pixels.width(), pixels.height());
         if let Some(mask) = mask {
             rest = pixels.clone();
+            // (a selection lies on the canvas: what lies past it stays)
+            lifted.clear_beyond();
             let (cols, rows) = pixels.grid();
             for ty in 0..rows {
                 for tx in 0..cols {
@@ -92,6 +97,7 @@ impl Lift {
             bounds,
             transform: Transform::still_at(middle),
             distortion: Distortion::default(),
+            selected: mask.is_some(),
         })
     }
 
@@ -124,6 +130,9 @@ impl Lift {
             return self.pixels.clone();
         }
         if self.distortion.is_flat() {
+            if self.selected {
+                return place_keeping(&self.pixels, self.matrix(), w, h, filter.nearest());
+            }
             return place_exact(&self.pixels, self.matrix(), w, h, filter.nearest());
         }
         let (m, d, b) = (self.matrix(), self.distortion, self.bounds);
@@ -290,5 +299,37 @@ mod tests {
         assert_eq!(near.pixel(10, 10)[3] + near.pixel(11, 10)[3], 255);
         assert_eq!(blend.pixel(10, 10), [100, 0, 0, 128]);
         assert_eq!(blend.pixel(11, 10), [100, 0, 0, 128]);
+    }
+
+    /// A selection's pixels dropped past the page are kept there (as far as the layer reaches),
+    /// so a square moved to 50 above the top comes back when its layer is moved down; lifted
+    /// without a selection (the whole layer), they keep to the canvas.
+    #[test]
+    fn a_selections_pixels_dropped_past_the_page_are_kept() {
+        let mut layer = Raster::new(200, 100);
+        paint(&mut layer, 20, 20, 30, 30, RED);
+        let mut mask = Raster::new(200, 100);
+        paint(&mut mask, 10, 10, 40, 40, [0, 0, 0, 255]);
+        let mut lift = Lift::take(7, &layer, Some(&mask)).unwrap();
+        lift.transform.position = lift.transform.position + Vec2::new(0.0, -70.0);
+        let dropped = lift.dropped(ResizingFilter::Nearest);
+        assert!(dropped.has_beyond());
+        assert_eq!(dropped.content_bounds(), IRect::new(20, -50, 30, -40));
+        assert_eq!((dropped.pixel_at(25, -45), dropped.pixel_at(25, 25)), (RED, [0; 4]));
+        // the layer moved 60 down: the square shows on the page at 10..20
+        let shown = crate::transform::place(&dropped, Affine::translate(Vec2::new(0.0, 60.0)), 200, 100, true);
+        assert_eq!(shown.painted_bounds(), IRect::new(20, 10, 30, 20));
+        assert_eq!(shown.pixel(25, 15), RED);
+        // a selection covers nothing past the page: lifting under it again, that stays as it is
+        assert!(Lift::take(7, &dropped, Some(&mask)).is_none());
+        let mut more = dropped.clone();
+        paint(&mut more, 20, 20, 30, 30, BLUE);
+        let again = Lift::take(7, &more, Some(&mask)).unwrap();
+        assert_eq!((again.rest.pixel_at(25, -45), again.pixels.pixel_at(25, -45)), (RED, [0; 4]));
+        // the whole layer lifted and moved up keeps to the canvas
+        let mut whole = Lift::take(7, &layer, None).unwrap();
+        whole.transform.position = whole.transform.position + Vec2::new(0.0, -70.0);
+        let cut = whole.dropped(ResizingFilter::Nearest);
+        assert!(!cut.has_beyond() && cut.is_clear());
     }
 }

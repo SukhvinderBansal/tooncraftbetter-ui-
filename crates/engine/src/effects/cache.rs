@@ -158,7 +158,7 @@ fn items_bounds(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> IRect {
     fn walk(items: &[Layered<Shown<'_>>], out: &mut IRect) {
         for item in items {
             match item {
-                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(*m, r.painted_bounds())),
+                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(*m, r.content_bounds())),
                 Layered::Masked { base, members, .. } => {
                     walk(base, out);
                     walk(members, out);

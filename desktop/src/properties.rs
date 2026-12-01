@@ -61,11 +61,95 @@ struct Held {
     last: egui::Pos2,
 }
 
+/// A press in the Properties panel's cards, kept between frames (in egui's memory, so the sliders
+/// drawn inside read it): where it went down and was last, the way it goes (the core's
+/// `slider_drag`: up or down scrolls the cards while they don't all show, across is a slider's)
+/// and whether a control took it at once (a slider's knob, an effect's row: never a scroll then).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PanelPress {
+    start: egui::Pos2,
+    last: egui::Pos2,
+    way: k::SliderDrag,
+    taken: bool,
+}
+
+fn panel_press_id() -> egui::Id {
+    egui::Id::unique("properties panel press")
+}
+
+/// The press under way in the cards, if one began there.
+fn panel_press(ui: &Ui) -> Option<PanelPress> {
+    ui.ctx().data(|d| d.get_temp(panel_press_id()))
+}
+
+/// A control in the cards took the press under way at once: the cards don't scroll with it.
+pub(crate) fn claim_panel_press(ui: &Ui) {
+    ui.ctx().data_mut(|d| {
+        if let Some(mut p) = d.get_temp::<PanelPress>(panel_press_id()) {
+            p.taken = true;
+            d.insert_temp(panel_press_id(), p);
+        }
+    });
+}
+
+/// Scrolls the cards (`scroll` of them, `content` tall in a `window` showing `visible` of it) by a
+/// press that goes up or down past the core's distance from anywhere no control took at once;
+/// `free`, nothing (a menu, a popover) lies over them. Returns the scroll.
+fn drag_cards(ui: &Ui, window: Rect, scroll: f32, (content, visible): (f32, f32), free: bool) -> f32 {
+    let (pressed, down, released, at) = ui.input(|i| {
+        (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos())
+    });
+    let mut press = panel_press(ui);
+    if pressed {
+        press = at.filter(|p| free && window.contains(*p) && ui.rect_contains_pointer(window)).map(|p| PanelPress {
+            start: p,
+            last: p,
+            way: k::SliderDrag::Undecided,
+            taken: false,
+        });
+    }
+    let mut scroll = scroll;
+    if let Some(p) = press.as_mut()
+        && let Some(q) = at
+        && !p.taken
+    {
+        if p.way == k::SliderDrag::Undecided {
+            p.way = k::slider_drag(q.x - p.start.x, q.y - p.start.y, content > visible + 0.5);
+        }
+        if p.way == k::SliderDrag::Scroll {
+            scroll = chrome::scroll_within(scroll - (q.y - p.last.y), content, visible);
+        }
+        p.last = q;
+    }
+    // kept through the frame it is let go in (a tap's slider reads it), then gone
+    if !down && !released {
+        press = None;
+    }
+    ui.ctx().data_mut(|d| match press {
+        Some(p) => {
+            d.insert_temp(panel_press_id(), p);
+        }
+        None => d.remove::<PanelPress>(panel_press_id()),
+    });
+    scroll
+}
+
+/// The way a press from `from`, now at `at`, goes: the panel's when it began in the cards, else
+/// told the same way with nothing to scroll.
+fn press_way(ui: &Ui, from: egui::Pos2, at: egui::Pos2) -> k::SliderDrag {
+    match panel_press(ui) {
+        Some(p) => p.way,
+        None => k::slider_drag(at.x - from.x, at.y - from.y, false),
+    }
+}
+
 /// A slider row: its label and value over the track and knob (filled from `from`, 0..1 of the
 /// range, to the value `t`). Returns where a touch set it (0..1). A press on the knob holds it where
-/// it was taken, one elsewhere jumps it to the pointer (the core's rule; the panel here has no drag
-/// of its own to hand an up-or-down drag to); held, the knob grows, moves finer the further the
-/// pointer goes up or down, and the value of the lift's last moment is dropped (the core's).
+/// it was taken (the core's rule); one elsewhere goes the way it moves: across, the knob jumps to the
+/// pointer and follows it; up or down, the cards scroll and the value stays (while they don't all
+/// show); let go before either, it was a tap and the knob jumps there. Held, the knob grows, moves
+/// finer the further the pointer goes up or down, and the value of the lift's last moment is
+/// dropped (the core's).
 pub(crate) fn slider_row(
     ui: &mut Ui,
     r: Rect,
@@ -96,17 +180,49 @@ pub(crate) fn slider_row(
     let down = response.is_pointer_button_down_on();
     let held_key = id.with("held");
     let let_go_key = id.with("let go");
+    let origin_key = id.with("pressed at");
     let mut held: Option<Held> = ui.ctx().memory_mut(|m| m.data.get_temp(held_key));
     let mut out = None;
-    if down && held.is_none() {
-        // the press: the knob taken where it was, or jumped to the pointer
-        let origin = ui.input(|i| i.pointer.press_origin()).or(at);
-        if let Some(o) = origin {
-            let taken = k::slider_press(r.width(), t, o.x - r.left(), o.y - middle).unwrap_or(0.0);
-            let start = k::slider_value_held(r.width(), o.x - r.left(), taken);
-            held = Some(Held { grip: slider_grip(start, taken, now), since: now, last: o });
-            out = Some(start);
+    // where the press on it went down (kept through the frame it is let go in)
+    let origin = match ui.input(|i| i.pointer.press_origin()).filter(|_| down) {
+        Some(o) => {
+            ui.ctx().memory_mut(|m| m.data.insert_temp(origin_key, o));
+            Some(o)
         }
+        None => ui.ctx().memory_mut(|m| m.data.remove_temp::<egui::Pos2>(origin_key)),
+    };
+    if down
+        && held.is_none()
+        && let Some(o) = origin.or(at)
+    {
+        match k::slider_press(r.width(), t, o.x - r.left(), o.y - middle) {
+            // on the knob: taken at once, held where it was taken (or jumped to, close by)
+            Some(taken) => {
+                let start = k::slider_value_held(r.width(), o.x - r.left(), taken);
+                held = Some(Held { grip: slider_grip(start, taken, now), since: now, last: o });
+                out = Some(start);
+                claim_panel_press(ui);
+            }
+            // away from it: once it goes across, the knob jumps to the pointer and follows it
+            None => {
+                if let Some(q) = at
+                    && press_way(ui, o, q) == k::SliderDrag::Slider
+                {
+                    let start = k::slider_value_at(r.width(), q.x - r.left());
+                    held = Some(Held { grip: slider_grip(start, 0.0, now), since: now, last: q });
+                    out = Some(start);
+                    claim_panel_press(ui);
+                }
+            }
+        }
+    }
+    // let go away from the knob before its way was told: a tap, the knob jumps there
+    if held.is_none()
+        && !down
+        && let (Some(o), Some(q)) = (origin, at)
+        && press_way(ui, o, q) == k::SliderDrag::Undecided
+    {
+        out = Some(k::slider_value_at(r.width(), q.x - r.left()));
     }
     if let Some(h) = held.as_mut() {
         if down {
@@ -812,6 +928,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
         scroll = chrome::scroll_within(scroll - wheel, state.properties_content, visible);
     }
+    // or dragged up or down (a finger's way on a touch screen)
+    let free = state.popover.is_none()
+        && state.effect_menu.is_none()
+        && state.layer_menu.is_none()
+        && state.add_menu.is_none()
+        && state.paste_menu.is_none();
+    scroll = drag_cards(ui, window, scroll, (state.properties_content, visible), free);
     state.properties_scroll = scroll;
     let mut column = ui.new_child(egui::UiBuilder::new().id_salt("properties cards").max_rect(window));
     column.set_clip_rect(window.intersect(ui.clip_rect()));

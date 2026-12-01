@@ -1977,6 +1977,93 @@ fn a_click_beside_an_open_menu_only_closes_it_even_on_the_spot_that_opened_it() 
 }
 
 #[test]
+fn the_properties_cards_scroll_when_dragged_up_or_down_and_their_controls_keep_their_values() {
+    let ctx = context();
+    let session = Session::new();
+    for kind in [100, 101, 128] {
+        session.add_effect(false, kind);
+    }
+    session.select_effect(None);
+    let mut state = UiState::default();
+    state.properties_open = true;
+    let screen = (1440.0, 600.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    for _ in 0..8 {
+        if session.quick_guide(screen.0, screen.1).is_none() {
+            break;
+        }
+        session.quick_guide_skip();
+    }
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let track = |ctx: &egui::Context, state: &mut UiState| {
+        let shapes = painted(ctx, screen, |ui| ui::editor(ui, &session, state));
+        rects_in(&shapes, ui::c(ui::theme().card_track))
+            .into_iter()
+            .map(|(_, r)| r)
+            .find(|r| r.left() > 1000.0 && r.top() > 60.0)
+    };
+    let opacity = |s: &Session| s.drawing_layer_opacity().unwrap_or(-1.0);
+    let before = opacity(&session);
+    assert_eq!(before, 1.0);
+    // dragged up from the Opacity track, away from its knob (at the right end), in six steps of 7:
+    // once the way is told (14 from the press), the cards follow the pointer up, the opacity
+    // stays
+    let t = track(&ctx, &mut state).expect("the opacity slider");
+    let from = egui::pos2(t.left() + 30.0, t.center().y);
+    feed_at(&ctx, screen, drag_events(from, from - egui::vec2(0.0, 42.0)), |ui| ui::editor(ui, &session, &mut state));
+    let scrolled = state.properties_scroll;
+    assert!((scrolled - 35.0).abs() < 1.0, "{scrolled}");
+    assert_eq!(opacity(&session), before);
+    // across from the same place: the knob jumps to the pointer and follows it
+    let t = track(&ctx, &mut state).expect("the opacity slider");
+    let from = egui::pos2(t.left() + 30.0, t.center().y);
+    feed_at(&ctx, screen, drag_events(from, from + egui::vec2(60.0, 4.0)), |ui| ui::editor(ui, &session, &mut state));
+    let moved = opacity(&session);
+    assert!(moved < 0.5, "{moved}");
+    assert_eq!(state.properties_scroll, scrolled);
+    // a tap away from the knob: it jumps there
+    let t = track(&ctx, &mut state).expect("the opacity slider");
+    feed_at(&ctx, screen, click_at(egui::pos2(t.right() - 20.0, t.center().y)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert!(opacity(&session) > 0.85, "{}", opacity(&session));
+    // scrolled to the end (the Transform card in view), then dragged down 30 from one of its fields
+    // (steps of 5, told at 10): the cards scroll back 25, the field isn't typed into
+    let wheel = |at: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -2000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    feed_at(&ctx, screen, wheel(egui::pos2(1250.0, 220.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
+    let most = state.properties_scroll;
+    assert!(most > scrolled, "{most}");
+    let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
+    let fill = ui::c(ui::theme().field);
+    let field = shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == fill && s.clip_rect.contains_rect(r.rect) && r.rect.left() > 1000.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .next()
+        .expect("a Transform field in view");
+    let from = field.center();
+    feed_at(&ctx, screen, drag_events(from, from + egui::vec2(0.0, 30.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert!((state.properties_scroll - (most - 25.0)).abs() < 1.0, "{} from {most}", state.properties_scroll);
+    assert!(state.transform_edit.is_none());
+}
+
+#[test]
 fn the_settings_and_library_sheets_stay_through_a_click_above_them_and_close_pulled_down() {
     let ctx = context();
     let screen = (1440.0, 900.0);

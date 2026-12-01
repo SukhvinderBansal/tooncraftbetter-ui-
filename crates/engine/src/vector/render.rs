@@ -3,7 +3,7 @@
 
 use crate::colour::Rgba;
 use crate::geom::IRect;
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, tiles_over};
 use crate::vector::scan::Coverage;
 
 /// How a filled outline goes onto the picture.
@@ -16,24 +16,35 @@ pub enum Lay {
     Erase,
 }
 
+/// Where coverage `cov` is laid on `target`: as far as the picture reaches (past its canvas only
+/// where the coverage was worked out there; see [`Raster::reach`]), marked as reaching past it
+/// when it does.
+fn laid_area(target: &mut Raster, cov: &Coverage) -> IRect {
+    let rect = cov.rect.intersect(target.reach());
+    if !rect.is_empty() && rect.intersect(target.bounds()) != rect {
+        target.mark_past_edge();
+    }
+    rect
+}
+
 /// Lays `colour` (straight alpha) onto `target` as far as `cov` covers each pixel.
 pub fn lay(target: &mut Raster, cov: &Coverage, colour: Rgba, how: Lay) {
-    let rect = cov.rect.intersect(IRect::from_size(target.width(), target.height()));
+    let rect = laid_area(target, cov);
     if rect.is_empty() {
         return;
     }
     let c = colour.clamped();
-    let tiles: Vec<(u32, u32)> = target.tiles_in(rect).collect();
+    let tiles: Vec<(i32, i32)> = tiles_over(rect).collect();
     for (tx, ty) in tiles {
-        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let (ox, oy) = (tx * TILE as i32, ty * TILE as i32);
         let area = rect.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
         if area.is_empty() {
             continue;
         }
-        if how == Lay::Erase && target.tile(tx, ty).is_none() {
+        if how == Lay::Erase && target.tile_at(tx, ty).is_none() {
             continue;
         }
-        let Some(tile) = target.tile_mut(tx, ty) else { continue };
+        let Some(tile) = target.tile_mut_at(tx, ty) else { continue };
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
                 let k = cov.at(x, y);
@@ -67,18 +78,18 @@ pub fn lay(target: &mut Raster, cov: &Coverage, colour: Rgba, how: Lay) {
 /// Lays the colour `colour_of` gives each pixel (straight alpha) onto `target` over what is
 /// there, as far as `cov` covers it.
 pub fn lay_by(target: &mut Raster, cov: &Coverage, colour_of: impl Fn(i32, i32) -> Rgba) {
-    let rect = cov.rect.intersect(IRect::from_size(target.width(), target.height()));
+    let rect = laid_area(target, cov);
     if rect.is_empty() {
         return;
     }
-    let tiles: Vec<(u32, u32)> = target.tiles_in(rect).collect();
+    let tiles: Vec<(i32, i32)> = tiles_over(rect).collect();
     for (tx, ty) in tiles {
-        let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
+        let (ox, oy) = (tx * TILE as i32, ty * TILE as i32);
         let area = rect.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
         if area.is_empty() {
             continue;
         }
-        let Some(tile) = target.tile_mut(tx, ty) else { continue };
+        let Some(tile) = target.tile_mut_at(tx, ty) else { continue };
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
                 let k = cov.at(x, y);

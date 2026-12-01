@@ -285,7 +285,7 @@ impl DrawingLayer {
     pub fn redraw(&mut self) {
         let (w, h) = (self.pixels.width(), self.pixels.height());
         if let Some(art) = &self.vector {
-            self.pixels = art.render(w, h);
+            self.pixels = art.render_reaching(w, h);
         } else if let Some(p) = self.path.as_mut() {
             self.pixels = p.draw(&self.keyframes, p.drawn_at, w, h);
         } else if let Some(t) = self.text.as_mut() {

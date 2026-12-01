@@ -1603,7 +1603,9 @@ impl Reader {
         // gigabytes), and again whenever it was let go of to keep within the memory's budget
         let shared = l.vector.clone().map(std::sync::Arc::new);
         if let Some(art) = shared.clone() {
-            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, std::sync::Arc::new(move |w, h| art.render(w, h)));
+            let past = art.reaches_past(self.canvas.0, self.canvas.1);
+            let draw = std::sync::Arc::new(move |w, h| art.render_reaching(w, h));
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, draw);
         }
         if named {
             let snap = Snap::Pixel {
@@ -1680,7 +1682,9 @@ impl Reader {
         if let Some(p) = l.path.as_mut() {
             p.drawn = crate::vector::VectorArt { shapes: vec![p.shape_at(&l.keyframes, p.drawn_at)] };
             let shown = std::sync::Arc::new(p.drawn.clone());
-            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, std::sync::Arc::new(move |w, h| shown.render(w, h)));
+            let past = shown.reaches_past(self.canvas.0, self.canvas.1);
+            let draw = std::sync::Arc::new(move |w, h| shown.render_reaching(w, h));
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, past, draw);
         }
         if named {
             let snap = Snap::Path {

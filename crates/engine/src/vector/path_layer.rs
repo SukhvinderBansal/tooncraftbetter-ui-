@@ -356,7 +356,7 @@ impl PathArt {
     pub fn draw(&mut self, keys: &Keyframes, local: i64, width: u32, height: u32) -> Raster {
         self.drawn = VectorArt { shapes: vec![self.shape_at(keys, local)] };
         self.drawn_at = local;
-        self.drawn.render(width, height)
+        self.drawn.render_reaching(width, height)
     }
 
     /// The pixels what it drew last can touch.
@@ -974,6 +974,95 @@ mod tests {
         let c = trimmed(&curve, 0.0, 0.5).unwrap();
         assert_eq!(c.points[1].at, Vec2::new(50.0, 30.0));
         assert_eq!(c.points[0].outward, Some(Vec2::new(0.0, 20.0)));
+    }
+
+    /// `sub` scaled by `k` and moved by `d`.
+    fn placed(sub: &Subpath, k: f32, d: Vec2) -> Subpath {
+        let m = |p: Vec2| Vec2::new(p.x * k + d.x, p.y * k + d.y);
+        let points =
+            sub.points.iter().map(|p| PathPoint { at: m(p.at), inward: p.inward.map(m), outward: p.outward.map(m) });
+        Subpath { points: points.collect(), closed: sub.closed }
+    }
+
+    /// A path layer of `sub` filled black (with `stroke` units of red stroke) on a canvas `w` × `h`,
+    /// its picture drawn as the app draws it.
+    fn shape_layer(sub: Subpath, stroke: f32, (w, h): (u32, u32)) -> crate::project::DrawingLayer {
+        let mut p = crate::project::Project::new("t", w, h, 24);
+        let mut l = p.new_drawing_layer("Shape 1");
+        l.pixels = Raster::new(w, h);
+        l.path = Some(PathArt {
+            shape: VectorShape {
+                subpaths: vec![sub],
+                fill: Paint::Colour(Rgba::BLACK),
+                stroke: if stroke > 0.0 { Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0)) } else { Paint::None },
+                stroke_width: stroke,
+                ..VectorShape::default()
+            },
+            ..PathArt::default()
+        });
+        l.redraw();
+        l
+    }
+
+    /// A triangle (its point past its box's top, as Add Shape makes it), a star and a thin spike, at
+    /// several sizes and places (past the canvas's top and left, inside it, past its bottom and
+    /// right, stroked and not), are drawn whole as their layer's picture: every pixel past the
+    /// canvas as the same shape drawn well inside a larger canvas has it (within one step of
+    /// coverage), and the Layers panel's thumbnail the same as that one's.
+    #[test]
+    fn a_shape_reaching_past_its_canvas_is_drawn_whole_matching_its_thumbnail() {
+        use crate::vector::presets::Preset;
+        let canvas = (400u32, 300u32);
+        // the room the larger canvas leaves round the smaller (a power of two: coordinates moved
+        // by it keep their fractions)
+        let room = 512.0;
+        let big = (canvas.0 + 2 * room as u32, canvas.1 + 2 * room as u32);
+        let spike = Subpath::polygon(&[Vec2::new(50.0, -160.0), Vec2::new(53.0, 60.0), Vec2::new(47.0, 60.0)]);
+        let shapes = [("triangle", Preset::Triangle.path().0), ("star", Preset::Star.path().0), ("spike", spike)];
+        let mut cut_before = 0;
+        for (name, sub) in &shapes {
+            for k in [0.5, 1.7, 3.1] {
+                for d in
+                    [Vec2::new(-40.0, -30.0), Vec2::new(12.5, -3.0), Vec2::new(120.0, 80.0), Vec2::new(330.0, 250.0)]
+                {
+                    for stroke in [0.0, 9.0] {
+                        let what = format!("{name} ×{k} at {d:?}, stroke {stroke}");
+                        let l = shape_layer(placed(sub, k, d), stroke, canvas);
+                        let reference = shape_layer(placed(sub, k, d + Vec2::new(room, room)), stroke, big);
+                        let art = l.path.as_ref().unwrap().drawn.bounds();
+                        // what the shape covers, past the canvas too: as drawn inside the larger one
+                        let mut worst = 0;
+                        for y in art.y0..art.y1 {
+                            for x in art.x0..art.x1 {
+                                let got = l.pixels.pixel_at(x, y);
+                                let want = reference.pixels.pixel_at(x + room as i32, y + room as i32);
+                                let diff = got.iter().zip(want).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0);
+                                worst = worst.max(diff);
+                                if want[3] > 0 && got[3] == 0 {
+                                    cut_before += 1;
+                                }
+                            }
+                        }
+                        assert!(worst <= 1, "{what}: off by {worst}");
+                        let painted = l.pixels.content_bounds();
+                        let whole = reference.pixels.content_bounds();
+                        let moved = IRect::new(
+                            whole.x0 - room as i32,
+                            whole.y0 - room as i32,
+                            whole.x1 - room as i32,
+                            whole.y1 - room as i32,
+                        );
+                        assert_eq!(painted, moved, "{what}: the picture's painted part");
+                        // the thumbnail shows it whole, as the reference's
+                        let a = crate::thumbnail::render_layer(&l, 48, 48);
+                        let b = crate::thumbnail::render_layer(&reference, 48, 48);
+                        let off = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+                        assert!(off <= 2, "{what}: the thumbnail off by {off}");
+                    }
+                }
+            }
+        }
+        assert_eq!(cut_before, 0);
     }
 
     #[test]

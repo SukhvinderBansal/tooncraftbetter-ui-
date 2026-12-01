@@ -392,6 +392,26 @@ mod tests {
         assert_eq!(e.selected_drawing_layer(), 2);
     }
 
+    /// Add Shape's triangle has its point above its box's top (its middle on the box's): in the
+    /// layer's own space that is past the canvas's top, and its picture still holds it, as far up as
+    /// the shape goes (the tester's flat-topped triangle). A star and a heart likewise.
+    #[test]
+    fn a_shape_added_keeps_its_points_past_the_layers_canvas() {
+        for preset in [ShapePreset::Triangle, ShapePreset::Star, ShapePreset::Heart] {
+            let mut e = editor();
+            assert!(e.add_shape(preset));
+            let l = &e.current_drawing().unwrap().layers[0];
+            let art = l.path.as_ref().unwrap().drawn.bounds();
+            let painted = l.pixels.content_bounds();
+            if preset == ShapePreset::Triangle {
+                assert!(art.y0 < 0, "{art:?}");
+            }
+            // the picture reaches the shape's top and left (within its edge's anti-aliasing)
+            assert!(painted.y0 <= art.y0 + 2 && painted.x0 <= art.x0 + 2, "{preset:?}: {painted:?} in {art:?}");
+            assert!(painted.y1 >= art.y1 - 2 && painted.x1 >= art.x1 - 2, "{preset:?}: {painted:?} in {art:?}");
+        }
+    }
+
     #[test]
     fn create_vector_groups_wraps_a_top_level_shape_in_an_open_group() {
         let mut e = editor();

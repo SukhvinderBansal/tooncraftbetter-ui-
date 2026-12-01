@@ -107,7 +107,8 @@ impl VectorStroke {
             VectorKind::Line => {
                 self.points.extend(dabs.iter().map(|d| Vec2::new(d.x, d.y)));
                 let mut shown = self.base.clone();
-                self.line(&self.points).draw(&mut shown);
+                let clip = shown.reach();
+                self.line(&self.points).draw_within(&mut shown, clip);
                 *layer = shown;
             }
             VectorKind::Shape | VectorKind::Erase => {

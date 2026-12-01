@@ -2462,6 +2462,33 @@ fn path_layers_and_vector_groups_round_trip() {
     assert_eq!(changed[0], rec[0]);
 }
 
+/// A path layer whose shape reaches past its canvas (a point past the top left) is read back
+/// with its picture whole: drawn when first shown, past the canvas as it was drawn before saving.
+#[test]
+fn a_path_layer_reaching_past_its_canvas_reads_back_drawn_whole() {
+    let (mut p, state) = path_sample();
+    let l = p.scenes[0].layers[1].drawings[0].layers.iter_mut().find(|l| l.name == "Shape 2").unwrap();
+    if let Some(art) = l.path.as_mut() {
+        for point in art.shape.subpaths.iter_mut().flat_map(|s| s.points.iter_mut()).take(1) {
+            point.at = crate::geom::Vec2::new(-30.0, -45.0);
+        }
+    }
+    l.redraw();
+    let drawn = l.clone();
+    let art = drawn.path.as_ref().unwrap().drawn.bounds();
+    assert!(art.x0 < 0 && art.y0 < 0, "{art:?}");
+    let painted = drawn.pixels.content_bounds();
+    assert!(painted.x0 < -10 && painted.y0 < -10, "drawn past the canvas: {painted:?}");
+    let back = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    let l = path_layers(&back.project).into_iter().find(|l| l.name == "Shape 2").unwrap();
+    assert!(l.pixels.has_beyond());
+    for y in art.y0..art.y1 {
+        for x in art.x0..art.x1 {
+            assert_eq!(l.pixels.pixel_at(x, y), drawn.pixels.pixel_at(x, y), "({x}, {y})");
+        }
+    }
+}
+
 #[test]
 fn a_keyed_path_layer_shows_each_frame_as_its_keys_say() {
     let (p, _) = path_sample();

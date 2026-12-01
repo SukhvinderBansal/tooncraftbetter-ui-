@@ -308,7 +308,11 @@ impl VectorShape {
 
     /// Lays the shape onto `target`.
     pub fn draw(&self, target: &mut Raster) {
-        let clip = IRect::from_size(target.width(), target.height());
+        self.draw_within(target, IRect::from_size(target.width(), target.height()));
+    }
+
+    /// As [`VectorShape::draw`], within `clip` (past the picture's canvas as far as it reaches).
+    pub fn draw_within(&self, target: &mut Raster, clip: IRect) {
         let cut = self.has_stroke() && self.align != StrokeAlign::Center;
         let fill_cov = (self.has_fill() || cut).then(|| coverage(&self.fill_outlines(), FillRule::EvenOdd, clip));
         if let Some(cov) = fill_cov.as_ref().filter(|_| self.has_fill()) {
@@ -536,6 +540,24 @@ impl VectorArt {
             s.draw(&mut r);
         }
         r
+    }
+
+    /// The shapes drawn as a layer's picture `width` × `height`: whole, past its canvas too as far
+    /// as the picture reaches (see [`Raster::reach`]), so that a corner, a point or a stroke past
+    /// the canvas's edge in the layer's own space still shows where its transform puts it.
+    pub fn render_reaching(&self, width: u32, height: u32) -> Raster {
+        let mut r = Raster::new(width, height);
+        let clip = r.reach();
+        for s in &self.shapes {
+            s.draw_within(&mut r, clip);
+        }
+        r
+    }
+
+    /// Whether the shapes reach past a canvas `width` × `height`.
+    pub fn reaches_past(&self, width: u32, height: u32) -> bool {
+        let b = self.bounds();
+        !b.is_empty() && b.intersect(IRect::from_size(width, height)) != b
     }
 
     /// The topmost shape under canvas point `at` (within `slack` of a stroke or edge).

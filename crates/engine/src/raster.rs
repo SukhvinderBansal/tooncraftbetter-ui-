@@ -487,10 +487,13 @@ impl Raster {
     /// A picture of `width` × `height` that `draw` makes the first time its pixels are wanted
     /// (and again whenever it was let go of to keep within the memory's budget: see
     /// [`crate::unpack`]): a vector layer's art, drawn only when it is shown. It counts as painted
-    /// without being drawn.
-    pub fn drawn(width: u32, height: u32, draw: Draw) -> Raster {
+    /// without being drawn. `reaches_past`: what it draws may lie past the canvas (it is then
+    /// placed as far as it reaches, as one painted there is).
+    pub fn drawn(width: u32, height: u32, reaches_past: bool, draw: Draw) -> Raster {
         let mut r = Raster::new(width, height);
-        r.packed = Some(Arc::new(Packed::new(Source::Drawn(draw), (r.width, r.height))));
+        let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height));
+        p.reaches_past = reaches_past;
+        r.packed = Some(Arc::new(p));
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
         r
@@ -1289,6 +1292,7 @@ mod tests {
         let r = Raster::drawn(
             200,
             100,
+            false,
             Arc::new(move |w, h| {
                 counted.fetch_add(1, Ordering::Relaxed);
                 let mut out = Raster::new(w, h);

@@ -3,8 +3,9 @@
 //! replay_recorded_strokes -- --ignored`. A job names a brush (a brush file's JSON), its size,
 //! strength and colour, what it does (paint, erase or smudge), pictures to take in for it (raw grey
 //! files), the layer it starts from (raw premultiplied RGBA, the canvas's size), and its strokes:
-//! each a list of `[x, y, pressure, milliseconds]` samples in canvas pixels. The layer it leaves is
-//! written as raw premultiplied RGBA. Several jobs may be listed, separated by `;`.
+//! each a list of `[x, y, pressure, milliseconds]` samples in canvas pixels, with the way the pen
+//! points (`orientation`, radians, 0 toward the top). The layer it leaves is written as raw
+//! premultiplied RGBA. Several jobs may be listed, separated by `;`.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +55,8 @@ fn run(job_path: &Path) {
     let seed = num(&job, "seed", 1.0) as u64;
     // the stamps laid together: each sample's alone, or a display frame's (`frame_hz` a second)
     let frame_hz = num(&job, "frame_hz", 0.0);
+    // the way the pen points on the screen (0 toward the top, turning clockwise)
+    let orientation = num(&job, "orientation", 0.0) as f32;
     for (k, stroke) in job["strokes"].as_array().unwrap().iter().enumerate() {
         let samples: Vec<Sample> = stroke
             .as_array()
@@ -61,7 +64,7 @@ fn run(job_path: &Path) {
             .iter()
             .map(|s| {
                 let a: Vec<f64> = s.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-                Sample { time: Some(a[3] / 1000.0), ..Sample::new(a[0] as f32, a[1] as f32, a[2] as f32) }
+                Sample { time: Some(a[3] / 1000.0), orientation, ..Sample::new(a[0] as f32, a[1] as f32, a[2] as f32) }
             })
             .collect();
         let colours = Colours { primary: colour, secondary: Rgba::WHITE };

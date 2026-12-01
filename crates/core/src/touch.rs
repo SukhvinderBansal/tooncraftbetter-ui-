@@ -211,11 +211,12 @@ impl Touches {
         if ev.phase == Phase::Down {
             e.set_pointer_finger(ev.kind == PointerKind::Touch);
         }
-        // only a pen leans
+        // only a pen leans; a finger or mouse stands upright pointing right on the screen (a
+        // stamp following the pen stays unturned)
         if ev.kind == PointerKind::Pen {
             e.set_pen_angles(ev.tilt, ev.orientation);
         } else {
-            e.set_pen_angles(0.0, 0.0);
+            e.set_pen_angles(0.0, crate::editor::NO_LEAN);
         }
         match ev.kind {
             PointerKind::Pen | PointerKind::Mouse => {
@@ -877,6 +878,52 @@ mod tests {
         t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 100.0, 100.0, 0.0));
         t.handle(&mut e, ev(1, Phase::Move, PointerKind::Pen, 108.0, 100.0, 0.008));
         assert!(ink_at(&e, 100.0, 100.0) > 0);
+    }
+
+    /// The ink's extent across and down (canvas pixels holding any).
+    fn ink_extent(e: &Editor) -> (u32, u32) {
+        let k = e.selected_drawing_layer();
+        let Some(l) = e.current_drawing().and_then(|d| d.layers.get(k)) else { return (0, 0) };
+        let inked: Vec<(u32, u32)> = (0..200u32)
+            .flat_map(|x| (0..100u32).map(move |y| (x, y)))
+            .filter(|&(x, y)| l.pixels.pixel(x, y)[3] > 0)
+            .collect();
+        let span = |f: fn(&(u32, u32)) -> u32| {
+            let (lo, hi) = (inked.iter().map(f).min().unwrap_or(0), inked.iter().map(f).max().unwrap_or(0));
+            if inked.is_empty() { 0 } else { hi - lo + 1 }
+        };
+        (span(|p| p.0), span(|p| p.1))
+    }
+
+    #[test]
+    fn a_fingers_stamps_that_follow_the_pen_stay_unturned_and_a_pens_turn_its_way() {
+        // a tall narrow shape turned the way the pen points: a finger reads as pointing right, so
+        // its dot stands as drawn; a pen pointing up the screen turns it a quarter, lying wide
+        let shaped = || {
+            let mut e = editor();
+            e.open_brush_editor();
+            e.edit_brush(|b| {
+                let w = &mut b.working;
+                w.shape = tooncraft_engine::brush::textures::WAX_STICK.into();
+                w.grain = tooncraft_engine::brush::PLAIN_GRAIN.into();
+                w.rotation_behaviour = -1.0;
+                (w.rotation_jitter, w.scatter, w.size_jitter) = (0.0, 0.0, 0.0);
+                w.random_base_rotation = false;
+            });
+            e.close_brush_editor(true);
+            e.set_brush_size_px(40.0);
+            e
+        };
+        let (mut e, mut t) = (shaped(), Touches::default());
+        touch(&mut t, &mut e, 1, Phase::Down, 150.0, 100.0, 1.0);
+        touch(&mut t, &mut e, 1, Phase::Up, 150.0, 100.0, 1.04);
+        let (wide, tall) = ink_extent(&e);
+        assert!(tall > 0 && f64::from(tall) > 1.6 * f64::from(wide), "a finger's dot stands: {wide} x {tall}");
+        let (mut e, mut t) = (shaped(), Touches::default());
+        t.handle(&mut e, ev(1, Phase::Down, PointerKind::Pen, 150.0, 100.0, 0.0));
+        t.handle(&mut e, ev(1, Phase::Up, PointerKind::Pen, 150.0, 100.0, 0.01));
+        let (wide, tall) = ink_extent(&e);
+        assert!(wide > 0 && f64::from(wide) > 1.6 * f64::from(tall), "a pen pointing up lays it wide: {wide} x {tall}");
     }
 
     #[test]

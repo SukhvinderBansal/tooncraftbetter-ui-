@@ -212,6 +212,10 @@ const DEFAULT_HELD: [&str; 3] = [brushes::DEFAULT_BRUSH, brushes::DEFAULT_ERASER
 /// A new drawing's length (Settings › General › Default Drawing Length, 1 by default).
 pub const DEFAULT_DRAWING_LENGTH: u32 = 1;
 
+/// The way a finger or mouse points on the screen (radians, 0 toward the top, clockwise): to the
+/// right, as a touch with no lean reads, so a stamp that follows the pen's way stays unturned.
+pub const NO_LEAN: f32 = std::f32::consts::FRAC_PI_2;
+
 /// How many recent colours are kept (app-wide), and how many the picker shows.
 pub const RECENT_KEPT: usize = 30;
 pub const RECENT_COLOURS: usize = 10;
@@ -987,7 +991,7 @@ impl Editor {
             loads_left: Vec::new(),
             pen_time: None,
             pen_tilt: 0.0,
-            pen_orientation: 0.0,
+            pen_orientation: NO_LEAN,
             fallback: BrushSettings::new_brush(),
             colour: Rgba::BLACK,
             secondary: Rgba::BLACK,
@@ -2017,12 +2021,12 @@ impl Editor {
     }
 
     /// The pen's tilt from upright (radians, a quarter turn when flat) and the way it leans on
-    /// the screen (radians, 0 toward the top, clockwise) for the next samples; 0 and 0 for a
-    /// finger or a pen that doesn't say.
+    /// the screen (radians, 0 toward the top, clockwise) for the next samples; 0 and [`NO_LEAN`]
+    /// for a finger or a pen that doesn't say.
     pub fn set_pen_angles(&mut self, tilt: f32, orientation: f32) {
         let right = std::f32::consts::FRAC_PI_2;
         self.pen_tilt = if tilt.is_finite() { (tilt / right).clamp(0.0, 1.0) } else { 0.0 };
-        self.pen_orientation = if orientation.is_finite() { orientation } else { 0.0 };
+        self.pen_orientation = if orientation.is_finite() { orientation } else { NO_LEAN };
     }
 
     /// The way the pen leans, turned from the screen to the canvas (the view may be turned or

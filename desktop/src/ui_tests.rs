@@ -2357,3 +2357,27 @@ fn the_loops_band_shows_over_the_rulers_numbers_while_the_loop_is_on() {
     session.set_looping(false);
     assert!(band(&ctx, &mut state).is_empty());
 }
+
+#[test]
+fn a_drag_from_just_past_the_chosen_drawings_end_retimes_it() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    let cell = tl.rows[0].cells.iter().find(|c| c.selected).cloned().expect("the chosen drawing");
+    let length = cell.length;
+    // 4 past the cell's end (the outline ends 2 past it): the end's grip takes it, and a drag one
+    // frame to the right makes the drawing a frame longer, not the frames scroll
+    let fw = tl.frame_width;
+    let end = chrome::LAYER_COLUMN + chrome::frame_x(cell.start, fw, 0.0) + chrome::cell_width(cell.length, fw);
+    let from = egui::pos2(end + 4.0, row_header(&session, 0.0, 0).y);
+    feed(&ctx, drag_events(from, from + egui::vec2(fw, 0.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let after = session.timeline().rows[0].cells.iter().find(|c| c.id == cell.id).map(|c| c.length);
+    assert_eq!(after, Some(length + 1));
+    assert_eq!(state.timeline_scroll, 0.0);
+}

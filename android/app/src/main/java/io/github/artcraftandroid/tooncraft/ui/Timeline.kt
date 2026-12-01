@@ -11,7 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -92,6 +92,7 @@ import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
+import io.github.artcraftandroid.tooncraft.core.gripHits
 import io.github.artcraftandroid.tooncraft.core.loopBand
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.labelGap
@@ -489,13 +490,18 @@ fun Timeline(
         val dw = cellWidth(chosen.length, frameWidth)
         val gy = rowsTop + rowTop(i) - vs
         if (gy >= bottomTop || gy + z.timelineRow <= rowsTop) continue
+        // each end's handle and a little round it, so a finger just past the end still takes it
+        val hits = gripHits(dx, dw, 0f)
         for (end in listOf(false, true)) {
-            val gx = if (end) dx + dw - 12f else dx
-            if (gx + 12f < z.layerColumn || gx > w) continue
+            val hit = hits.getOrNull(if (end) 1 else 0) ?: continue
+            // (kept off the layer column)
+            val gx = hit.x.coerceAtLeast(z.layerColumn)
+            val gw = hit.x + hit.width - gx
+            if (gw <= 0f || gx > w) continue
             Box(
-                Modifier.offset(gx.dp, gy.dp).size(12.dp, z.timelineRow.dp).pointerInput(end, chosen.id, chosen.start, chosen.length) {
+                Modifier.offset(gx.dp, gy.dp).size(gw.dp, z.timelineRow.dp).pointerInput(end, chosen.id, chosen.start, chosen.length) {
                     var moved = 0f
-                    detectHorizontalDragGestures(
+                    detectDragGestures(
                         onDragStart = {
                             moved = 0f
                             s.retimeDrawingBegin(chosen.id, end)
@@ -508,9 +514,9 @@ fun Timeline(
                             s.retimeEnd()
                             vm.changed()
                         },
-                    ) { change, delta ->
+                    ) { change, drag ->
                         change.consume()
-                        moved += delta / density
+                        moved += drag.x / density
                         s.retimeTo(kotlin.math.round(moved / latestFrameWidth).toInt())
                         vm.changed()
                     }

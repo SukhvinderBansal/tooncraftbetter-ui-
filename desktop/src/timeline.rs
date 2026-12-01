@@ -288,11 +288,13 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let cell_rect = |i: usize, start: u32, length: u32| {
         Rect::from_min_size(pos2(x_of(start), y_of(i)), vec2(chrome::cell_width(length, fw), chrome::TIMELINE_ROW))
     };
+    // where the grips take a press: each end's handle and a little round it (the core's)
     let grips = |d: Rect| {
-        [
-            (false, Rect::from_min_size(d.min, vec2(12.0, d.height()))),
-            (true, Rect::from_min_size(pos2(d.right() - 12.0, d.top()), vec2(12.0, d.height()))),
-        ]
+        let hits = chrome::grip_hits(d.left(), d.width(), d.top());
+        let rect = |b: Option<&tooncraft_core::alert::Bounds>| {
+            b.map_or(Rect::NOTHING, |b| Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height)))
+        };
+        [(false, rect(hits.first())), (true, rect(hits.get(1)))]
     };
     let blocked: Vec<Rect> =
         selected_cells.iter().flat_map(|(i, c)| grips(cell_rect(*i, c.start, c.length)).map(|(_, r)| r)).collect();
@@ -432,14 +434,15 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         }
         for (end, handle) in grips(d) {
             if marks.is_none() {
+                let mark = handle.min + vec2(chrome::GRIP_REACH + chrome::GRIP_INSET, chrome::GRIP_TOP);
                 clip.rect_filled(
-                    Rect::from_min_size(handle.min + vec2(4.0, 18.5), vec2(4.0, 13.0)),
+                    Rect::from_min_size(mark, vec2(chrome::GRIP_WIDTH, chrome::GRIP_HEIGHT)),
                     2,
                     c(theme().retime),
                 );
             }
             let response =
-                ui.interact(handle.intersect(rows), ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
+                ui.interact(handle.intersect(grid), ui.scope_id().with(("grip", cell.id, end)), Sense::drag());
             if response.drag_started() && session.retime_drawing_begin(cell.id, end) {
                 state.retime_from = response.interact_pointer_pos().map(|p| p.x);
             }

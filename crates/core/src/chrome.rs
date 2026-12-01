@@ -1176,6 +1176,23 @@ pub fn drawing_marks(cell_x: f32, cell_width: f32, row_top: f32) -> DrawingMarks
     }
 }
 
+/// A retiming grip's handle: this wide at each end of a chosen drawing's outline (its grip mark
+/// drawn [`GRIP_INSET`] into it), taking presses this much further out on both of its sides.
+pub const GRIP_HANDLE: f32 = 12.0;
+pub const GRIP_REACH: f32 = 6.0;
+
+/// Where a chosen drawing's grips take a press (the start's, then the end's), for a cell at
+/// `cell_x`, `cell_width` wide, in the row whose top is at `row_top`: each end's handle with
+/// [`GRIP_REACH`] more on both sides, so a finger just past the drawing's end still takes it. The
+/// end's is the one on top where they meet.
+#[uniffi::export]
+pub fn grip_hits(cell_x: f32, cell_width: f32, row_top: f32) -> Vec<Bounds> {
+    let outline = drawing_marks(cell_x, cell_width, row_top).outline;
+    let hit =
+        |x: f32| Bounds { x: x - GRIP_REACH, y: row_top, width: GRIP_HANDLE + 2.0 * GRIP_REACH, height: TIMELINE_ROW };
+    vec![hit(outline.x), hit(outline.right() - GRIP_HANDLE)]
+}
+
 /// A layer's type badge: its disc is the foreground at this alpha over the row, its glyph the row's
 /// text colour at this one over the disc.
 pub const BADGE_DISC_ALPHA: f32 = 0.1;
@@ -2156,6 +2173,22 @@ mod tests {
         assert_eq!((m.outline.x, m.outline.right(), m.window.right(), m.grips[1].x), (220.0, 462.0, 452.0, 454.0));
         // a very narrow one: no window, never a negative one
         assert_eq!(drawing_marks(x, cell_width(1, 5.0), 0.0).window.width, 0.0);
+    }
+
+    #[test]
+    fn a_grip_takes_a_press_on_its_handle_and_six_round_it_as_measured() {
+        // frame 1 at 80 wide (the outline 220–302): the handles 220–232 and 290–302, each with 6 more
+        // on both sides (the reference's handles take presses on themselves inset by −6 across)
+        let x = LAYER_COLUMN + frame_x(1, 80.0, 0.0);
+        let hits = grip_hits(x, cell_width(1, 80.0), 969.0);
+        let hit = |x: f32| Bounds { x, y: 969.0, width: 24.0, height: TIMELINE_ROW };
+        assert_eq!(hits, [hit(214.0), hit(284.0)]);
+        // the end's reaches 6 past the outline's end: a finger just after the drawing takes it
+        assert_eq!(hits[1].right(), drawing_marks(x, cell_width(1, 80.0), 969.0).outline.right() + 6.0);
+        // each grip mark sits inside its handle
+        for (h, g) in hits.iter().zip(drawing_marks(x, cell_width(1, 80.0), 969.0).grips) {
+            assert!(g.x >= h.x + GRIP_REACH && g.right() <= h.right() - GRIP_REACH);
+        }
     }
 
     #[test]

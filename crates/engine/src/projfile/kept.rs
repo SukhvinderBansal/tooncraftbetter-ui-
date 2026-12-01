@@ -167,7 +167,8 @@ pub enum Snap {
         /// Its picture's row in `res_shared_textures`, as read.
         shared: Option<Vec<Cell>>,
         /// A vector layer's shapes as read (placed on the canvas).
-        vector: Option<crate::vector::VectorArt>,
+        /// (shared with the picture that draws it when it is shown: never held twice more)
+        vector: Option<std::sync::Arc<crate::vector::VectorArt>>,
         /// Its keyframes as read.
         keyframes: crate::keyframes::Keyframes,
         /// Its effects from the file, in order.
@@ -389,7 +390,7 @@ pub struct ProjectKept {
     /// Every other file, by its path in the project folder.
     pub files: BTreeMap<String, Vec<u8>>,
     /// Each picture file a picture row names, by its UUID (shared with the pictures left packed).
-    pub textures: BTreeMap<String, std::sync::Arc<[u8]>>,
+    pub textures: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     /// Our scenes' thumbnails as read, by the scene's UUID.
     pub thumbnails: HashMap<String, Vec<u8>>,
     /// Folders, by their path.

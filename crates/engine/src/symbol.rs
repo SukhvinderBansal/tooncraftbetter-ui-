@@ -562,6 +562,10 @@ pub(crate) fn show_drawing(
     // (the shown clip's own layers, not those of clips drawn inside it)
     let top = chain.len() == 1;
     for l in d.layers.iter_mut() {
+        // (a project being read past its memory's limit: the rest drawn when shown)
+        if crate::memory::over_limit() {
+            return;
+        }
         show_layer_at(l, local, pictures, top);
         let Some(u) = l.symbol.as_ref() else { continue };
         let found = symbols.iter().find(|s| s.clip.id == u.clip);
@@ -659,6 +663,9 @@ fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pi
         }
     }
     for d in clip.layers.iter_mut().filter(|r| r.video.is_none()).flat_map(|r| r.drawings.iter_mut()) {
+        if crate::memory::over_limit() {
+            return;
+        }
         if d.layers.iter().any(per_frame) {
             show_drawing(symbols, fps, canvas, d, 0, pictures, &mut vec![id]);
         }
@@ -685,6 +692,10 @@ fn clip_frame(
         return r.clone();
     }
     let canvas = (s.width.max(1), s.height.max(1));
+    if crate::memory::over_limit() {
+        pictures.pending = true;
+        return Raster::new(canvas.0, canvas.1);
+    }
     let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
     let mut clip = s.clip.clone();
     // its paper on its page (or its camera's frame); one filling everything goes under it instead
@@ -786,7 +797,9 @@ impl Project {
     }
 
     /// Gives every symbol layer of every drawing in the project the picture of its drawing's first
-    /// frame (as a project is read).
+    /// frame (as a project is read), as far as the memory's limit allows (see
+    /// [`crate::memory::over_limit`]): past it the rest are left clear, each drawn when its frame
+    /// is shown.
     pub fn show_every_symbol(&mut self) {
         let mut pictures = SymbolPictures::of(&self.file);
         let canvas = (self.width, self.height);
@@ -795,6 +808,9 @@ impl Project {
             show_first_frames(symbols, clip, canvas, &mut pictures);
         }
         for i in 0..self.symbols.len() {
+            if crate::memory::over_limit() {
+                break;
+            }
             let Some(s) = self.symbols.get_mut(i) else { continue };
             let canvas = (s.width, s.height);
             let id = s.clip.id;

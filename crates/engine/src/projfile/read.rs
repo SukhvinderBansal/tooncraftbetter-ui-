@@ -613,7 +613,7 @@ struct Reader {
     /// The picture rows layers of ours hold.
     claimed: HashSet<usize>,
     /// Every picture file a row names, by its UUID.
-    textures: BTreeMap<String, std::sync::Arc<[u8]>>,
+    textures: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     uuids: HashMap<(Kind, Id), String>,
     /// UUIDs given out already: one the file repeats names only the first thing it names.
     used: HashSet<String>,
@@ -778,7 +778,7 @@ impl Reader {
             alpha_lock: l.alpha_lock,
             pixels: l.pixels.clone(),
             shared: None,
-            vector: l.vector.clone(),
+            vector: l.vector.clone().map(std::sync::Arc::new),
             keyframes: l.keyframes.clone(),
             effects: Vec::new(),
             transform: l.transform,
@@ -1599,7 +1599,12 @@ impl Reader {
             text: None,
             audio: None,
         };
-        l.redraw();
+        // drawn the first time it is shown (a large project's art all drawn as it opened took
+        // gigabytes), and again whenever it was let go of to keep within the memory's budget
+        let shared = l.vector.clone().map(std::sync::Arc::new);
+        if let Some(art) = shared.clone() {
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, std::sync::Arc::new(move |w, h| art.render(w, h)));
+        }
         if named {
             let snap = Snap::Pixel {
                 drawing,
@@ -1611,7 +1616,7 @@ impl Reader {
                 alpha_lock: false,
                 pixels: Raster::new(1, 1),
                 shared: None,
-                vector: l.vector.clone(),
+                vector: shared,
                 keyframes: l.keyframes.clone(),
                 effects: Vec::new(),
                 transform: l.transform,
@@ -1670,7 +1675,13 @@ impl Reader {
             text: None,
             audio: None,
         };
-        l.redraw();
+        // its shape at its first frame worked out now (what selecting it reads), its pixels drawn
+        // the first time it is shown (as a vector layer's)
+        if let Some(p) = l.path.as_mut() {
+            p.drawn = crate::vector::VectorArt { shapes: vec![p.shape_at(&l.keyframes, p.drawn_at)] };
+            let shown = std::sync::Arc::new(p.drawn.clone());
+            l.pixels = Raster::drawn(self.canvas.0, self.canvas.1, std::sync::Arc::new(move |w, h| shown.render(w, h)));
+        }
         if named {
             let snap = Snap::Path {
                 drawing,
@@ -2662,7 +2673,8 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             && !textures.contains_key(texture)
             && let Some(bytes) = src.file(&format!("Textures/{texture}"))
         {
-            textures.insert(texture.to_owned(), std::sync::Arc::from(bytes));
+            // (moved, not copied: one picture can be hundreds of MB)
+            textures.insert(texture.to_owned(), std::sync::Arc::new(bytes));
         }
         if int_of(row, 1).is_some_and(|k| k != 1) {
             continue;
@@ -2747,6 +2759,10 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     for (i, uuid) in symbol_list.iter().enumerate() {
         if symbols_read.contains(uuid) {
             continue;
+        }
+        // more than the device can give: stopped, never the app taken down (see `memory`)
+        if crate::memory::over_limit() {
+            return Err(Error::Memory(format!("{} of its {} symbols read", i, symbol_list.len())));
         }
         let Some(bytes) = src.file(&format!("Animations/{uuid}.tsanim")) else {
             r.skip("missing symbol");

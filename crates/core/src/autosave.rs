@@ -406,6 +406,10 @@ mod tests {
         let again = s.save_timed().unwrap().unwrap();
         drop(s);
         let s = opened(&path);
+        // (the pictures the open unpacks ahead on worker threads unpacked first: the save alone timed)
+        while tooncraft_engine::unpack::unpacking() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         stroke(&s, 60.0);
         let reopened = s.save_timed().unwrap().unwrap();
         // kept for a device's own measure when asked
@@ -427,8 +431,12 @@ mod tests {
             assert!(t.held * 10 < t.whole, "{t:?}");
         }
         // pictures as read aren't packed again, and a save after one stroke packs one picture
-        assert!(reopened.whole < drawn.whole, "{reopened:?} {drawn:?}");
         assert!(again.packed <= 1 && reopened.packed <= 1, "{again:?} {reopened:?}");
+        // and a save of an opened project, its pictures written as the file had them, costs about
+        // what a save packing one picture does in the session that drew them (a test build, the
+        // PC: first 60-81 ms, again 53-69, reopened 66-78; packing every picture is no longer
+        // what a first save mostly costs, so the first is no yardstick)
+        assert!(reopened.whole < again.whole * 2, "{reopened:?} {again:?}");
     }
 
     /// The child of [`saves_killed_mid_write_always_leave_a_whole_project`]: opens the project file

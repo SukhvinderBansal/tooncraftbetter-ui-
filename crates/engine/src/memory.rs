@@ -2,6 +2,10 @@
 //! process: a request the system refuses is counted and handed back as none, never an abort. Each
 //! thread counts its own refusals, so whoever asked can tell "not enough memory" apart from a
 //! damaged file.
+//!
+//! Where the app counts what its heap holds (its allocator telling [`heap_took`] and
+//! [`heap_gave`]), long work that could take more than the device has (reading a large project)
+//! looks at [`over_limit`] as it goes and stops cleanly past the limit set for it.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +28,40 @@ use per_thread::{MOST, REFUSED};
 
 /// Refusals on every thread so far.
 static REFUSED_ALL: AtomicU64 = AtomicU64::new(0);
+
+/// What the heap holds, as the app's allocator counts it, and whether it counts.
+static HEAP: AtomicU64 = AtomicU64::new(0);
+static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Past this many bytes in the heap, work that looks stops (see [`over_limit`]).
+static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// The heap took `bytes` (an allocator's own call: no allocation in it).
+#[inline]
+pub fn heap_took(bytes: usize) {
+    HEAP.fetch_add(bytes as u64, Ordering::Relaxed);
+    COUNTED.store(true, Ordering::Relaxed);
+}
+
+/// The heap gave back `bytes` (an allocator's own call).
+#[inline]
+pub fn heap_gave(bytes: usize) {
+    HEAP.fetch_sub(bytes as u64, Ordering::Relaxed);
+}
+
+/// What the heap holds now, where the app counts it.
+pub fn heap() -> Option<u64> {
+    COUNTED.load(Ordering::Relaxed).then(|| HEAP.load(Ordering::Relaxed))
+}
+
+/// Work that looks stops once the heap holds more than `bytes` (none: no limit).
+pub fn set_heap_limit(bytes: Option<u64>) {
+    LIMIT.store(bytes.unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
+/// Whether the heap holds more than its limit (never where the app doesn't count it).
+pub fn over_limit() -> bool {
+    heap().is_some_and(|h| h > LIMIT.load(Ordering::Relaxed))
+}
 
 fn refuse() {
     REFUSED.with(|r| r.set(r.get() + 1));

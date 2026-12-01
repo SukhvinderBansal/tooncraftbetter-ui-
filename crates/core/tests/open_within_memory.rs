@@ -27,6 +27,13 @@ mod open_within_memory {
     fn took(n: usize) {
         let now = HELD.fetch_add(n, Ordering::Relaxed) + n;
         PEAK.fetch_max(now, Ordering::Relaxed);
+        // (counted for the engine too, as the app counts it on Android)
+        tooncraft_engine::memory::heap_took(n);
+    }
+
+    fn gave(n: usize) {
+        HELD.fetch_sub(n, Ordering::Relaxed);
+        tooncraft_engine::memory::heap_gave(n);
     }
 
     // SAFETY: each call is the system allocator's, with the caller's own arguments; only counts
@@ -53,14 +60,14 @@ mod open_within_memory {
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             // SAFETY: `ptr` came from this allocator with `layout`, as the caller promises.
             unsafe { System.dealloc(ptr, layout) };
-            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+            gave(layout.size());
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             // SAFETY: as the caller promises for `ptr`, `layout` and `new_size`.
             let p = unsafe { System.realloc(ptr, layout, new_size) };
             if !p.is_null() {
-                HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+                gave(layout.size());
                 took(new_size);
             }
             p
@@ -165,6 +172,83 @@ mod open_within_memory {
             std::thread::sleep(Duration::from_millis(1));
         }
         true
+    }
+
+    /// The project file `TC_BIG_PROJECT` names (one kept outside the repository: a tester's own work)
+    /// opened as the tester's tablet would: read alone (no limit), then through the session told
+    /// the tablet's memory (the read keeping to its share of it), its first frame whole and its
+    /// first frames played; the peaks and times printed. With `TC_BIG_BEFORE` set, first read whole
+    /// with every picture unpacked, as opens were. `TC_BIG_PROJECT=… cargo test -p tooncraft-core
+    /// --test open_within_memory -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_named_project_opens_within_the_tablets_memory() {
+        let Ok(path) = std::env::var("TC_BIG_PROJECT") else { return };
+        let len = std::fs::metadata(&path).unwrap().len();
+        println!("the file: {:.0} MB", len as f64 / f64::from(1 << 20));
+        if std::env::var("TC_BIG_BEFORE").is_ok() {
+            let base = peak_from_here();
+            let started = Instant::now();
+            let unpacked = {
+                let bytes = std::fs::read(&path).unwrap();
+                let opened = projfile::read(&bytes).unwrap();
+                let clips = opened.project.scenes.iter().chain(opened.project.symbols.iter().map(|s| &s.clip));
+                let layers = clips.flat_map(|c| &c.layers).flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
+                let mut n = 0;
+                for l in layers {
+                    if let Some(p) = l.pixels.packed_part() {
+                        Packed::unpack(&p);
+                        n += 1;
+                    }
+                }
+                n
+            };
+            println!(
+                "read whole, every picture unpacked or drawn ({unpacked}): peak {:.0} MB, {:.1} s",
+                mb(PEAK.load(Ordering::Relaxed) - base),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        {
+            let base = peak_from_here();
+            let started = Instant::now();
+            let opened = projfile::read_path(std::path::Path::new(&path)).unwrap();
+            println!(
+                "read piece by piece, no limit: {:.1} s, peak {:.0} MB, held after {:.0} MB ({} symbols; not shown: {:?})",
+                started.elapsed().as_secs_f64(),
+                mb(PEAK.load(Ordering::Relaxed) - base),
+                mb(HELD.load(Ordering::Relaxed) - base),
+                opened.project.symbols.len(),
+                opened.skipped
+            );
+        }
+        let s = Session::new();
+        s.set_memory(TOTAL, FREE, APP);
+        let base = peak_from_here();
+        let started = Instant::now();
+        let opened = s.open_project(path.clone());
+        let took = started.elapsed();
+        let ready = opened.is_ok() && s.frame_pictures_ready();
+        let first = PEAK.load(Ordering::Relaxed) - base;
+        if opened.is_ok() {
+            for frame in 1..=48 {
+                tooncraft_engine::unpack::next_frame();
+                s.go_to_frame(frame);
+                assert!(wait_for_frame(&s), "frame {frame}");
+            }
+        }
+        let after = PEAK.load(Ordering::Relaxed) - base;
+        println!(
+            "the session (3.8 GB, 1.6 GB free, the app's share 512 MB): {} in {:.1} s at a peak of {:.0} MB, the first frame whole: {ready}; 48 frames played: peak {:.0} MB, held {:.0} MB",
+            opened.as_ref().map_or_else(|e| e.to_string(), |o| format!("opened ({} scenes)", o.scenes)),
+            took.as_secs_f64(),
+            mb(first),
+            mb(after),
+            mb(HELD.load(Ordering::Relaxed) - base)
+        );
+        // (its share of the memory free, and what is past it before the next look)
+        assert!(opened.is_ok() && ready);
+        assert!(mb(after) < f64::from(1638 * 3 / 5) + 200.0, "{:.0} MB", mb(after));
     }
 
     #[test]

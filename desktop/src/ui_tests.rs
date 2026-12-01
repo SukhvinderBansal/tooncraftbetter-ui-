@@ -1663,6 +1663,10 @@ fn a_played_frame_draws_the_editor_and_its_timeline_in_time() {
     let session = Session::new();
     session.open_project(path.to_string_lossy().into_owned()).unwrap();
     session.set_timeline_expanded(true);
+    // (the pictures the open unpacks ahead on worker threads unpacked first: the interface alone timed)
+    while tooncraft_engine::unpack::unpacking() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     let ctx = context();
     let mut state = UiState::default();
     let screen = (1440.0, 900.0);

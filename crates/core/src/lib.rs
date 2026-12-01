@@ -857,6 +857,62 @@ pub const PLAY_AHEAD: u32 = 3;
 /// pictures stay packed in memory as the file has them, beside the rest it reads).
 pub const OPEN_SHARE: u64 = 2;
 
+/// While a project is read, the heap may grow by this share of the memory free (see
+/// `tooncraft_engine::memory::over_limit`): past it the read stops with "not enough memory", and
+/// the symbols' first pictures are left to be drawn when shown.
+pub const OPEN_HEAP_SHARE: (u64, u64) = (3, 5);
+
+/// On Android the heap is counted for [`OPEN_HEAP_SHARE`]: the system ends an app that takes
+/// more than the device has, or its allocator gives up, without a word.
+#[cfg(target_os = "android")]
+#[allow(unsafe_code)]
+mod counted_heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    struct Counted;
+
+    // SAFETY: each call is the system allocator's own, with the caller's arguments; only a count
+    // is kept beside it.
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc_zeroed(layout) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr` came from this allocator with `layout`, as the caller promises.
+            unsafe { System.dealloc(ptr, layout) };
+            tooncraft_engine::memory::heap_gave(layout.size());
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as the caller promises for `ptr`, `layout` and `new_size`.
+            let p = unsafe { System.realloc(ptr, layout, new_size) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_gave(layout.size());
+                tooncraft_engine::memory::heap_took(new_size);
+            }
+            p
+        }
+    }
+
+    #[global_allocator]
+    static COUNTED: Counted = Counted;
+}
+
 pub(crate) struct State {
     pub(crate) editor: Editor,
     touches: touch::Touches,
@@ -2629,9 +2685,19 @@ impl Session {
                         free >> 20
                     ),
                 }),
-                _ => projfile::read_path(at)
-                    .map_err(FileError::from)
-                    .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX))),
+                free => {
+                    // the heap may grow by a share of what is free while it is read (where it is
+                    // counted): past it the read stops cleanly
+                    let limit = tooncraft_engine::memory::heap()
+                        .zip(free)
+                        .map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
+                    tooncraft_engine::memory::set_heap_limit(limit);
+                    let read = projfile::read_path(at)
+                        .map_err(FileError::from)
+                        .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)));
+                    tooncraft_engine::memory::set_heap_limit(None);
+                    read
+                }
             }
         };
         let (opened, file, bytes) = read.inspect_err(|e| {

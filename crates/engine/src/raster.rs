@@ -70,26 +70,100 @@ impl std::ops::Deref for TilesRef<'_> {
 /// left `area` lands with its top left at `at`, its colours in the file's order (blue, green, red).
 #[derive(Clone, Debug)]
 pub struct PackedSource {
-    pub bytes: Arc<[u8]>,
+    /// (as read: a large picture's bytes are never copied to be shared)
+    pub bytes: Arc<Vec<u8>>,
     pub at: (i32, i32),
     pub area: (u32, u32),
 }
 
-/// A picture still packed: its tiles while unpacked (shared by every copy of the picture).
+/// What a picture drawn when wanted is drawn with: its width and height in, the picture out.
+pub type Draw = Arc<dyn Fn(u32, u32) -> Raster + Send + Sync>;
+
+/// Where a packed picture's pixels come from.
+enum Source {
+    /// A file's picture container.
+    File(PackedSource),
+    /// Drawn when wanted (a vector layer's art: see [`Raster::drawn`]).
+    Drawn(Draw),
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Source::File(s) => s.fmt(f),
+            Source::Drawn(_) => f.write_str("Drawn"),
+        }
+    }
+}
+
+/// A picture still packed (or drawn when wanted): its tiles while unpacked (shared by every copy
+/// of the picture).
 #[derive(Debug)]
 pub struct Packed {
     tiles: Mutex<Option<Tiles>>,
     /// Whether `tiles` holds them (looked at without the lock).
     unpacked: AtomicBool,
+    /// The bytes its painted tiles took when last unpacked.
+    held: AtomicU64,
     /// When it was last read (see [`crate::unpack::tick`]).
     used: AtomicU64,
     /// The frame it was last drawn in (see [`crate::unpack::now`]).
     drawn: AtomicU64,
-    source: PackedSource,
+    /// Its own number (see [`NEXT_PACKED`]).
+    id: u64,
+    source: Source,
     size: (u32, u32),
 }
 
 static UNPACKED: AtomicU64 = AtomicU64::new(0);
+
+/// Each packed picture's own number (a picture let go of and another made in its place never
+/// share one).
+static NEXT_PACKED: AtomicU64 = AtomicU64::new(1);
+
+/// How many packed pictures' tiles each thread keeps at hand (see [`LAST_READ`]).
+const KEPT_READ: usize = 4;
+
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+mod per_thread {
+    use super::Tiles;
+
+    thread_local! {
+        /// The tiles of the packed pictures this thread read last, by their numbers (the oldest
+        /// replaced): a loop reading them pixel by pixel, layer after layer, asks for them once.
+        /// (Their tiles never change while unpacked, and come back alike when unpacked again: what is
+        /// kept here is never wrong, only kept a little longer.)
+        pub(super) static LAST_READ: std::cell::RefCell<(Vec<(u64, Tiles)>, usize)> =
+            const { std::cell::RefCell::new((Vec::new(), 0)) };
+    }
+}
+
+use per_thread::LAST_READ;
+
+/// `read` given packed picture `p`'s tiles (unpacked if they weren't).
+fn with_packed_tiles<T>(p: &Arc<Packed>, read: impl FnOnce(&[Option<Arc<Tile>>]) -> T) -> T {
+    LAST_READ.with(|last| {
+        if let Ok(kept) = last.try_borrow()
+            && p.is_unpacked()
+            && let Some((_, tiles)) = kept.0.iter().find(|(id, _)| *id == p.id)
+        {
+            return read(tiles);
+        }
+        let tiles = Packed::tiles(p);
+        let out = read(&tiles);
+        if let Ok(mut kept) = last.try_borrow_mut() {
+            let (list, next) = &mut *kept;
+            if list.len() < KEPT_READ {
+                list.push((p.id, tiles));
+            } else if let Some(slot) = list.get_mut(*next % KEPT_READ) {
+                *slot = (p.id, tiles);
+                *next += 1;
+            }
+        }
+        out
+    })
+}
 
 /// How many packed pictures have been unpacked so far in this process.
 pub fn unpacked_count() -> u64 {
@@ -97,13 +171,17 @@ pub fn unpacked_count() -> u64 {
 }
 
 impl Packed {
-    fn new(source: PackedSource, size: (u32, u32)) -> Packed {
-        crate::unpack::packed_made(source.bytes.len() as u64);
+    fn new(source: Source, size: (u32, u32)) -> Packed {
+        if let Source::File(s) = &source {
+            crate::unpack::packed_made(s.bytes.len() as u64);
+        }
         Packed {
             tiles: Mutex::new(None),
             unpacked: AtomicBool::new(false),
+            held: AtomicU64::new(0),
             used: AtomicU64::new(0),
             drawn: AtomicU64::new(0),
+            id: NEXT_PACKED.fetch_add(1, Ordering::Relaxed),
             source,
             size,
         }
@@ -124,6 +202,7 @@ impl Packed {
             return Raster::new(this.size.0, this.size.1).tiles;
         };
         *held = Some(Arc::clone(&tiles));
+        this.held.store(tiles.iter().flatten().count() as u64 * TILE_BYTES as u64, Ordering::Relaxed);
         this.unpacked.store(true, Ordering::Release);
         drop(held);
         UNPACKED.fetch_add(1, Ordering::Relaxed);
@@ -133,16 +212,31 @@ impl Packed {
 
     /// Its pixels unpacked into tiles: clear when damaged, none when the system refused the memory.
     fn unpacked_tiles(&self) -> Option<Tiles> {
+        let source = match &self.source {
+            Source::File(s) => s,
+            Source::Drawn(draw) => {
+                let mut r = draw(self.size.0, self.size.1);
+                if (r.width, r.height) != self.size {
+                    let mut fitted = Raster::new(self.size.0, self.size.1);
+                    if let Some((at, bytes)) = r.cropped() {
+                        fitted.paste(at.x0, at.y0, at.width(), at.height(), &bytes);
+                    }
+                    r = fitted;
+                }
+                r.own();
+                return Some(r.tiles);
+            }
+        };
         let mut r = Raster::new(self.size.0, self.size.1);
-        let (x, y) = self.source.at;
-        let t = match crate::texture::decode_checked(&self.source.bytes) {
+        let (x, y) = source.at;
+        let t = match crate::texture::decode_checked(&source.bytes) {
             Ok(t) => t,
             Err(crate::texture::Undecoded::NoMemory) => return None,
             // (damaged: it unpacks clear, its bytes kept)
             Err(crate::texture::Undecoded::Damaged) => return Some(r.tiles),
         };
         let (w, h) = (u32::from(t.width), u32::from(t.height));
-        let (aw, ah) = (self.source.area.0.min(w), self.source.area.1.min(h));
+        let (aw, ah) = (source.area.0.min(w), source.area.1.min(h));
         let mut px = t.pixels;
         for p in px.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
@@ -198,14 +292,25 @@ impl Packed {
         self.drawn.load(Ordering::Relaxed)
     }
 
-    /// The bytes it takes unpacked, about: its area's.
+    /// The bytes it takes unpacked: its painted tiles' while it is, else about its area's (a
+    /// picture drawn when wanted: its whole size's).
     pub fn unpacked_bytes(&self) -> u64 {
-        u64::from(self.source.area.0) * u64::from(self.source.area.1) * 4
+        if self.is_unpacked() {
+            return self.held.load(Ordering::Relaxed);
+        }
+        let (w, h) = match &self.source {
+            Source::File(s) => s.area,
+            Source::Drawn(_) => self.size,
+        };
+        u64::from(w) * u64::from(h) * 4
     }
 
-    /// The bytes it takes packed.
+    /// The bytes it takes packed (none for a picture drawn when wanted).
     pub fn packed_bytes(&self) -> u64 {
-        self.source.bytes.len() as u64
+        match &self.source {
+            Source::File(s) => s.bytes.len() as u64,
+            Source::Drawn(_) => 0,
+        }
     }
 }
 
@@ -213,6 +318,21 @@ impl Drop for Packed {
     fn drop(&mut self) {
         crate::unpack::packed_gone(self.packed_bytes());
     }
+}
+
+/// The tiles of a clear picture of `cols` × `rows` tiles: one list a size, shared by every clear
+/// picture of it until one is painted (a large project holds thousands of layers with nothing
+/// painted on them: a list each took gigabytes).
+fn clear_tiles(cols: u32, rows: u32) -> Tiles {
+    /// Sizes this small get a list of their own (as cheap as looking one up).
+    const OWN_UP_TO: u32 = 16;
+    let n = cols.saturating_mul(rows);
+    if n <= OWN_UP_TO {
+        return Arc::new(vec![None; n as usize]);
+    }
+    static CLEAR: OnceLock<Mutex<std::collections::HashMap<(u32, u32), Tiles>>> = OnceLock::new();
+    let mut kept = CLEAR.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(kept.entry((cols, rows)).or_insert_with(|| Arc::new(vec![None; n as usize])))
 }
 
 /// A picture of `width` × `height` pixels in tiles.
@@ -262,7 +382,7 @@ impl Raster {
             height,
             cols,
             rows,
-            tiles: Arc::new(vec![None; (cols * rows) as usize]),
+            tiles: clear_tiles(cols, rows),
             packed: None,
             stamp: 0,
             clear: Arc::new(OnceLock::from(true)),
@@ -274,7 +394,19 @@ impl Raster {
     /// is painted, so it counts as painted without being unpacked.
     pub fn packed(width: u32, height: u32, source: PackedSource) -> Raster {
         let mut r = Raster::new(width, height);
-        r.packed = Some(Arc::new(Packed::new(source, (r.width, r.height))));
+        r.packed = Some(Arc::new(Packed::new(Source::File(source), (r.width, r.height))));
+        r.stamp = next_version();
+        r.clear = Arc::new(OnceLock::from(false));
+        r
+    }
+
+    /// A picture of `width` × `height` that `draw` makes the first time its pixels are wanted
+    /// (and again whenever it was let go of to keep within the memory's budget: see
+    /// [`crate::unpack`]): a vector layer's art, drawn only when it is shown. It counts as painted
+    /// without being drawn.
+    pub fn drawn(width: u32, height: u32, draw: Draw) -> Raster {
+        let mut r = Raster::new(width, height);
+        r.packed = Some(Arc::new(Packed::new(Source::Drawn(draw), (r.width, r.height))));
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
         r
@@ -432,13 +564,23 @@ impl Raster {
         self.tiles().iter().flatten().count() as u64 * TILE_BYTES as u64
     }
 
-    /// The pixel at `x`, `y` (premultiplied), clear outside the picture.
+    /// The pixel at `x`, `y` (premultiplied), clear outside the picture. As quick for a packed
+    /// picture as for one of its own once unpacked: a loop reading pixel after pixel (an export
+    /// scaling a picture down, a thumbnail) takes its tiles once (see [`with_packed_tiles`]).
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        let Some(tile) = self.tile(x / TILE, y / TILE) else { return [0; 4] };
+        let Some(i) = self.slot(x / TILE, y / TILE) else { return [0; 4] };
         let at = (((y % TILE) * TILE + x % TILE) * 4) as usize;
-        match tile.px.get(at..at + 4) {
+        let read = |tiles: &[Option<Arc<Tile>>]| match tiles
+            .get(i)
+            .and_then(Option::as_ref)
+            .and_then(|t| t.px.get(at..at + 4))
+        {
             Some(&[r, g, b, a]) => [r, g, b, a],
             _ => [0; 4],
+        };
+        match &self.packed {
+            None => read(&self.tiles),
+            Some(p) => with_packed_tiles(p, |tiles| read(tiles)),
         }
     }
 
@@ -779,7 +921,7 @@ mod tests {
             (0..usize::from(w) * usize::from(h)).flat_map(|i| [(i % 251) as u8, 10, 200, 255]).collect();
         let bgr: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
         let bytes = crate::texture::encode(&crate::texture::Texture { width: w, height: h, pixels: bgr }).unwrap();
-        let source = PackedSource { bytes: Arc::from(bytes.as_slice()), at: (5, 7), area: (30, 20) };
+        let source = PackedSource { bytes: Arc::new(bytes.clone()), at: (5, 7), area: (30, 20) };
         let packed = Raster::packed(100, 80, source);
         let copy = packed.clone();
         // counted as painted, the same as its copies, nothing taken: all without unpacking
@@ -805,20 +947,112 @@ mod tests {
         assert_eq!(packed.pixel(0, 0), [0; 4]);
         assert_eq!(changed.pixel(6, 8), packed.pixel(6, 8));
         // damaged: it unpacks clear (its bytes stay with it, to be written back as they came)
-        let bad = Raster::packed(10, 10, PackedSource { bytes: Arc::from(&bytes[..12]), at: (0, 0), area: (5, 5) });
+        let bad =
+            Raster::packed(10, 10, PackedSource { bytes: Arc::new(bytes[..12].to_vec()), at: (0, 0), area: (5, 5) });
         assert_eq!(bad.pixel(1, 1), [0; 4]);
         assert!(bad.is_unpacked() && bad.packed_part().is_some());
     }
 
     /// A packed picture let go of reads the same when it is unpacked again; one the system had no
     /// memory for reads clear and stays packed, to be tried again, nothing of it lost.
+    /// A picture drawn when wanted is drawn the first time it is read (once for all its copies),
+    /// counts as painted before, and is drawn again alike after it was let go of.
+    #[test]
+    fn a_drawn_picture_is_drawn_when_first_read_and_again_after_it_was_let_go() {
+        let draws = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&draws);
+        let r = Raster::drawn(
+            200,
+            100,
+            Arc::new(move |w, h| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                let mut out = Raster::new(w, h);
+                out.paste(150, 50, 2, 1, &[9, 8, 7, 255, 9, 8, 7, 255]);
+                out
+            }),
+        );
+        let copy = r.clone();
+        assert!(!r.is_unpacked() && !r.is_clear() && r.stamp() != 0);
+        assert_eq!(draws.load(Ordering::Relaxed), 0, "nothing drawn yet");
+        assert_eq!(copy.pixel(151, 50), [9, 8, 7, 255]);
+        assert!(r.is_unpacked());
+        assert_eq!(r.pixel(150, 50), [9, 8, 7, 255]);
+        assert_eq!(draws.load(Ordering::Relaxed), 1, "drawn once for both");
+        let p = r.packed_part().unwrap();
+        assert_eq!((p.packed_bytes(), p.unpacked_bytes()), (0, TILE_BYTES as u64));
+        assert!(p.let_go());
+        assert_eq!(p.unpacked_bytes(), 200 * 100 * 4, "about its size while it isn't drawn");
+        assert_eq!(r.read_rect(IRect::new(150, 50, 152, 51)), [9, 8, 7, 255, 9, 8, 7, 255]);
+        assert_eq!(draws.load(Ordering::Relaxed), 2);
+    }
+
+    /// Reading a packed picture pixel by pixel (as an export scales it down, or a thumbnail is
+    /// made) is about as quick as reading one of its own: the tiles are taken once a loop, not
+    /// once a pixel (a lock and a count each, which made a save's thumbnail of an opened project
+    /// slower than a first save's).
+    #[test]
+    fn a_packed_picture_reads_pixel_by_pixel_as_quickly_as_its_own() {
+        let side = 1024u16;
+        let px: Vec<u8> =
+            (0..usize::from(side) * usize::from(side)).flat_map(|i| [(i % 251) as u8, 3, 7, 255]).collect();
+        let bytes = crate::texture::encode(&crate::texture::Texture { width: side, height: side, pixels: px }).unwrap();
+        let area = (u32::from(side), u32::from(side));
+        let packed = Raster::packed(area.0, area.1, PackedSource { bytes: Arc::new(bytes), at: (0, 0), area });
+        let own = {
+            let mut r = packed.clone();
+            r.paste(0, 0, 1, 1, &[1, 3, 7, 255]);
+            r
+        };
+        let sum = |r: &Raster| {
+            let started = std::time::Instant::now();
+            let mut s = 0u64;
+            for y in 0..area.1 {
+                for x in 0..area.0 {
+                    s += u64::from(r.pixel(x, y)[0]);
+                }
+            }
+            (started.elapsed(), s)
+        };
+        let _ = sum(&packed);
+        let (mut a, mut b) = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..3 {
+            let ((ta, sa), (tb, sb)) = (sum(&packed), sum(&own));
+            // (its own picture has one pixel changed: 0 there in the packed one, 1 in its own)
+            assert_eq!(sa + 1, sb + u64::from(packed.pixel(0, 0)[0]));
+            a = a.min(ta);
+            b = b.min(tb);
+        }
+        println!(
+            "a million pixels read one at a time: packed {:.1} ms, its own {:.1} ms",
+            a.as_secs_f64() * 1e3,
+            b.as_secs_f64() * 1e3
+        );
+        assert!(a < b * 2 + std::time::Duration::from_millis(5), "{a:?} against {b:?}");
+    }
+
+    /// Clear pictures of one size share one list of tiles until one is painted, which then has
+    /// its own (the others stay clear).
+    #[test]
+    fn clear_pictures_share_their_tiles_until_painted() {
+        let (mut a, b) = (Raster::new(1920, 1080), Raster::new(1920, 1080));
+        assert!(Arc::ptr_eq(&a.tiles, &b.tiles) && a.shares_all(&b) && a == b);
+        a.paste(10, 10, 1, 1, &[1, 2, 3, 255]);
+        assert!(!Arc::ptr_eq(&a.tiles, &b.tiles));
+        assert!(b.is_clear() && b.tile(0, 0).is_none() && a.tile(0, 0).is_some());
+        assert!(Arc::ptr_eq(&b.tiles, &Raster::new(1900, 1050).tiles), "the same grid of tiles");
+        // ten thousand clear pictures of a large canvas hold one list
+        let base = Arc::strong_count(&b.tiles);
+        let many: Vec<Raster> = (0..10_000).map(|_| Raster::new(16_000, 16_000)).collect();
+        assert!(many.windows(2).all(|w| Arc::ptr_eq(&w[0].tiles, &w[1].tiles)));
+        assert_eq!(Arc::strong_count(&b.tiles), base);
+    }
+
     #[test]
     fn a_packed_picture_let_go_or_refused_unpacks_again_whole() {
         let (w, h) = (90u16, 70u16);
         let px: Vec<u8> = (0..usize::from(w) * usize::from(h)).flat_map(|i| [(i % 13) as u8 * 9, 0, 50, 255]).collect();
         let bytes = crate::texture::encode(&crate::texture::Texture { width: w, height: h, pixels: px }).unwrap();
-        let packed =
-            Raster::packed(100, 80, PackedSource { bytes: Arc::from(bytes.as_slice()), at: (3, 4), area: (90, 70) });
+        let packed = Raster::packed(100, 80, PackedSource { bytes: Arc::new(bytes), at: (3, 4), area: (90, 70) });
         let p = packed.packed_part().unwrap();
         let whole = packed.read_rect(packed.bounds());
         let version = packed.tile_version(0, 0);

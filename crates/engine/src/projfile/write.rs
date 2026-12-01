@@ -1698,7 +1698,7 @@ impl<'a> Writer<'a> {
         if *opacity != l.opacity {
             patch.keyed("op", num(inherit.own_opacity(l.opacity)), !current);
         }
-        if was != art {
+        if **was != *art {
             if !current {
                 // the older form changes to the current one: plain opacity, short transform
                 let op = first_number(original.get("op").unwrap_or(&Value::Null)).unwrap_or(1.0) as f32;

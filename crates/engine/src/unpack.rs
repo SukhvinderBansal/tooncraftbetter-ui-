@@ -183,8 +183,9 @@ fn let_go_down_to(h: &mut Held, goal: u64, all: bool) {
         if !all && h.bytes <= goal {
             break;
         }
+        let bytes = p.unpacked_bytes();
         if p.let_go() {
-            h.bytes = h.bytes.saturating_sub(p.unpacked_bytes());
+            h.bytes = h.bytes.saturating_sub(bytes);
             LET_GO.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -323,7 +324,7 @@ mod tests {
     fn packed(side: u16, shade: u8) -> Raster {
         let px = [shade, shade, shade, 255].repeat(usize::from(side) * usize::from(side));
         let bytes = encode(&Texture { width: side, height: side, pixels: px }).unwrap();
-        let source = PackedSource { bytes: Arc::from(bytes.as_slice()), at: (0, 0), area: (side.into(), side.into()) };
+        let source = PackedSource { bytes: Arc::new(bytes), at: (0, 0), area: (side.into(), side.into()) };
         Raster::packed(side.into(), side.into(), source)
     }
 

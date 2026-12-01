@@ -76,10 +76,13 @@ impl Smoother {
         while self.samples.len() > self.window {
             self.samples.pop_front();
         }
-        let n = self.samples.len() as f32;
+        // the bell's middle a quarter of the window back and its spread from half the window, both
+        // counted in whole samples
+        let n = self.samples.len();
+        let (middle, half) = ((n / 4) as f32, (n / 2).max(1) as f32);
         let (mut x, mut y, mut p, mut total) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for (j, (q, w)) in self.samples.iter().rev().enumerate() {
-            let d = 5.0 * (j as f32 - n / 4.0).abs() / (n / 2.0);
+            let d = 5.0 * (j as f32 - middle).abs() / half;
             let g = f64::from((-0.5 * d * d).exp() * w);
             x += g * f64::from(q.x);
             y += g * f64::from(q.y);
@@ -182,12 +185,35 @@ mod tests {
         // 50 %: a window of 287; once the start's copies have gone by, about 72 samples behind
         let (_, out) = run(0.5, false, 1.0, 1200);
         let lag = 1199.0 - out[1199].x;
-        assert!((lag - 287.0 / 4.0).abs() < 1.5, "{lag}");
+        assert!((lag - 71.5).abs() < 0.1, "{lag}");
         // anchored: early on it hardly leaves the start
         assert!(out[30].x < 1.0, "{}", out[30].x);
-        // 10 %: about 4 samples behind
+        // 10 %: 3 samples behind (a whole quarter of the window of 15)
         let (_, out) = run(0.1, false, 1.0, 200);
-        assert!((199.0 - out[199].x - 3.75).abs() < 0.5, "{}", out[199].x);
+        assert!((199.0 - out[199].x - 3.0).abs() < 0.1, "{}", out[199].x);
+    }
+
+    #[test]
+    fn the_bell_sits_a_whole_quarter_of_the_window_back() {
+        // 10 %: a window of 15, the bell's middle 3 samples back (not 3.75) and its spread 7 wide:
+        // a pen standing at 0 for long, then one sample at each whole place, gives the mean of
+        // those places under that bell
+        let mut s = Smoother::new(0.1, false);
+        for _ in 0..40 {
+            s.add(Sample::new(0.0, 0.0, 1.0));
+        }
+        let mut last = Sample::new(0.0, 0.0, 1.0);
+        for i in 1..=20 {
+            last = s.add(Sample::new(i as f32, 0.0, 1.0));
+        }
+        let (mut sum, mut total) = (0.0f64, 0.0f64);
+        for j in 0..15 {
+            let d = 5.0 * (j as f64 - 3.0).abs() / 7.0;
+            let g = (-0.5 * d * d).exp();
+            sum += g * (20 - j) as f64;
+            total += g;
+        }
+        assert!((f64::from(last.x) - sum / total).abs() < 1e-3, "{} {}", last.x, sum / total);
     }
 
     #[test]

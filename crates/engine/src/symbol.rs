@@ -227,7 +227,13 @@ fn stop_drawing() -> bool {
 struct KeptFrame {
     pixels: Raster,
     used: u64,
+    /// It cut to the canvases of the clips holding it (see [`fitted`]), each the size it was cut
+    /// to: sharing its tiles where they lie wholly inside, so not counted again.
+    cuts: Vec<((u32, u32), Raster)>,
 }
+
+/// The most canvases a kept frame keeps its cuts to.
+const CUTS_KEPT: usize = 4;
 
 /// The pictures of symbol clips' frames made so far, and what each symbol layer was last given.
 #[derive(Clone, Debug, Default)]
@@ -326,6 +332,29 @@ impl SymbolPictures {
         })
     }
 
+    /// Clip `clip`'s frame `frame` cut to a holder's canvas `canvas`, if it is kept cut so (marked
+    /// read by this pass).
+    fn kept_cut(&mut self, clip: Id, frame: u32, canvas: (u32, u32)) -> Option<Raster> {
+        let pass = self.pass;
+        let k = self.frames.get_mut(&(clip, frame))?;
+        let cut = k.cuts.iter().find(|(c, _)| *c == canvas).map(|(_, r)| r.clone())?;
+        k.used = pass;
+        Some(cut)
+    }
+
+    /// Keeps `cut` as clip `clip`'s frame `frame` cut to `canvas`, while that frame is kept.
+    fn keep_cut(&mut self, clip: Id, frame: u32, canvas: (u32, u32), cut: &Raster) {
+        if let Some(k) = self.frames.get_mut(&(clip, frame))
+            && (k.pixels.width(), k.pixels.height()) != canvas
+            && !k.cuts.iter().any(|(c, _)| *c == canvas)
+        {
+            if k.cuts.len() >= CUTS_KEPT {
+                k.cuts.remove(0);
+            }
+            k.cuts.push((canvas, cut.clone()));
+        }
+    }
+
     /// Marks clip `clip`'s frame `frame`, if kept, as shown by this pass.
     fn touch_frame(&mut self, clip: Id, frame: u32) {
         let pass = self.pass;
@@ -339,7 +368,7 @@ impl SymbolPictures {
     /// see [`SymbolPictures::trim_frames`]).
     fn keep_frame(&mut self, clip: Id, frame: u32, pixels: Raster) {
         let bytes = pixels.painted_bytes();
-        if let Some(old) = self.frames.insert((clip, frame), KeptFrame { pixels, used: self.pass }) {
+        if let Some(old) = self.frames.insert((clip, frame), KeptFrame { pixels, used: self.pass, cuts: Vec::new() }) {
             self.frames_bytes = self.frames_bytes.saturating_sub(old.pixels.painted_bytes());
         }
         self.frames_bytes += bytes;
@@ -751,7 +780,7 @@ pub(crate) fn show_drawing(
         }
         let was = std::mem::replace(&mut pictures.pending, false);
         let picture = match found {
-            Some(s) if !chain.contains(&u.clip) => clip_frame(symbols, s, at, pictures, chain),
+            Some(s) if !chain.contains(&u.clip) => clip_frame_cut(symbols, s, at, canvas, pictures, chain),
             _ => Raster::new(canvas.0, canvas.1),
         };
         let framed = found.and_then(|s| framing(&s.clip, at));
@@ -760,7 +789,7 @@ pub(crate) fn show_drawing(
             u.framed = framed;
             u.fills = fills;
         }
-        l.pixels = fitted(picture, canvas);
+        l.pixels = picture;
         if top && !pictures.only_kept {
             let m = Made {
                 want,
@@ -771,14 +800,37 @@ pub(crate) fn show_drawing(
             };
             pictures.ready.insert(l.id, m);
         }
-        // a picture drawn with a video's picture still coming is drawn again next time
-        if pictures.pending {
-            pictures.shown.remove(&l.id);
-        } else {
-            pictures.shown.insert(l.id, want);
+        // a picture drawn with a video's picture still coming is drawn again next time; what a
+        // layer shows is kept only for the shown clip's own (inside a clip being drawn, the layer
+        // is a copy's, its picture let go of with it: what the clip keeps there is still the
+        // picture it had)
+        if top {
+            if pictures.pending {
+                pictures.shown.remove(&l.id);
+            } else {
+                pictures.shown.insert(l.id, want);
+            }
         }
         pictures.pending |= was;
     }
+}
+
+/// Symbol `s`'s frame `frame` (see [`clip_frame`]) cut to its holder's canvas `canvas` (see
+/// [`fitted`]): kept so with the frame, for the next holder of that size showing it.
+fn clip_frame_cut(
+    symbols: &[Symbol],
+    s: &Symbol,
+    frame: u32,
+    canvas: (u32, u32),
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) -> Raster {
+    if let Some(cut) = pictures.kept_cut(s.clip.id, frame, canvas) {
+        return cut;
+    }
+    let cut = fitted(clip_frame(symbols, s, frame, pictures, chain), canvas);
+    pictures.keep_cut(s.clip.id, frame, canvas, &cut);
+    cut
 }
 
 /// Layer `l`, `local` frames into its drawing, shows its keyed path or text there: drawn away from
@@ -1533,6 +1585,50 @@ mod tests {
         assert!(shows_its_own(&whole));
         // (and drawing a frame afterwards has no time limit)
         assert!(!stop_drawing());
+    }
+
+    /// A symbol inside a symbol shows the frame it is at in every frame of the clip holding it:
+    /// the holder's frames 1 and 2 both show the inner one's frame 2 (blue), drawn one after the
+    /// other in one pass (the second once took the first's word that the inner layer showed it, and
+    /// showed the picture the clip kept there: nothing).
+    #[test]
+    fn a_symbol_inside_another_shows_its_frame_in_each_of_the_holders_frames() {
+        let mut p = Project::new("s", 4, 4, 24);
+        let mut inner_row = p.new_animation_layer("Inner");
+        let mut red = p.new_drawing(1, 1);
+        red.layers[0].pixels.paste(0, 0, 1, 1, &[255, 0, 0, 255]);
+        let mut blue = p.new_drawing(2, 1);
+        blue.layers[0].pixels.paste(0, 0, 1, 1, &[0, 0, 255, 255]);
+        inner_row.drawings = vec![red, blue];
+        let inner = p.new_symbol("Inner", (4, 4), 24, vec![inner_row]);
+        let mut holder_row = p.new_animation_layer("Holder");
+        let mut held = p.new_drawing(1, 2);
+        let mut l = p.new_symbol_layer("Use", inner, Vec2::ZERO);
+        l.keyframes = keyed(&[(0, 2, EaseKind::Hold)]);
+        held.layers = vec![l];
+        holder_row.drawings = vec![held];
+        let holder = p.new_symbol("Holder", (4, 4), 24, vec![holder_row]);
+        let first = p.new_symbol_layer("First", holder, Vec2::ZERO);
+        let mut second = p.new_symbol_layer("Second", holder, Vec2::ZERO);
+        if let Some(u) = second.symbol.as_mut() {
+            u.time = 2;
+        }
+        p.scenes[0].layers[0].drawings[0].layers = vec![first, second];
+        let mut pictures = SymbolPictures::of(&p.file);
+        p.show_symbols(0, None, 1, &mut pictures);
+        let shown: Vec<[u8; 4]> =
+            p.scenes[0].layers[0].drawings[0].layers.iter().map(|l| l.pixels.pixel(0, 0)).collect();
+        assert_eq!(shown, [[0, 0, 255, 255], [0, 0, 255, 255]]);
+        // and again in another pass, the holder's frames read from what is kept
+        let mut again = p.clone();
+        for l in &mut again.scenes[0].layers[0].drawings[0].layers {
+            l.pixels = Raster::new(4, 4);
+        }
+        pictures.shown.clear();
+        again.show_symbols(0, None, 1, &mut pictures);
+        let shown: Vec<[u8; 4]> =
+            again.scenes[0].layers[0].drawings[0].layers.iter().map(|l| l.pixels.pixel(0, 0)).collect();
+        assert_eq!(shown, [[0, 0, 255, 255], [0, 0, 255, 255]]);
     }
 
     #[test]

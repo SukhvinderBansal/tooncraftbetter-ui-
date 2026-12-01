@@ -416,35 +416,89 @@ pub fn place_keeping(src: &Raster, m: Affine, width: u32, height: u32, nearest: 
     out
 }
 
-/// `src` drawn through `m` into `out` (clear) within `area`.
+/// A place reaching this many of the picture's tiles is shared among threads (fewer aren't worth
+/// their start); they make this many tiles each at a time before those are laid.
+const PLACE_SHARED_FROM: usize = 24;
+const PLACE_BATCH: usize = 32;
+
+/// Tiles placed on one thread: each one's column and row, and its pixels.
+type PlacedTiles = Vec<((i32, i32), Vec<u8>)>;
+
+/// `src` drawn through `m` into `out` (clear) within `area`: tile by tile, a large one shared
+/// among threads.
 fn place_into(src: &Raster, m: Affine, out: &mut Raster, area: IRect, nearest: bool) {
     let Some(inv) = m.inverse() else { return };
     let reach = mapped_bounds(m, src.content_tile_bounds()).intersect(area);
     if reach.is_empty() {
         return;
     }
-    let mut block = vec![0u8; (TILE * TILE * 4) as usize];
-    for (tx, ty) in tiles_over(reach) {
-        let o = tile_rect(tx, ty);
-        let mut ink = false;
-        for (i, px) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (x, y) = (o.x0 + (i as u32 % TILE) as i32, o.y0 + (i as u32 / TILE) as i32);
-            *px = [0; 4];
-            if x < area.x0 || y < area.y0 || x >= area.x1 || y >= area.y1 {
-                continue;
-            }
-            let q = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
-            let s = sample(src, q.x, q.y, nearest);
-            if s[3] > 0.0 {
-                *px = s.map(|v| v.round().clamp(0.0, 255.0) as u8);
-                ink |= px[3] > 0;
+    let tiles: Vec<(i32, i32)> = tiles_over(reach).collect();
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(tiles.len() / PLACE_SHARED_FROM);
+    let bytes = (TILE * TILE * 4) as usize;
+    if threads < 2 {
+        let mut block = vec![0u8; bytes];
+        for &t in &tiles {
+            if place_tile(src, inv, t, area, nearest, &mut block) {
+                lay_placed(out, t, &block, area);
             }
         }
-        if ink && let Some(tile) = out.tile_mut_at(tx, ty) {
-            tile.px.copy_from_slice(&block);
-            if o.intersect(out.bounds()) != o && area.intersect(out.bounds()) != area {
-                out.mark_past_edge();
-            }
+        return;
+    }
+    for batch in tiles.chunks(threads * PLACE_BATCH) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let made: Vec<PlacedTiles> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        let mut block = vec![0u8; bytes];
+                        while let Some(&t) = batch.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                            if place_tile(src, inv, t, area, nearest, &mut block) {
+                                mine.push((t, block.clone()));
+                            }
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            workers.into_iter().filter_map(|w| w.join().ok()).collect()
+        });
+        for (t, block) in made.into_iter().flatten() {
+            lay_placed(out, t, &block, area);
+        }
+    }
+}
+
+/// Tile `(tx, ty)` of `src` drawn through the inverse map `inv` into `block` (its pixels outside
+/// `area` clear); whether any has ink.
+fn place_tile(src: &Raster, inv: Affine, (tx, ty): (i32, i32), area: IRect, nearest: bool, block: &mut [u8]) -> bool {
+    let o = tile_rect(tx, ty);
+    let mut ink = false;
+    for (i, px) in block.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (o.x0 + (i as u32 % TILE) as i32, o.y0 + (i as u32 / TILE) as i32);
+        *px = [0; 4];
+        if x < area.x0 || y < area.y0 || x >= area.x1 || y >= area.y1 {
+            continue;
+        }
+        let q = inv.apply(Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+        let s = sample(src, q.x, q.y, nearest);
+        if s[3] > 0.0 {
+            *px = s.map(|v| v.round().clamp(0.0, 255.0) as u8);
+            ink |= px[3] > 0;
+        }
+    }
+    ink
+}
+
+/// `block` laid as tile `(tx, ty)` of `out`, placed within `area`.
+fn lay_placed(out: &mut Raster, (tx, ty): (i32, i32), block: &[u8], area: IRect) {
+    let o = tile_rect(tx, ty);
+    let bounds = out.bounds();
+    if let Some(tile) = out.tile_mut_at(tx, ty) {
+        tile.px.copy_from_slice(block);
+        if o.intersect(bounds) != o && area.intersect(bounds) != area {
+            out.mark_past_edge();
         }
     }
 }
@@ -457,6 +511,47 @@ mod tests {
 
     fn close(a: Vec2, b: Vec2) -> bool {
         a.distance(b) < 1e-3
+    }
+
+    /// A large picture placed (turned, scaled and moved) is shared among threads, laying the same
+    /// pixels as one tile after another on one thread.
+    #[test]
+    fn a_large_place_shared_among_threads_lays_what_one_thread_does() {
+        let (w, h) = (2048, 1536);
+        let mut src = Raster::new(w, h);
+        let (cols, rows) = src.grid();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                if (tx + ty) % 5 == 0 {
+                    continue;
+                }
+                let Some(tile) = src.tile_mut(tx, ty) else { continue };
+                for (i, px) in tile.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let v = ((i as u32 * 7 + tx * 13 + ty * 29) % 251) as u8;
+                    *px = [v / 2, v / 3, v / 4, v];
+                }
+            }
+        }
+        let m = Affine::translate(Vec2::new(-1024.0, -768.0))
+            .then(Affine::rotate(0.3))
+            .then(Affine::scale(0.9))
+            .then(Affine::translate(Vec2::new(1100.0, 700.0)));
+        let started = std::time::Instant::now();
+        let shared = place_exact(&src, m, w, h, false);
+        let took_shared = started.elapsed();
+        let mut one = Raster::new(w, h);
+        let (inv, area) = (m.inverse().unwrap(), one.bounds());
+        let mut block = vec![0u8; (TILE * TILE * 4) as usize];
+        let started = std::time::Instant::now();
+        for t in tiles_over(mapped_bounds(m, src.content_tile_bounds()).intersect(area)) {
+            if place_tile(&src, inv, t, area, false, &mut block) {
+                lay_placed(&mut one, t, &block, area);
+            }
+        }
+        let took_one = started.elapsed();
+        println!("{w}×{h} placed: shared {took_shared:?}, one thread {took_one:?}");
+        assert!(!shared.is_clear());
+        assert!(shared == one);
     }
 
     #[test]

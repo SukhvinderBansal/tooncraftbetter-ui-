@@ -474,8 +474,12 @@ impl Editor {
                         key_menu: false,
                     });
                 }
+                // the current drawing tapped on the current frame (or anywhere on it while the frames
+                // are too narrow to pick one): its menu; on another of its frames the tap moves the
+                // current frame there, as on any other drawing
                 let tapped = self.drawing_on(row, frame);
-                let current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
+                let on_current = row == self.layer && tapped.is_some() && tapped == self.current_drawing_id();
+                let current = on_current && (frame == self.frame || fw < chrome::DISCRETE_FRAME_WIDTH);
                 let beside = tapped.is_some_and(|d| self.secondary_drawings.contains(&d));
                 if let Some(id) = tapped.filter(|_| current || beside) {
                     self.grid.menu = Some((row, id));
@@ -1539,6 +1543,46 @@ mod tests {
         assert_eq!(beside(&e), vec![vec![2, 4], vec![], vec![]]);
         e.go_to_frame(1);
         assert_eq!(beside(&e), none());
+    }
+
+    #[test]
+    fn a_tap_on_another_frame_of_the_current_drawing_moves_there_and_the_next_opens_its_menu_with_split() {
+        let mut e = editor();
+        let menu = |e: &Editor| e.drawing_menu().into_iter().flatten().collect::<Vec<_>>();
+        // R1's drawing on frames 2-3 made current from its first frame
+        assert_eq!(tap(&mut e, at(0, 2), 0.0), None);
+        assert_eq!((e.layer, e.frame), (0, 2));
+        // its second frame tapped: the current frame moves there, no menu
+        assert_eq!(tap(&mut e, at(0, 3), 1.0), None);
+        assert_eq!((e.layer, e.frame), (0, 3));
+        // tapped there again: its menu over that frame, with Add Drawing and Split Drawing (the
+        // current frame isn't its first)
+        assert_eq!(
+            tap(&mut e, at(0, 3), 2.0),
+            Some(DrawingMenuAt { frame: 3, y: 0.0, cell_menu: None, key_menu: false })
+        );
+        let items = menu(&e);
+        assert!(
+            items.contains(&DrawingAction::AddDrawing) && items.contains(&DrawingAction::SplitDrawing),
+            "{items:?}"
+        );
+        // back on its first frame: its menu there has neither
+        assert_eq!(tap(&mut e, at(0, 2), 3.0), None);
+        assert!(tap(&mut e, at(0, 2), 4.0).is_some());
+        let items = menu(&e);
+        assert!(
+            !items.contains(&DrawingAction::AddDrawing) && !items.contains(&DrawingAction::SplitDrawing),
+            "{items:?}"
+        );
+        // frames too narrow to pick one (under 20 wide): a tap anywhere on the current drawing opens
+        // its menu, the current frame kept
+        let narrow = |f: u32| Vec2::new(chrome::frame_x(f, 10.0, 0.0) + 2.0, 10.0);
+        e.grid_press(narrow(3), 10.0, WIN, 5.0);
+        assert!(e.grid_release(5.05).is_some());
+        assert_eq!(e.frame, 2);
+        // another row's drawing still moves there and picks the row
+        assert_eq!(tap(&mut e, at(1, 3), 6.0), None);
+        assert_eq!((e.layer, e.frame), (1, 3));
     }
 
     #[test]

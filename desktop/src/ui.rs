@@ -72,6 +72,8 @@ pub fn shade(alpha: u32) -> Color32 {
 pub struct UiState {
     /// The crop tool was in hand last frame (taking it up opens the Properties panel).
     pub cropping: bool,
+    /// A field had the keyboard when the keys were last looked at.
+    pub typing: bool,
     /// The top bar's second row (the disclosure arrow).
     pub labels: bool,
     pub fullscreen: bool,
@@ -356,6 +358,31 @@ pub fn sink(ui: &Ui, id: egui::Id, rect: Rect) {
 /// kept on a screen shorter than it): unlike `f32::clamp`, never a panic.
 pub fn within(v: f32, lo: f32, hi: f32) -> f32 {
     v.min(hi).max(lo)
+}
+
+/// Where a one-line field typed into in place stands this frame (see [`typing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// Still being typed into.
+    Going,
+    /// Ended by Enter, a press elsewhere or another field taking the keyboard: what was typed is
+    /// kept.
+    Kept,
+    /// Ended by Escape: the value stays as it was.
+    Escaped,
+}
+
+/// A one-line field typed into in place (`edit`, its response this frame): it takes the keyboard
+/// as it opens (once the press that opened it is let go, so its let-go doesn't count as a click
+/// elsewhere) and not again once it has had it, so Enter, a press elsewhere or Escape end it.
+pub fn typing(ui: &Ui, edit: &egui::Response) -> Typed {
+    if edit.lost_focus() {
+        return if ui.input(|i| i.key_pressed(egui::Key::Escape)) { Typed::Escaped } else { Typed::Kept };
+    }
+    if !ui.ctx().memory(|m| m.has_focus(edit.id)) && !ui.input(|i| i.pointer.any_down()) {
+        edit.request_focus();
+    }
+    Typed::Going
 }
 
 /// A button's highlight: the chosen tool or open panel.
@@ -1570,7 +1597,9 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
 
 /// Hands key presses to the core's shortcuts (not while a text field has the keyboard).
 fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
-    if ui.ctx().memory(|m| m.focused().is_some()) {
+    // (nor in the frame a field let the keyboard go: its Escape or Enter is the field's)
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    if std::mem::replace(&mut state.typing, typing) || typing {
         return;
     }
     let presses = presses(ui);

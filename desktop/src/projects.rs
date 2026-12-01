@@ -24,9 +24,8 @@ use crate::ui::{bold, c, medium, semibold};
 pub struct ProjectsUi {
     pub popover: Option<Pop>,
     pub sheet: Option<Sheet>,
-    /// The item whose name is being edited, and the name so far; focus it on the next frame.
+    /// The item whose name is being edited, and the name so far.
     pub renaming: Option<(String, String)>,
-    focus_rename: bool,
     /// Delete was asked for: the alert shows what the core asks, about the items it names.
     pub confirm_delete: Option<tooncraft_core::DeletePrompt>,
     /// The session, for imports that go to the app's brushes and fonts.
@@ -189,7 +188,6 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
                 4 => match library.add_folder() {
                     Ok(id) => {
                         st.renaming = Some((id, library::UNNAMED.to_owned()));
-                        st.focus_rename = true;
                     }
                     Err(e) => st.message = Some(format!("The folder couldn't be made: {e}")),
                 },
@@ -511,7 +509,7 @@ fn name_line(
 ) {
     let editing = st.renaming.as_ref().is_some_and(|(id, _)| *id == item.id);
     if editing {
-        let mut done = false;
+        let mut done = crate::ui::Typed::Going;
         if let Some((_, name)) = st.renaming.as_mut() {
             let edit = ui.put(
                 rect,
@@ -522,13 +520,12 @@ fn name_line(
                     .text_color(c(looks().name))
                     .align(Align2::LEFT_CENTER),
             );
-            if st.focus_rename {
-                edit.request_focus();
-                st.focus_rename = false;
-            }
-            done = edit.lost_focus();
+            done = crate::ui::typing(ui, &edit);
         }
-        if done && let Some((id, name)) = st.renaming.take() {
+        if done != crate::ui::Typed::Going
+            && let Some((id, name)) = st.renaming.take()
+            && done == crate::ui::Typed::Kept
+        {
             if let Err(e) = library.rename(id, name) {
                 st.message = Some(format!("It couldn't be renamed: {e}"));
             }
@@ -541,7 +538,6 @@ fn name_line(
     let hit = ui.interact(rect, ui.scope_id().with(("name", &item.id)), Sense::click());
     if hit.clicked() && !modal && item.kind != ItemKind::Damaged && !selecting {
         st.renaming = Some((item.id.clone(), item.name.clone()));
-        st.focus_rename = true;
     }
 }
 
@@ -729,7 +725,6 @@ fn drag(
         match library.drag_drop(target) {
             Ok(DropOutcome::NewFolder { id }) => {
                 st.renaming = Some((id, library::UNNAMED.to_owned()));
-                st.focus_rename = true;
             }
             Ok(_) => {}
             Err(e) => st.message = Some(format!("It couldn't be moved: {e}")),
@@ -826,7 +821,6 @@ fn select_bar(
             1 => {
                 if let Some(item) = library.selected_one() {
                     st.renaming = Some((item.id, item.name));
-                    st.focus_rename = true;
                 }
             }
             2 => export(library, st),

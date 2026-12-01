@@ -447,14 +447,17 @@ fn draw_row(
                                     .margin(egui::Margin::ZERO)
                                     .text_color(c(theme().text)),
                             );
-                            edit.request_focus();
-                            if edit.lost_focus() {
-                                done = Some(typed.clone());
+                            match crate::ui::typing(ui, &edit) {
+                                crate::ui::Typed::Going => {}
+                                crate::ui::Typed::Kept => done = Some(Some(typed.clone())),
+                                crate::ui::Typed::Escaped => done = Some(None),
                             }
                         }
                     });
                 if let Some(typed) = done {
-                    session.settings_text(row.control, typed);
+                    if let Some(typed) = typed {
+                        session.settings_text(row.control, typed);
+                    }
                     st.editing = None;
                 }
             } else {

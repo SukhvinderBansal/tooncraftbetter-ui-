@@ -6,7 +6,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui,
 use tooncraft_core::{LoopSettings, OnionSettings, Session};
 
 use crate::icons::{self, Icon};
-use crate::ui::{c, popover_card};
+use crate::ui::{Typed, c, popover_card};
 
 /// The segmented control: a track with the chosen segment raised. Returns a newly chosen one.
 pub fn segmented(ui: &mut Ui, rect: Rect, labels: &[&str], chosen: usize, id: &str) -> Option<usize> {
@@ -442,13 +442,15 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, an
             if state.renaming_scene.as_ref().is_some_and(|(k, _)| *k == i) {
                 let field =
                     Rect::from_min_size(pos2(row.left() + 14.0, row.center().y - 12.0), vec2(row.width() - 28.0, 24.0));
-                let mut finished = false;
+                let mut typed = Typed::Going;
                 if let Some((_, text)) = state.renaming_scene.as_mut() {
                     let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
-                    edit.request_focus();
-                    finished = edit.lost_focus();
+                    typed = crate::ui::typing(ui, &edit);
                 }
-                if finished && let Some((index, text)) = state.renaming_scene.take() {
+                if typed != Typed::Going
+                    && let Some((index, text)) = state.renaming_scene.take()
+                    && typed == Typed::Kept
+                {
                     session.rename_scene(index as u32, text);
                 }
             }
@@ -494,7 +496,7 @@ pub fn looping(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, a
             let typing = state.loop_field.as_ref().is_some_and(|(i, _)| *i == k);
             if typing {
                 let text_rect = Rect::from_min_max(field.min + vec2(50.0, 4.0), field.max - vec2(10.0, 4.0));
-                let mut finished = false;
+                let mut typed = Typed::Going;
                 if let Some((_, text)) = state.loop_field.as_mut() {
                     let edit = ui.put(
                         text_rect,
@@ -503,10 +505,12 @@ pub fn looping(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, a
                             .align(Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    edit.request_focus();
-                    finished = edit.lost_focus();
+                    typed = crate::ui::typing(ui, &edit);
                 }
-                if finished && let Some((_, text)) = state.loop_field.take() {
+                if typed != Typed::Going
+                    && let Some((_, text)) = state.loop_field.take()
+                    && typed == Typed::Kept
+                {
                     session.type_loop_field(start, text);
                     l = session.loop_settings();
                 }

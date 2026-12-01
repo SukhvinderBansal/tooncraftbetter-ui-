@@ -8,7 +8,7 @@ use tooncraft_core::{DrawingLayerInfo, LayerAction, LayerList, Session, layer_ac
 
 use crate::icons::Icon;
 use crate::reorder::ListArea;
-use crate::ui::{UiState, c, icon_button, label, popover_card};
+use crate::ui::{Typed, UiState, c, icon_button, label, popover_card};
 
 /// The panel's place on a screen with the timeline `timeline_h` tall, below the top bar (and its
 /// labels' tab when that is open, `tab` deep).
@@ -230,13 +230,15 @@ fn layer_row(
     let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
     if renaming {
         let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift - indent, 24.0));
-        let mut done = false;
+        let mut typed = Typed::Going;
         if let Some((_, text)) = state.renaming.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));
-            edit.request_focus();
-            done = edit.lost_focus();
+            typed = crate::ui::typing(ui, &edit);
         }
-        if done && let Some((index, text)) = state.renaming.take() {
+        if typed != Typed::Going
+            && let Some((index, text)) = state.renaming.take()
+            && typed == Typed::Kept
+        {
             session.rename_drawing_layer(index as u32, text);
         }
     } else {

@@ -32,9 +32,8 @@ pub struct ClipLibraryUi {
     popover: Option<Pop>,
     /// The New Animation Clip sheet over it.
     sheet: Option<crate::projects::Sheet>,
-    /// The clip whose name is being edited, and the name so far; focus it on the next frame.
+    /// The clip whose name is being edited, and the name so far.
     renaming: Option<(u64, String)>,
-    focus_rename: bool,
     search: String,
     scroll: f32,
     /// A press closed a popover: until it is let go, it reaches nothing under it.
@@ -118,6 +117,8 @@ fn system_picker(photos: bool) -> Vec<ImportPath> {
 pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rect) -> bool {
     let z = tooncraft_core::library_sizes();
     let view = session.clip_library();
+    // a name being typed takes Escape for itself (it ends there, the sheet stays)
+    let was_renaming = st.renaming.is_some();
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("clip library"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
@@ -170,7 +171,6 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
                 1 => {
                     if let Some(id) = session.add_library_folder() {
                         st.renaming = Some((id, tooncraft_core::new_folder_name()));
-                        st.focus_rename = true;
                     }
                 }
                 _ => st.popover = Some(Pop::Add),
@@ -365,7 +365,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             st.sheet = None;
         } else if st.popover.is_some() {
             st.popover = None;
-        } else if st.renaming.is_none() {
+        } else if !was_renaming {
             return false;
         }
     }
@@ -469,7 +469,7 @@ fn name_line(
 ) {
     let editing = st.renaming.as_ref().is_some_and(|(id, _)| *id == item.id);
     if editing {
-        let mut done = false;
+        let mut done = crate::ui::Typed::Going;
         let area = egui::Area::new(ui.scope_id().with(("clip name", item.id)))
             .constrain(false)
             .order(egui::Order::Foreground)
@@ -488,13 +488,12 @@ fn name_line(
                     )
                 })
                 .inner;
-            if st.focus_rename {
-                edit.request_focus();
-                st.focus_rename = false;
-            }
-            done = edit.lost_focus();
+            done = crate::ui::typing(ui, &edit);
         }
-        if done && let Some((id, name)) = st.renaming.take() {
+        if done != crate::ui::Typed::Going
+            && let Some((id, name)) = st.renaming.take()
+            && done == crate::ui::Typed::Kept
+        {
             session.rename_clip(id, name);
         }
         return;
@@ -503,7 +502,6 @@ fn name_line(
     // tapping the name renames it in place
     if hit(ui, &format!("clip name {}", item.id), rect, Sense::click()).clicked() && !blocked && !selecting {
         st.renaming = Some((item.id, item.name.clone()));
-        st.focus_rename = true;
     }
 }
 
@@ -649,7 +647,6 @@ fn drag(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, view: &ClipLibra
         st.dragging = false;
         if let Some(id) = session.library_drop(target) {
             st.renaming = Some((id, tooncraft_core::new_folder_name()));
-            st.focus_rename = true;
         }
         return;
     }
@@ -718,7 +715,6 @@ fn select_bar(
             && let (Some(id), Some(name)) = (one, name)
         {
             st.renaming = Some((id, name));
-            st.focus_rename = true;
         }
     }
     close

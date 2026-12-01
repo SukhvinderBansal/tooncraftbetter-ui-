@@ -512,8 +512,15 @@ fn thumb_x(x0: f32, x1: f32, pos: f32) -> f32 {
     x0 + THUMB + (x1 - x0 - 2.0 * THUMB).max(0.0) * pos
 }
 
-/// A field typed into in place over `rect`; the text when it was left.
-fn field(ui: &mut Ui, id: egui::Id, rect: Rect, typed: &mut String, font: FontId, align: Align2) -> Option<String> {
+/// A field typed into in place over `rect`; once left, the text to keep (none when Escape left it).
+fn field(
+    ui: &mut Ui,
+    id: egui::Id,
+    rect: Rect,
+    typed: &mut String,
+    font: FontId,
+    align: Align2,
+) -> Option<Option<String>> {
     let mut done = None;
     egui::Area::new(id).constrain(false).order(egui::Order::Tooltip).fixed_pos(rect.min).show(ui.ctx(), |ui| {
         let edit = ui.add_sized(
@@ -525,9 +532,10 @@ fn field(ui: &mut Ui, id: egui::Id, rect: Rect, typed: &mut String, font: FontId
                 .margin(egui::Margin::ZERO)
                 .text_color(c(theme().text)),
         );
-        edit.request_focus();
-        if edit.lost_focus() {
-            done = Some(typed.clone());
+        match crate::ui::typing(ui, &edit) {
+            crate::ui::Typed::Going => {}
+            crate::ui::Typed::Kept => done = Some(Some(typed.clone())),
+            crate::ui::Typed::Escaped => done = Some(None),
         }
     });
     done
@@ -640,7 +648,9 @@ fn draw_row(
                     done = field(ui, id.with("name"), rect, typed, regular(20.0), Align2::LEFT_CENTER);
                 }
                 if let Some(typed) = done {
-                    session.export_text(row.control, typed);
+                    if let Some(typed) = typed {
+                        session.export_text(row.control, typed);
+                    }
                     st.editing = None;
                 }
             } else {
@@ -678,7 +688,9 @@ fn draw_row(
                     done = field(ui, id.with("field"), rect, typed, regular(14.0), Align2::RIGHT_CENTER);
                 }
                 if let Some(typed) = done {
-                    session.export_text(row.control, typed);
+                    if let Some(typed) = typed {
+                        session.export_text(row.control, typed);
+                    }
                     st.editing = None;
                 }
             } else {
@@ -731,7 +743,9 @@ fn draw_box(
             done = field(ui, id.with("field"), value, typed, regular(14.0), Align2::RIGHT_CENTER);
         }
         if let Some(typed) = done {
-            session.export_text(b.control, typed);
+            if let Some(typed) = typed {
+                session.export_text(b.control, typed);
+            }
             st.editing = None;
         }
     } else {

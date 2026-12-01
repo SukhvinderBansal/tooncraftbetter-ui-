@@ -252,12 +252,13 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                         )
                     })
                     .inner;
-                if edit.lost_focus() {
-                    let typed = std::mem::take(name);
+                let typed = crate::ui::typing(ui, &edit);
+                if typed != crate::ui::Typed::Going {
+                    let name = std::mem::take(name);
                     st.renaming_collection = None;
-                    session.rename_collection(i as u32, typed);
-                } else {
-                    edit.request_focus();
+                    if typed == crate::ui::Typed::Kept {
+                        session.rename_collection(i as u32, name);
+                    }
                 }
             }
             None => {
@@ -348,12 +349,13 @@ pub fn library(ui: &mut Ui, session: &Session, st: &mut BrushUi, anchor: Pos2, s
                         )
                     })
                     .inner;
-                if edit.lost_focus() {
-                    let typed = std::mem::take(name);
+                let typed = crate::ui::typing(ui, &edit);
+                if typed != crate::ui::Typed::Going {
+                    let name = std::mem::take(name);
                     st.renaming_brush = None;
-                    session.rename_brush(view.shown, i as u32, typed);
-                } else {
-                    edit.request_focus();
+                    if typed == crate::ui::Typed::Kept {
+                        session.rename_brush(view.shown, i as u32, name);
+                    }
                 }
             }
             None => {
@@ -931,12 +933,13 @@ fn draw_row(
                         .align(egui::Align2::RIGHT_CENTER)
                         .frame(egui::Frame::NONE),
                 );
-                if edit.lost_focus() {
-                    let typed = std::mem::take(name);
+                let typed = crate::ui::typing(ui, &edit);
+                if typed != crate::ui::Typed::Going {
+                    let name = std::mem::take(name);
                     st.renaming = None;
-                    session.rename_edited_brush(typed);
-                } else {
-                    edit.request_focus();
+                    if typed == crate::ui::Typed::Kept {
+                        session.rename_edited_brush(name);
+                    }
                 }
             } else {
                 text(p, pos2(x1, r.center().y), Align2::RIGHT_CENTER, value, regular(15.0), theme().foreground);

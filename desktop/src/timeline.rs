@@ -10,7 +10,7 @@ use tooncraft_core::{LayerList, Session, TimelineInfo};
 
 use crate::icons::Icon;
 use crate::reorder::ListArea;
-use crate::ui::{Popover, UiState, c, icon_button, label};
+use crate::ui::{Popover, Typed, UiState, c, icon_button, label};
 
 pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl: &TimelineInfo) {
     let p = ui.painter().clone();
@@ -540,13 +540,15 @@ fn row_cell(
             pos2(row_rect.left() + 14.0 + shift, row_rect.center().y - 12.0),
             vec2(150.0 - shift - indent, 24.0),
         );
-        let mut done = false;
+        let mut typed = Typed::Going;
         if let Some((_, text)) = state.renaming_row.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(egui::FontId::proportional(15.0)));
-            edit.request_focus();
-            done = edit.lost_focus();
+            typed = crate::ui::typing(ui, &edit);
         }
-        if done && let Some((index, text)) = state.renaming_row.take() {
+        if typed != Typed::Going
+            && let Some((index, text)) = state.renaming_row.take()
+            && typed == Typed::Kept
+        {
             session.rename_layer(index as u32, text);
         }
     } else {

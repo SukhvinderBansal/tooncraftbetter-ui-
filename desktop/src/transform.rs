@@ -10,7 +10,7 @@ use tooncraft_core::icons::Icon;
 use tooncraft_core::{Session, TransformField, transform_looks};
 
 use crate::icons;
-use crate::ui::{Popover, UiState, c, medium, popover_card, semibold};
+use crate::ui::{Popover, Typed, UiState, c, medium, popover_card, semibold};
 
 fn at(p: tooncraft_core::GizmoPoint) -> Pos2 {
     pos2(p.x, p.y)
@@ -320,7 +320,7 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
         let editing = state.transform_edit.as_ref().is_some_and(|(e, _)| *e == field);
         let key = ui.scope_id().with(("transform field", k));
         if editing {
-            let mut done = false;
+            let mut done = Typed::Going;
             if let Some((_, typed)) = state.transform_edit.as_mut() {
                 let edit = ui.put(
                     f.shrink2(vec2(cards::FIELD_INSET, 4.0)),
@@ -329,11 +329,11 @@ pub fn card(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top:
                         .align(egui::Align2::RIGHT_CENTER)
                         .frame(egui::Frame::NONE),
                 );
-                edit.request_focus();
-                done = edit.lost_focus();
+                done = crate::ui::typing(ui, &edit);
             }
-            if done
+            if done != Typed::Going
                 && let Some((field, typed)) = state.transform_edit.take()
+                && done == Typed::Kept
                 && let Ok(n) = typed.trim().trim_end_matches('°').replace(',', ".").parse::<f32>()
             {
                 session.set_transform_field(field, n);

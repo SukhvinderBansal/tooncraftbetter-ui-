@@ -219,7 +219,7 @@ pub fn info(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2) -
             p.text(f.left_center() + pad, Align2::LEFT_CENTER, caption, label_font, c(theme().label));
             let editing = mu.field.as_ref().is_some_and(|(k, _)| *k == from);
             if editing {
-                let mut done = false;
+                let mut done = crate::ui::Typed::Going;
                 if let Some((_, typed)) = mu.field.as_mut() {
                     let edit = ui.put(
                         f.shrink2(vec2(l.field_pad, 4.0)),
@@ -229,11 +229,11 @@ pub fn info(ui: &mut Ui, session: &Session, state: &mut UiState, anchor: Pos2) -
                             .align(egui::Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    edit.request_focus();
-                    done = edit.lost_focus();
+                    done = crate::ui::typing(ui, &edit);
                 }
-                if done
+                if done != crate::ui::Typed::Going
                     && let Some((k, typed)) = mu.field.take()
+                    && done == crate::ui::Typed::Kept
                     && let Ok(n) = typed.trim().parse::<u32>()
                 {
                     let edit = if k { MarkerEdit::From { frame: n } } else { MarkerEdit::To { frame: n } };

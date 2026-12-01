@@ -11,7 +11,7 @@ use tooncraft_core::editor::effect_menu::EffectAction;
 use tooncraft_core::editor::{EffectControl, EffectRowKind};
 
 use crate::icons::Icon;
-use crate::ui::{UiState, bold, c, semibold};
+use crate::ui::{Typed, UiState, bold, c, semibold};
 
 /// The card list's row height, and the header above it.
 const ROW: f32 = k::EFFECT_ROW;
@@ -85,7 +85,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
                 pos2(r.left() + k::EFFECT_NAME_X, r.top() + 6.0),
                 pos2(eye.left() - 4.0, r.bottom() - 6.0),
             );
-            let mut done = false;
+            let mut done = Typed::Going;
             if let Some((_, _, typed)) = state.effect_rename.as_mut() {
                 let edit = ui.put(
                     field,
@@ -96,12 +96,12 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
                         .frame(egui::Frame::NONE)
                         .align(egui::Align2::LEFT_CENTER),
                 );
-                if !edit.has_focus() && !edit.lost_focus() {
-                    edit.request_focus();
-                }
-                done = edit.lost_focus();
+                done = crate::ui::typing(ui, &edit);
             }
-            if done && let Some((r2, id, typed)) = state.effect_rename.take() {
+            if done != Typed::Going
+                && let Some((r2, id, typed)) = state.effect_rename.take()
+                && done == Typed::Kept
+            {
                 session.rename_effect(r2, id, typed);
             }
         } else {
@@ -329,17 +329,17 @@ pub(crate) fn setting_row(
             p.rect_stroke(field, 8, Stroke::new(1.0, c(theme().field_border)), egui::StrokeKind::Inside);
             let editing = state.effect_number.as_ref().is_some_and(|(k, _)| *k == spec.control);
             if editing {
-                let mut done = false;
+                let mut done = Typed::Going;
                 if let Some((_, typed)) = state.effect_number.as_mut() {
                     let edit = ui.put(
                         field.shrink2(vec2(8.0, 4.0)),
                         egui::TextEdit::singleline(typed).font(FontId::proportional(15.0)).frame(egui::Frame::NONE),
                     );
-                    edit.request_focus();
-                    done = edit.lost_focus();
+                    done = crate::ui::typing(ui, &edit);
                 }
-                if done
+                if done != Typed::Going
                     && let Some((control, typed)) = state.effect_number.take()
+                    && done == Typed::Kept
                     && let Ok(v) = typed.trim().replace(',', ".").parse::<f32>()
                 {
                     session.set_effect_number(row, id, control, v);
@@ -363,7 +363,7 @@ pub(crate) fn setting_row(
                 Rect::from_min_max(pos2(r.center().x, middle - 15.5), pos2(r.right() - k::ROW_PAD, middle + 15.5));
             let editing = state.effect_text.as_ref().is_some_and(|(k, _)| *k == spec.control);
             if editing {
-                let mut done = false;
+                let mut done = Typed::Going;
                 if let Some((_, typed)) = state.effect_text.as_mut() {
                     let edit = ui.put(
                         value,
@@ -372,10 +372,12 @@ pub(crate) fn setting_row(
                             .align(Align2::RIGHT_CENTER)
                             .frame(egui::Frame::NONE),
                     );
-                    edit.request_focus();
-                    done = edit.lost_focus();
+                    done = crate::ui::typing(ui, &edit);
                 }
-                if done && let Some((control, typed)) = state.effect_text.take() {
+                if done != Typed::Going
+                    && let Some((control, typed)) = state.effect_text.take()
+                    && done == Typed::Kept
+                {
                     session.set_effect_text(row, id, control, typed);
                 }
             } else {
@@ -434,7 +436,7 @@ pub(crate) fn setting_row(
                 );
                 let editing = state.effect_number.as_ref().is_some_and(|(e, _)| *e == f.control);
                 if editing {
-                    let mut done = false;
+                    let mut done = Typed::Going;
                     if let Some((_, typed)) = state.effect_number.as_mut() {
                         let edit = ui.put(
                             field.shrink2(vec2(k::FIELD_INSET, 4.0)),
@@ -443,11 +445,11 @@ pub(crate) fn setting_row(
                                 .align(Align2::RIGHT_CENTER)
                                 .frame(egui::Frame::NONE),
                         );
-                        edit.request_focus();
-                        done = edit.lost_focus();
+                        done = crate::ui::typing(ui, &edit);
                     }
-                    if done
+                    if done != Typed::Going
                         && let Some((control, typed)) = state.effect_number.take()
+                        && done == Typed::Kept
                         && let Ok(v) = typed.trim().replace(',', ".").parse::<f32>()
                     {
                         session.set_effect_number(row, id, control, v);

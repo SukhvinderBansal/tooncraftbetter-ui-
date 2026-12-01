@@ -1847,3 +1847,92 @@ fn a_selected_sound_rows_cell_shows_its_waveform_inside_the_selections_outline()
     let over = accent.iter().filter(|(i, r)| *i > at && r.width() <= 1.5 && sel.contains(r.center())).count();
     assert!(over > 10, "{over} of the waveform's bars over the selection's outline at {sel:?}");
 }
+
+#[test]
+fn a_name_typed_in_place_is_kept_by_enter_or_a_click_away_and_left_as_it_was_by_escape() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let index = session.timeline().rows[0].index as usize;
+    let name = |s: &Session| s.timeline().rows[0].name.clone();
+    let typing = |ctx: &egui::Context| ctx.memory(|m| m.focused().is_some());
+    let enter = || key_tap(egui::Key::Enter, egui::Modifiers::NONE);
+    let escape = || key_tap(egui::Key::Escape, egui::Modifiers::NONE);
+    let text = |t: &str| vec![egui::Event::Text(t.into())];
+    // the row's name typed in place: Enter keeps it and the field lets the keyboard go
+    state.renaming_row = Some((index, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(typing(&ctx));
+    feed(&ctx, [text("Walk"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((name(&session).as_str(), state.renaming_row.is_none(), typing(&ctx)), ("Walk", true, false));
+    // Escape: the field goes, the name as it was, the popover open beside it left alone
+    state.popover = Some(Popover::Onion);
+    state.renaming_row = Some((index, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("Run"), escape()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((name(&session).as_str(), state.renaming_row.is_none(), typing(&ctx)), ("Walk", true, false));
+    assert_eq!(state.popover, Some(Popover::Onion));
+    state.popover = None;
+    // a click away keeps it
+    state.renaming_row = Some((index, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, text("Jump"), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(700.0, 25.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((name(&session).as_str(), state.renaming_row.is_none(), typing(&ctx)), ("Jump", true, false));
+    // a Layers panel layer's name, and a Transform field, the same way
+    state.layers_open = true;
+    state.properties_open = true;
+    let layer = session.drawing_layers()[0].index as usize;
+    state.renaming = Some((layer, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("Ink"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((session.drawing_layers()[0].name.as_str(), state.renaming.is_none()), ("Ink", true));
+    let x = |s: &Session| s.transform_values().map(|v| v.texts[0].clone());
+    let before = x(&session);
+    assert!(before.is_some());
+    state.transform_edit = Some((tooncraft_core::TransformField::X, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("12"), escape()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((x(&session), state.transform_edit.is_none(), typing(&ctx)), (before.clone(), true, false));
+    state.transform_edit = Some((tooncraft_core::TransformField::X, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, [text("12"), enter()].concat(), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(state.transform_edit.is_none());
+    assert_ne!(x(&session), before);
+    assert!(x(&session).is_some_and(|t| t.starts_with("12")), "{:?}", x(&session));
+}
+
+#[test]
+fn a_markers_to_typed_and_entered_is_kept_and_set_marker_then_spans_to_it() {
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // Set Marker on frame 1, its info open
+    let index = session.cursor_action(tooncraft_core::editor::markers::CursorAction::Marker).expect("a marker");
+    crate::markers::open_info(&mut state, index, true);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::MarkerInfo));
+    let span = |s: &Session| s.timeline().markers.first().map(|m| (m.start, m.end));
+    assert_eq!(span(&session), Some((1, 1)));
+    // To typed and Enter: kept, the field gone, the marker spanning frames 1 to 5
+    state.markers.field = Some((false, String::new()));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    let typed = [vec![egui::Event::Text("5".into())], key_tap(egui::Key::Enter, egui::Modifiers::NONE)].concat();
+    feed(&ctx, typed, |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(span(&session), Some((1, 5)));
+    assert!(state.markers.field.is_none());
+    assert_eq!(state.popover, Some(Popover::MarkerInfo));
+}

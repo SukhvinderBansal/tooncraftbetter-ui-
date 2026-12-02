@@ -222,6 +222,49 @@ fn share_log_row(w: f32, h: f32) -> egui::Pos2 {
 }
 
 #[test]
+fn in_a_short_window_the_help_card_keeps_inside_and_its_rows_scroll_to_share_log() {
+    use tooncraft_core::projects as pj;
+    // a phone on its side or a small window: 480 tall, the card 460, its rows scrolling 150
+    let dir = std::env::temp_dir().join(format!("tooncraft-help-short-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let library = ProjectLibrary::new(dir.to_string_lossy().into_owned());
+    let ctx = context();
+    let screen = (640.0, 480.0);
+    let mut st = crate::projects::ProjectsUi::default();
+    st.popover = Some(crate::projects::Pop::Help);
+    frames(&ctx, screen, 3, |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    let f = pj::help_card_frame(480.0);
+    assert_eq!((f.top, f.height, f.scroll_most), (10.0, 460.0, 150.0));
+    // Share Log lies under the card's bottom until the rows are scrolled: a tap there closes the card
+    let list_top = f.top + pj::HELP_HEADER + 1.0;
+    let share = |scroll: f32| egui::pos2(320.0, list_top + 8.0 * (pj::HELP_ROW + 1.0) + pj::HELP_ROW / 2.0 - scroll);
+    assert!(share(0.0).y > f.top + f.height);
+    // the wheel over the rows scrolls them to the end (and no further)
+    let wheel = |dy: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let at = egui::pos2(320.0, 300.0);
+    let mut events = vec![egui::Event::PointerMoved(at), wheel(-2000.0)];
+    events.extend((0..60).map(|_| egui::Event::PointerMoved(at)));
+    feed_at(&ctx, screen, events, |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!(st.popover, Some(crate::projects::Pop::Help));
+    feed_at(&ctx, screen, click_at(share(150.0)), |ui| {
+        crate::projects::show(ui, &library, &mut st);
+    });
+    assert_eq!((st.popover, st.share_log), (None, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_projects_help_card_asks_for_the_log_on_share_log_and_closes_on_a_tap_outside() {
     let dir = std::env::temp_dir().join(format!("tooncraft-help-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

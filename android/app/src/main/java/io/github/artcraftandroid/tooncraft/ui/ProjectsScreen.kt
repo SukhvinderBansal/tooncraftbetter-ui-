@@ -27,6 +27,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.delay
@@ -72,7 +74,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.LogShare
 import io.github.artcraftandroid.tooncraft.core.HelpAction
 import io.github.artcraftandroid.tooncraft.core.Icon
-import io.github.artcraftandroid.tooncraft.core.helpCardHeight
+import io.github.artcraftandroid.tooncraft.core.helpCardFrame
 import io.github.artcraftandroid.tooncraft.core.helpRows
 import io.github.artcraftandroid.tooncraft.core.ItemKind
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
@@ -809,7 +811,8 @@ private fun ViewPopover(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
 /**
  * The Help card in the middle of the screen (the projects screen's Help, and the editor menu's): the
  * core's rows, each taking a tap: a page's ([onPage], its place and whether it asks first) or Share
- * Log ([onShareLog]); a tap outside closes it.
+ * Log ([onShareLog]); a tap outside closes it. On a screen too short for it (a phone on its side) it
+ * keeps on the screen, its rows scrolling under the header.
  */
 @Composable
 internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () -> Unit, onPage: (Int, Boolean) -> Unit) {
@@ -817,9 +820,10 @@ internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () ->
     val z = Projects.sizes
     Outside(onClose)
     val rows = remember { helpRows() }
-    val height = helpCardHeight()
+    val frame = helpCardFrame(h)
+    val height = frame.height
     val left = (w - z.helpWidth) / 2f
-    val top = (h - height) / 2f
+    val top = frame.top
     Box(
         Modifier.offset(left.dp, top.dp).size(z.helpWidth.dp, height.dp)
             .background(rgb(k.helpFill), RoundedCornerShape(z.helpRadius.dp))
@@ -829,24 +833,27 @@ internal fun HelpCard(w: Float, h: Float, onClose: () -> Unit, onShareLog: () ->
     val cx = left + z.helpWidth / 2f
     TextAt(cx, top + 25.5f, "Help", 14.5f, rgb(k.helpTitle), FontWeight.SemiBold, Alignment.Center, z.helpWidth)
     TextAt(cx, top + 47.5f, "ToonCraft " + coreVersion(), 14.5f, rgb(k.helpVersion), align = Alignment.Center, width = z.helpWidth)
-    var y = top + z.helpHeader
-    Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpBorder)))
-    y += 1f
-    rows.forEachIndexed { i, row ->
-        Box(
-            Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, z.helpRow.dp).clickable {
-                when (row.action) {
-                    HelpAction.SHARE_LOG -> onShareLog()
-                    HelpAction.ASK_FIRST -> onPage(i, true)
-                    HelpAction.PAGE -> onPage(i, false)
+    Box(Modifier.offset(left.dp, (top + z.helpHeader).dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpBorder)))
+    // the rows under the header, scrolling when the card is shorter than they are
+    val listTop = top + z.helpHeader + 1f
+    Box(Modifier.offset(left.dp, listTop.dp).size(z.helpWidth.dp, (top + height - listTop).coerceAtLeast(0f).dp).clipToBounds().verticalScroll(rememberScrollState())) {
+        Column {
+            rows.forEachIndexed { i, row ->
+                Box(
+                    Modifier.size(z.helpWidth.dp, z.helpRow.dp).clickable {
+                        when (row.action) {
+                            HelpAction.SHARE_LOG -> onShareLog()
+                            HelpAction.ASK_FIRST -> onPage(i, true)
+                            HelpAction.PAGE -> onPage(i, false)
+                        }
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(row.label, color = rgb(k.helpRow), fontSize = units(18.5f), fontFamily = Look.family, maxLines = 1, softWrap = false)
                 }
-            },
-        )
-        TextAt(cx, y + z.helpRow / 2f, row.label, 18.5f, rgb(k.helpRow), align = Alignment.Center, width = z.helpWidth)
-        y += z.helpRow
-        if (i + 1 < rows.size) {
-            Box(Modifier.offset(left.dp, y.dp).size(z.helpWidth.dp, 1.dp).background(rgb(k.helpSeparator)))
-            y += 1f
+                if (i + 1 < rows.size) Box(Modifier.size(z.helpWidth.dp, 1.dp).background(rgb(k.helpSeparator)))
+            }
+            Box(Modifier.size(z.helpWidth.dp, 4.dp))
         }
     }
 }

@@ -1144,10 +1144,15 @@ fn projects_help(ui: &mut Ui, st: &mut ProjectsUi, screen: Rect) {
 
 /// The Help card in the middle of `screen` (the projects screen's Help, and the editor menu's):
 /// the core's rows, each taking a tap (its page, Leave a Review's question, Share Log); a tap
-/// outside closes it.
+/// outside closes it. In a window too short for it, it keeps inside, its rows scrolling under the
+/// header (the wheel or a drag).
 pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
     let rows = pj::help_rows();
-    let card = Rect::from_center_size(screen.center(), vec2(pj::HELP_WIDTH, pj::help_card_height()));
+    let frame = pj::help_card_frame(screen.height());
+    let card = Rect::from_min_size(
+        pos2(screen.center().x - pj::HELP_WIDTH / 2.0, screen.top() + frame.top),
+        vec2(pj::HELP_WIDTH, frame.height),
+    );
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("help"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(card, pj::HELP_RADIUS, c(looks().help_fill));
@@ -1170,9 +1175,30 @@ pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
         regular(14.5),
         c(looks().help_version),
     );
-    let mut y = card.top() + pj::HELP_HEADER;
-    p.line_segment([pos2(card.left(), y + 0.5), pos2(card.right(), y + 0.5)], Stroke::new(1.0, c(looks().help_border)));
-    y += 1.0;
+    let header = card.top() + pj::HELP_HEADER;
+    p.line_segment(
+        [pos2(card.left(), header + 0.5), pos2(card.right(), header + 0.5)],
+        Stroke::new(1.0, c(looks().help_border)),
+    );
+    // the rows under the header, scrolled when the card is shorter than they are
+    let list = Rect::from_min_max(pos2(card.left(), header + 1.0), card.max);
+    let scroll_id = ui.scope_id().with("help scroll");
+    let mut scroll: f32 = ui.data(|d| d.get_temp(scroll_id)).unwrap_or(0.0);
+    if frame.scroll_most > 0.0 {
+        let dragged = egui::Area::new(ui.scope_id().with("help list drag"))
+            .constrain(false)
+            .order(egui::Order::Foreground)
+            .fixed_pos(list.min)
+            .show(ui.ctx(), |ui| ui.allocate_rect(list, Sense::drag()).drag_delta().y)
+            .inner;
+        let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| list.contains(at));
+        let wheel = if over { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        scroll -= dragged + wheel;
+    }
+    scroll = if scroll.is_finite() { scroll.clamp(0.0, frame.scroll_most.max(0.0)) } else { 0.0 };
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll));
+    let p = p.with_clip_rect(list);
+    let mut y = list.top() - scroll;
     let mut pick = HelpPick::Stays;
     for (i, row) in rows.iter().enumerate() {
         text(
@@ -1183,12 +1209,13 @@ pub fn help_card(ui: &mut Ui, screen: Rect) -> HelpPick {
             regular(18.5),
             c(looks().help_row),
         );
-        let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW));
+        // (a row scrolled out of the list takes no tap; one partly in, only where it shows)
+        let line = Rect::from_min_size(pos2(card.left(), y), vec2(card.width(), pj::HELP_ROW)).intersect(list);
         let area = egui::Area::new(ui.scope_id().with(("help row", i)))
             .constrain(false)
             .order(egui::Order::Foreground)
             .fixed_pos(line.min);
-        if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
+        if line.height() > 0.0 && area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
             pick = match row.action {
                 pj::HelpAction::ShareLog => HelpPick::ShareLog,
                 pj::HelpAction::AskFirst => HelpPick::Page { row: i as u32, ask: true },

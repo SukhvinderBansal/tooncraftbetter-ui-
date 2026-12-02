@@ -149,6 +149,30 @@ pub fn help_card_height() -> f32 {
     HELP_HEADER + 1.0 + rows * HELP_ROW + (rows - 1.0) + 4.0
 }
 
+/// How far the Help card keeps from the screen's top and bottom when it doesn't fit.
+pub const HELP_MARGIN: f32 = 10.0;
+
+/// Where the Help card lies on a screen `height` tall.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct HelpCardFrame {
+    /// Its top from the screen's, and its height.
+    pub top: f32,
+    pub height: f32,
+    /// How far its rows (under the header) scroll: 0 when it fits.
+    pub scroll_most: f32,
+}
+
+/// The Help card on a screen `height` tall: whole and centred while it fits with 10 above and
+/// below; on a shorter screen (a phone on its side) as tall as that room, at the least the header
+/// and one row, its rows scrolling under the header.
+#[uniffi::export]
+pub fn help_card_frame(height: f32) -> HelpCardFrame {
+    let height = if height.is_finite() { height.max(0.0) } else { 0.0 };
+    let full = help_card_height();
+    let card = full.min(height - 2.0 * HELP_MARGIN).max(HELP_HEADER + 1.0 + HELP_ROW);
+    HelpCardFrame { top: (height - card) / 2.0, height: card, scroll_most: full - card }
+}
+
 /// The New Project sheet, from its top left: size, how far above the screen's middle it sits,
 /// corners, padding; the title; the fields (top, height, corners, text inset, the caption's and
 /// value's middles); the FPS row; the workflow row; the presets; the buttons.
@@ -890,6 +914,14 @@ mod tests {
         assert_eq!(rows[8].action, HelpAction::ShareLog);
         // 75 + 1 + 9 × 58 + 8 + 4 (the eight rows alone: 551)
         assert_eq!(help_card_height(), 610.0);
+        // whole and centred on a tall screen; on a phone on its side (411 dp at 72 %: 571) 551 tall,
+        // its rows scrolling the 59 left; never shorter than the header and a row
+        assert_eq!(help_card_frame(834.0), HelpCardFrame { top: 112.0, height: 610.0, scroll_most: 0.0 });
+        assert_eq!(help_card_frame(630.0), HelpCardFrame { top: 10.0, height: 610.0, scroll_most: 0.0 });
+        let phone = help_card_frame(571.0);
+        assert_eq!((phone.top, phone.height, phone.scroll_most), (10.0, 551.0, 59.0));
+        assert_eq!(help_card_frame(50.0).height, 134.0);
+        assert_eq!(help_card_frame(f32::NAN).height, 134.0);
     }
 
     #[test]

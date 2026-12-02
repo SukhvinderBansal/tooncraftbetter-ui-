@@ -32,21 +32,35 @@ pub struct GifOptions {
     pub alpha_threshold: u8,
 }
 
-/// A frame's colours cut to its bits: one value a pixel, `transparent` for transparent ones.
+/// A frame's colours cut to its bits: one value a pixel, `transparent` for transparent ones; the
+/// colours it uses (a bit each, by value, the transparent value left out), how many, and whether a
+/// pixel is transparent.
 struct Cooked {
     values: Vec<u32>,
     bits: (u32, u32, u32),
     transparent: u32,
+    used: Vec<u64>,
+    colours: usize,
+    has_transparent: bool,
 }
 
 impl Cooked {
     fn total(&self) -> u32 {
         self.bits.0 + self.bits.1 + self.bits.2
     }
+
+    /// The colours used, from the smallest value up.
+    fn used_values(&self) -> impl Iterator<Item = u32> + '_ {
+        self.used.iter().enumerate().flat_map(|(word, &bits)| {
+            let base = (word as u32) << 6;
+            (0..64u32).filter(move |b| bits >> b & 1 == 1).map(move |b| base + b)
+        })
+    }
 }
 
-/// `rgba` (`width` across) cut to `depth` bits.
-fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
+/// `rgba` (`width` across) cut to `depth` bits, or none once it uses `most` colours (the
+/// transparent value apart): the rest isn't looked at.
+fn cook_within(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions, most: usize) -> Option<Cooked> {
     let rb = RED_BITS.get(depth).copied().unwrap_or(5);
     let gb = GREEN_BITS.get(depth).copied().unwrap_or(6);
     let bb = BLUE_BITS.get(depth).copied().unwrap_or(5);
@@ -55,44 +69,75 @@ fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
     // each channel stretched to 16 bits so its top bits land evenly, with room for the dither
     let gain = |bits: u32| ((255.0 - ((1u32 << (8 - bits)) - 1) as f32) / 255.0 * 257.0) as u32;
     let (gr, gg, gbl) = (gain(rb), gain(gb), gain(bb));
-    let values = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(i, &[r, g, b, a])| {
+    let level = |d: u32, c: u8, gain: u32, bits: u32| {
+        let v = ((d >> bits) + u32::from(c) * gain).min(0xFFFF);
+        if bits == 0 { 0 } else { v >> (16 - bits) }
+    };
+    let width = width.max(1);
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut values = Vec::with_capacity(pixels.len());
+    let mut used = vec![0u64; ((transparent as usize) >> 6) + 1];
+    let (mut colours, mut has_transparent) = (0usize, false);
+    for (y, row) in pixels.chunks(width).enumerate() {
+        // the dither pattern's row
+        let pattern = DITHER.get((y & 3) << 2..((y & 3) << 2) + 4).unwrap_or(&[0; 4]);
+        for (x, &[r, g, b, a]) in row.iter().enumerate() {
             if a < opts.alpha_threshold {
-                return transparent;
+                has_transparent = true;
+                values.push(transparent);
+                continue;
             }
-            let d = if opts.dithering {
-                DITHER.get((i % width) & 3 | ((i / width) & 3) << 2).copied().unwrap_or(0) << 12
-            } else {
-                0
-            };
-            let level = |c: u8, gain: u32, bits: u32| {
-                let v = ((d >> bits) + u32::from(c) * gain).min(0xFFFF);
-                if bits == 0 { 0 } else { v >> (16 - bits) }
-            };
-            level(r, gr, rb) | level(g, gg, gb) << rb | level(b, gbl, bb) << (rb + gb)
-        })
-        .collect();
-    Cooked { values, bits: (rb, gb, bb), transparent }
+            let d = if opts.dithering { pattern.get(x & 3).copied().unwrap_or(0) << 12 } else { 0 };
+            let v = level(d, r, gr, rb) | level(d, g, gg, gb) << rb | level(d, b, gbl, bb) << (rb + gb);
+            values.push(v);
+            if let Some(word) = used.get_mut((v >> 6) as usize) {
+                let bit = 1u64 << (v & 63);
+                if *word & bit == 0 {
+                    *word |= bit;
+                    colours += 1;
+                    if colours >= most {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(Cooked { values, bits: (rb, gb, bb), transparent, used, colours, has_transparent })
 }
 
+/// The most depths [`cut`] tries at once.
+const DEPTHS_AT_ONCE: usize = 8;
+
 /// `rgba` (`width` across) cut from `depth` bits down a bit at a time until the colours it uses
-/// fit in a table beside its transparent entry; how many colours it uses.
-fn cut(rgba: &[u8], width: usize, mut depth: usize, opts: &GifOptions) -> (Cooked, usize) {
+/// fit in a table beside its transparent entry; how many colours it uses. The first depth is tried
+/// alone (a frame like the one before usually fits it); past it, several depths at once on threads
+/// of their own, the highest that fits winning, as trying them one by one would find it.
+fn cut(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> (Cooked, usize) {
+    // (a depth whose colours pass the table's room is left as soon as they do)
+    let most = |d: usize| if d <= 1 { usize::MAX } else { 256 };
+    let fits = |d: usize| cook_within(rgba, width, d, opts, most(d));
+    if let Some(cooked) = fits(depth) {
+        let colours = cooked.colours;
+        return (cooked, colours);
+    }
+    let at_once = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(1, DEPTHS_AT_ONCE);
+    let mut top = depth.saturating_sub(1).max(1);
     loop {
-        let cooked = cook(rgba, width, depth, opts);
-        let mut used = std::collections::HashSet::new();
-        for &v in &cooked.values {
-            used.insert(v);
-        }
-        let colours = used.iter().filter(|&&v| v != cooked.transparent).count();
-        if colours < 256 || depth <= 1 {
+        let tries: Vec<usize> = (0..at_once).filter_map(|k| top.checked_sub(k)).filter(|&d| d >= 1).collect();
+        let found: Vec<Option<Cooked>> = if tries.len() < 2 {
+            tries.iter().map(|&d| fits(d)).collect()
+        } else {
+            std::thread::scope(|scope| {
+                let running: Vec<_> = tries.iter().map(|&d| scope.spawn(move || fits(d))).collect();
+                running.into_iter().map(|t| t.join().ok().flatten()).collect()
+            })
+        };
+        if let Some(cooked) = found.into_iter().flatten().next() {
+            let colours = cooked.colours;
             return (cooked, colours);
         }
-        depth -= 1;
+        // (depth 1 always fits: never past it)
+        top = tries.last().map_or(1, |&d| d.saturating_sub(1).max(1));
     }
 }
 
@@ -196,36 +241,40 @@ impl<W: Write> GifWriter<W> {
             depth = depth.min(prev.total() as usize + 160 / (*count).max(1));
         }
         let (cooked, colours) = cut(&px, w, depth, &self.opts);
-        // the table: transparent first, then each colour used, in the order of its value
-        let mut used: Vec<u32> = cooked.values.iter().copied().filter(|&v| v != cooked.transparent).collect();
-        used.sort_unstable();
-        used.dedup();
-        let mut index = std::collections::HashMap::with_capacity(used.len());
+        // the table: transparent first, then each colour used, in the order of its value; each
+        // value's entry looked up by the value
+        let mut index = vec![0u8; cooked.transparent as usize];
         let mut table = vec![0u8, 0, 0];
         let (rb, gb, bb) = cooked.bits;
-        for (i, &v) in used.iter().enumerate() {
-            index.insert(v, (i + 1) as u8);
+        let mut entries = 1usize;
+        for v in cooked.used_values() {
+            if let Some(slot) = index.get_mut(v as usize) {
+                *slot = entries as u8;
+            }
+            entries += 1;
             let (r, g, b) = (v & ((1 << rb) - 1), (v >> rb) & ((1 << gb) - 1), v >> (rb + gb));
             table.extend_from_slice(&[widen(r, rb), widen(g, gb), widen(b, bb)]);
         }
-        let entries = used.len() + 1;
         let table_bits = (usize::BITS - (entries - 1).leading_zeros()).max(2);
         table.resize(3usize << table_bits, 0);
-        let has_transparent = cooked.values.contains(&cooked.transparent);
-        let same_bits = self.previous.as_ref().is_some_and(|(p, _)| p.bits == cooked.bits);
-        let unchanged = |i: usize, v: u32| {
-            same_bits && !has_transparent && self.previous.as_ref().and_then(|(p, _)| p.values.get(i)) == Some(&v)
+        let has_transparent = cooked.has_transparent;
+        // where the frame before is cut to the same bits and this one has no transparency, the
+        // pixels that didn't change are written transparent, so the one before shows through
+        let before = self
+            .previous
+            .as_ref()
+            .filter(|(p, _)| p.bits == cooked.bits && !has_transparent)
+            .map(|(p, _)| p.values.as_slice());
+        let entry = |v: u32| if v == cooked.transparent { 0 } else { index.get(v as usize).copied().unwrap_or(0) };
+        let indices: Vec<u8> = match before {
+            Some(before) => cooked
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| if before.get(i) == Some(&v) { 0 } else { entry(v) })
+                .collect(),
+            None => cooked.values.iter().map(|&v| entry(v)).collect(),
         };
-        let indices: Vec<u8> = cooked
-            .values
-            .iter()
-            .enumerate()
-            .map(
-                |(i, &v)| {
-                    if v == cooked.transparent || unchanged(i, v) { 0 } else { index.get(&v).copied().unwrap_or(0) }
-                },
-            )
-            .collect();
         // the frame before is cleared away under a frame with transparency
         if let Some((bytes, flags)) = self.held.take() {
             let mut bytes = bytes;
@@ -274,8 +323,10 @@ fn lzw(indices: &[u8], min_bits: u32) -> Vec<u8> {
             n -= 8;
         }
     };
-    // each code's follower by byte: (prefix code << 8 | byte) to its code
-    let mut dict: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    // each code's follower by byte: (prefix code << 8 | byte) to its code, 0 for none (a code made
+    // is never under `end` + 1); the places filled, cleared when the table starts over
+    let mut dict = vec![0u16; 4096 << 8];
+    let mut filled: Vec<usize> = Vec::with_capacity(4096);
     let mut next = end + 1;
     let mut bits = min_bits + 1;
     put(clear, bits, &mut out);
@@ -289,21 +340,28 @@ fn lzw(indices: &[u8], min_bits: u32) -> Vec<u8> {
     };
     let mut prefix = u32::from(first);
     for &b in iter {
-        let key = prefix << 8 | u32::from(b);
-        if let Some(&code) = dict.get(&key) {
-            prefix = code;
+        let key = (prefix << 8 | u32::from(b)) as usize;
+        if let Some(&code) = dict.get(key).filter(|&&c| c != 0) {
+            prefix = u32::from(code);
             continue;
         }
         put(prefix, bits, &mut out);
         if next < 4096 {
-            dict.insert(key, next);
+            if let Some(slot) = dict.get_mut(key) {
+                *slot = next as u16;
+                filled.push(key);
+            }
             if next == 1 << bits && bits < 12 {
                 bits += 1;
             }
             next += 1;
         } else {
             put(clear, bits, &mut out);
-            dict.clear();
+            for k in filled.drain(..) {
+                if let Some(slot) = dict.get_mut(k) {
+                    *slot = 0;
+                }
+            }
             next = end + 1;
             bits = min_bits + 1;
         }
@@ -320,6 +378,287 @@ fn lzw(indices: &[u8], min_bits: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `rgba` (`width` across) cut to `depth` bits.
+    fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
+        cook_within(rgba, width, depth, opts, usize::MAX).unwrap()
+    }
+
+    /// The writer as it was first written (hash sets, sorting and a hashed LZW table), to check
+    /// the quicker one writes the very same files.
+    mod first {
+        use std::collections::{HashMap, HashSet};
+
+        use super::super::{BLUE_BITS, DITHER, GREEN_BITS, GifOptions, RED_BITS, gif_delay, widen};
+
+        pub struct Cooked {
+            values: Vec<u32>,
+            bits: (u32, u32, u32),
+            transparent: u32,
+        }
+
+        fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
+            let rb = RED_BITS[depth];
+            let gb = GREEN_BITS[depth];
+            let bb = BLUE_BITS[depth];
+            let transparent = 1u32 << (rb + gb + bb);
+            let gain = |bits: u32| ((255.0 - ((1u32 << (8 - bits)) - 1) as f32) / 255.0 * 257.0) as u32;
+            let (gr, gg, gbl) = (gain(rb), gain(gb), gain(bb));
+            let values = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    if p[3] < opts.alpha_threshold {
+                        return transparent;
+                    }
+                    let d = if opts.dithering { DITHER[(i % width) & 3 | ((i / width) & 3) << 2] << 12 } else { 0 };
+                    let level = |c: u8, gain: u32, bits: u32| {
+                        let v = ((d >> bits) + u32::from(c) * gain).min(0xFFFF);
+                        if bits == 0 { 0 } else { v >> (16 - bits) }
+                    };
+                    level(p[0], gr, rb) | level(p[1], gg, gb) << rb | level(p[2], gbl, bb) << (rb + gb)
+                })
+                .collect();
+            Cooked { values, bits: (rb, gb, bb), transparent }
+        }
+
+        fn cut(rgba: &[u8], width: usize, mut depth: usize, opts: &GifOptions) -> (Cooked, usize) {
+            loop {
+                let cooked = cook(rgba, width, depth, opts);
+                let used: HashSet<u32> = cooked.values.iter().copied().collect();
+                let colours = used.iter().filter(|&&v| v != cooked.transparent).count();
+                if colours < 256 || depth <= 1 {
+                    return (cooked, colours);
+                }
+                depth -= 1;
+            }
+        }
+
+        fn lzw(indices: &[u8], min_bits: u32) -> Vec<u8> {
+            let clear = 1u32 << min_bits;
+            let end = clear + 1;
+            let mut out = Vec::new();
+            let (mut acc, mut n) = (0u64, 0u32);
+            let mut put = |code: u32, bits: u32, out: &mut Vec<u8>| {
+                acc |= u64::from(code) << n;
+                n += bits;
+                while n >= 8 {
+                    out.push((acc & 0xFF) as u8);
+                    acc >>= 8;
+                    n -= 8;
+                }
+            };
+            let mut dict: HashMap<u32, u32> = HashMap::new();
+            let mut next = end + 1;
+            let mut bits = min_bits + 1;
+            put(clear, bits, &mut out);
+            let mut iter = indices.iter();
+            let Some(&first) = iter.next() else {
+                put(end, bits, &mut out);
+                if n > 0 {
+                    out.push((acc & 0xFF) as u8);
+                }
+                return out;
+            };
+            let mut prefix = u32::from(first);
+            for &b in iter {
+                let key = prefix << 8 | u32::from(b);
+                if let Some(&code) = dict.get(&key) {
+                    prefix = code;
+                    continue;
+                }
+                put(prefix, bits, &mut out);
+                if next < 4096 {
+                    dict.insert(key, next);
+                    if next == 1 << bits && bits < 12 {
+                        bits += 1;
+                    }
+                    next += 1;
+                } else {
+                    put(clear, bits, &mut out);
+                    dict.clear();
+                    next = end + 1;
+                    bits = min_bits + 1;
+                }
+                prefix = u32::from(b);
+            }
+            put(prefix, bits, &mut out);
+            put(end, bits, &mut out);
+            if n > 0 {
+                out.push((acc & 0xFF) as u8);
+            }
+            out
+        }
+
+        /// A whole file of `frames` (each lasting `seconds`), as the first writer wrote it.
+        pub fn file(width: u32, height: u32, opts: GifOptions, frames: &[Vec<u8>], seconds: f64) -> Vec<u8> {
+            let opts = GifOptions { bit_depth: opts.bit_depth.clamp(1, 16), ..opts };
+            let mut out = b"GIF89a".to_vec();
+            out.extend_from_slice(&(width as u16).to_le_bytes());
+            out.extend_from_slice(&(height as u16).to_le_bytes());
+            out.extend_from_slice(&[0x70, 0, 0]);
+            out.extend_from_slice(&[0x21, 0xFF, 11]);
+            out.extend_from_slice(b"NETSCAPE2.0");
+            out.extend_from_slice(&[3, 1, 0, 0, 0]);
+            // alike frames merged
+            let mut merged: Vec<(Vec<u8>, f64)> = Vec::new();
+            for f in frames {
+                match merged.last_mut() {
+                    Some((p, t)) if p == f => *t += seconds,
+                    _ => merged.push((f.clone(), seconds)),
+                }
+            }
+            let (w, h) = (width as usize, height as usize);
+            let mut previous: Option<(Cooked, usize)> = None;
+            let mut held: Option<(Vec<u8>, usize)> = None;
+            for (rgba, time) in merged {
+                let mut px = rgba.clone();
+                px.resize(w * h * 4, 0);
+                let mut depth = opts.bit_depth as usize;
+                if let Some((prev, count)) = &previous {
+                    let total = prev.bits.0 + prev.bits.1 + prev.bits.2;
+                    depth = depth.min(total as usize + 160 / (*count).max(1));
+                }
+                let (cooked, colours) = cut(&px, w, depth, &opts);
+                let mut used: Vec<u32> = cooked.values.iter().copied().filter(|&v| v != cooked.transparent).collect();
+                used.sort_unstable();
+                used.dedup();
+                let mut index = HashMap::new();
+                let mut table = vec![0u8, 0, 0];
+                let (rb, gb, bb) = cooked.bits;
+                for (i, &v) in used.iter().enumerate() {
+                    index.insert(v, (i + 1) as u8);
+                    let (r, g, b) = (v & ((1 << rb) - 1), (v >> rb) & ((1 << gb) - 1), v >> (rb + gb));
+                    table.extend_from_slice(&[widen(r, rb), widen(g, gb), widen(b, bb)]);
+                }
+                let entries = used.len() + 1;
+                let table_bits = (usize::BITS - (entries - 1).leading_zeros()).max(2);
+                table.resize(3usize << table_bits, 0);
+                let has_transparent = cooked.values.contains(&cooked.transparent);
+                let same_bits = previous.as_ref().is_some_and(|(p, _)| p.bits == cooked.bits);
+                let indices: Vec<u8> = cooked
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        let unchanged = same_bits
+                            && !has_transparent
+                            && previous.as_ref().and_then(|(p, _)| p.values.get(i)) == Some(&v);
+                        if v == cooked.transparent || unchanged { 0 } else { index[&v] }
+                    })
+                    .collect();
+                if let Some((mut bytes, flags)) = held.take() {
+                    if has_transparent {
+                        bytes[flags] = 0x09;
+                    }
+                    out.extend_from_slice(&bytes);
+                }
+                let mut bytes = vec![0x21, 0xF9, 4];
+                let flags = bytes.len();
+                bytes.push(0x05);
+                bytes.extend_from_slice(&gif_delay(time).to_le_bytes());
+                bytes.extend_from_slice(&[0, 0]);
+                bytes.push(0x2C);
+                bytes.extend_from_slice(&[0, 0, 0, 0]);
+                bytes.extend_from_slice(&(width as u16).to_le_bytes());
+                bytes.extend_from_slice(&(height as u16).to_le_bytes());
+                bytes.push(0x80 | (table_bits - 1) as u8);
+                bytes.extend_from_slice(&table);
+                bytes.push(table_bits as u8);
+                for block in lzw(&indices, table_bits).chunks(255) {
+                    bytes.push(block.len() as u8);
+                    bytes.extend_from_slice(block);
+                }
+                bytes.push(0);
+                held = Some((bytes, flags));
+                previous = Some((cooked, colours));
+            }
+            if let Some((bytes, _)) = held {
+                out.extend_from_slice(&bytes);
+            }
+            out.push(0x3B);
+            out
+        }
+    }
+
+    /// Frames of an animation: soft discs moving over a gradient, a part of them clear.
+    fn animation(w: u32, h: u32, frames: u32, clear_corner: bool) -> Vec<Vec<u8>> {
+        (0..frames)
+            .map(|k| {
+                let mut px = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h {
+                    for x in 0..w {
+                        let (cx, cy) = ((w / 3 + k * 5) as f32, (h / 2) as f32 + (k as f32).sin() * 9.0);
+                        let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                        let disc = (24.0 - d).clamp(0.0, 1.0);
+                        let base = [(x * 255 / w) as f32, (y * 255 / h) as f32, 90.0];
+                        let ink = [250.0, 120.0, 30.0];
+                        let a = if clear_corner && x < 9 && y < 7 { 0 } else { 255 };
+                        let c = |i: usize| ((base[i] * (1.0 - disc) + ink[i] * disc) * a as f32 / 255.0) as u8;
+                        px.extend_from_slice(&[c(0), c(1), c(2), a]);
+                    }
+                }
+                px
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_quick_writer_writes_the_files_the_first_one_wrote() {
+        // gradients and moving discs, noise, flat colour, transparency, repeats; every depth that
+        // changes the bits, dithered or not
+        let (w, h) = (97u32, 61u32);
+        let noise: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i * 7) as u8, (i * 13) as u8, (i.wrapping_mul(2_654_435_761) >> 24) as u8, 255])
+            .collect();
+        let flat = [40u8, 80, 120, 255].repeat((w * h) as usize);
+        let mut sets = vec![animation(w, h, 6, false), animation(w, h, 5, true), vec![noise.clone(), flat.clone()]];
+        let mut repeats = animation(w, h, 3, false);
+        repeats.insert(1, repeats[0].clone());
+        repeats.push(flat.clone());
+        sets.push(repeats);
+        for frames in &sets {
+            for depth in [16, 15, 12, 9, 8, 6, 4, 2, 1] {
+                for dithering in [false, true] {
+                    for threshold in [0u8, 128, 255] {
+                        let opts = GifOptions { bit_depth: depth, dithering, alpha_threshold: threshold };
+                        let mut gif = GifWriter::new(Vec::new(), w, h, opts).unwrap();
+                        for f in frames {
+                            gif.frame(f, 1.0 / 24.0).unwrap();
+                        }
+                        let quick = gif.finish().unwrap();
+                        let want = first::file(w, h, opts, frames, 1.0 / 24.0);
+                        assert!(quick == want, "depth {depth}, dithering {dithering}, threshold {threshold}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The writer's time a frame on frames of an export's size (1920 × 1080, discs moving over a
+    /// gradient, 16 bits, dithered), against the first writer's.
+    #[test]
+    #[ignore]
+    fn the_quick_writer_takes_a_fraction_of_the_first_ones_time() {
+        let (w, h) = (1920u32, 1080u32);
+        let frames = animation(w, h, 4, false);
+        let opts = GifOptions { bit_depth: 16, dithering: true, alpha_threshold: 128 };
+        let t = std::time::Instant::now();
+        let mut gif = GifWriter::new(Vec::new(), w, h, opts).unwrap();
+        for f in &frames {
+            gif.frame(f, 1.0 / 24.0).unwrap();
+        }
+        let quick_file = gif.finish().unwrap();
+        let quick = t.elapsed().as_secs_f64() * 1000.0 / frames.len() as f64;
+        let t = std::time::Instant::now();
+        let want = first::file(w, h, opts, &frames, 1.0 / 24.0);
+        let old = t.elapsed().as_secs_f64() * 1000.0 / frames.len() as f64;
+        assert!(quick_file == want);
+        println!("a 1920 × 1080 GIF frame: {quick:.0} ms, the first writer {old:.0} ms");
+        assert!(quick * 3.0 < old, "{quick:.0} ms against {old:.0} ms");
+    }
 
     /// GIF's LZW unpacked, for checking.
     fn unlzw(data: &[u8], min_bits: u32) -> Vec<u8> {

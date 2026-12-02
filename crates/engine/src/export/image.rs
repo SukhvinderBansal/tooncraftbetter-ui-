@@ -106,6 +106,56 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
+/// Row `line` filtered by PNG's filter `kind` (none, sub, up, average, Paeth) into `out`, `prev`
+/// being the row above (zeros above the first) and the pixels `channels` bytes each: each byte less
+/// what the filter predicts from the byte to its left (`a`), above (`b`) and above that (`c`).
+fn filter_row(kind: u8, line: &[u8], prev: &[u8], channels: usize, out: &mut [u8]) {
+    let n = line.len().min(prev.len()).min(out.len());
+    let (line, prev) = (line.get(..n).unwrap_or_default(), prev.get(..n).unwrap_or_default());
+    let Some(out) = out.get_mut(..n) else { return };
+    let head = channels.min(n);
+    // the first pixel has nothing to its left: a and c are 0
+    let (line_head, line_rest) = line.split_at(head);
+    let (prev_head, prev_rest) = prev.split_at(head);
+    let left = line.get(..n - head).unwrap_or_default();
+    let above_left = prev.get(..n - head).unwrap_or_default();
+    match kind {
+        0 => out.copy_from_slice(line),
+        1 => {
+            let (out_head, out_rest) = out.split_at_mut(head);
+            out_head.copy_from_slice(line_head);
+            for ((o, &x), &a) in out_rest.iter_mut().zip(line_rest).zip(left) {
+                *o = x.wrapping_sub(a);
+            }
+        }
+        2 => {
+            for ((o, &x), &b) in out.iter_mut().zip(line).zip(prev) {
+                *o = x.wrapping_sub(b);
+            }
+        }
+        3 => {
+            let average = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+            let (out_head, out_rest) = out.split_at_mut(head);
+            for ((o, &x), &b) in out_head.iter_mut().zip(line_head).zip(prev_head) {
+                *o = x.wrapping_sub(average(0, b));
+            }
+            for (((o, &x), &a), &b) in out_rest.iter_mut().zip(line_rest).zip(left).zip(prev_rest) {
+                *o = x.wrapping_sub(average(a, b));
+            }
+        }
+        _ => {
+            let (out_head, out_rest) = out.split_at_mut(head);
+            for ((o, &x), &b) in out_head.iter_mut().zip(line_head).zip(prev_head) {
+                *o = x.wrapping_sub(paeth(0, b, 0));
+            }
+            for ((((o, &x), &a), &b), &c) in out_rest.iter_mut().zip(line_rest).zip(left).zip(prev_rest).zip(above_left)
+            {
+                *o = x.wrapping_sub(paeth(a, b, c));
+            }
+        }
+    }
+}
+
 /// Pixels of `channels` bytes (3: RGB, 4: RGBA straight) as a PNG file, each row filtered by
 /// whichever of the five filters leaves the smallest differences.
 pub fn png(width: u32, height: u32, pixels: &[u8], channels: usize) -> Vec<u8> {
@@ -119,22 +169,7 @@ pub fn png(width: u32, height: u32, pixels: &[u8], channels: usize) -> Vec<u8> {
         let mut best_kind = 0u8;
         let mut best_cost = u64::MAX;
         for kind in 0u8..5 {
-            for i in 0..row {
-                let x = line.get(i).copied().unwrap_or(0);
-                let a = if i >= channels { line.get(i - channels).copied().unwrap_or(0) } else { 0 };
-                let b = prev.get(i).copied().unwrap_or(0);
-                let c = if i >= channels { prev.get(i - channels).copied().unwrap_or(0) } else { 0 };
-                let predicted = match kind {
-                    0 => 0,
-                    1 => a,
-                    2 => b,
-                    3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                    _ => paeth(a, b, c),
-                };
-                if let Some(t) = trial.get_mut(i) {
-                    *t = x.wrapping_sub(predicted);
-                }
-            }
+            filter_row(kind, line, prev, channels, &mut trial);
             let cost: u64 = trial.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum();
             if cost < best_cost {
                 best_cost = cost;
@@ -265,6 +300,79 @@ pub fn tiff(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The PNG writer as it was first written (each byte's neighbours looked up one by one), to
+    /// check the quicker filters give the very same files.
+    fn first_png(width: u32, height: u32, pixels: &[u8], channels: usize) -> Vec<u8> {
+        let row = width as usize * channels;
+        let mut raw = Vec::with_capacity((row + 1) * height as usize);
+        let blank = vec![0u8; row];
+        let mut prev: &[u8] = &blank;
+        let mut trial = vec![0u8; row];
+        let mut best = vec![0u8; row];
+        for line in pixels.chunks_exact(row.max(1)).take(height as usize) {
+            let mut best_kind = 0u8;
+            let mut best_cost = u64::MAX;
+            for kind in 0u8..5 {
+                for i in 0..row {
+                    let x = line.get(i).copied().unwrap_or(0);
+                    let a = if i >= channels { line.get(i - channels).copied().unwrap_or(0) } else { 0 };
+                    let b = prev.get(i).copied().unwrap_or(0);
+                    let c = if i >= channels { prev.get(i - channels).copied().unwrap_or(0) } else { 0 };
+                    let predicted = match kind {
+                        0 => 0,
+                        1 => a,
+                        2 => b,
+                        3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                        _ => super::paeth(a, b, c),
+                    };
+                    if let Some(t) = trial.get_mut(i) {
+                        *t = x.wrapping_sub(predicted);
+                    }
+                }
+                let cost: u64 = trial.iter().map(|&v| u64::from((v as i8).unsigned_abs())).sum();
+                if cost < best_cost {
+                    best_cost = cost;
+                    best_kind = kind;
+                    std::mem::swap(&mut best, &mut trial);
+                }
+            }
+            raw.push(best_kind);
+            raw.extend_from_slice(&best);
+            prev = line;
+        }
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        let colour = if channels == 4 { 6 } else { 2 };
+        ihdr.extend_from_slice(&[8, colour, 0, 0, 0]);
+        super::chunk(&mut out, b"IHDR", &ihdr);
+        // sRGB, perceptual
+        super::chunk(&mut out, b"sRGB", &[0]);
+        super::chunk(&mut out, b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+        super::chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn the_quick_filters_write_the_files_the_first_ones_wrote() {
+        for (w, h) in [(1u32, 1u32), (1, 5), (2, 3), (37, 23), (97, 61), (300, 4)] {
+            for channels in [3usize, 4] {
+                let px: Vec<u8> = (0..w * h * channels as u32)
+                    .map(|i| match i % 5 {
+                        0 => (i / 7) as u8,
+                        1 => (i.wrapping_mul(2_654_435_761) >> 24) as u8,
+                        _ => (i % (w * channels as u32) * 3) as u8,
+                    })
+                    .collect();
+                assert_eq!(png(w, h, &px, channels), first_png(w, h, &px, channels), "{w} x {h} x {channels}");
+                // fewer rows than the height says: those there
+                let short = &px[..px.len() / 2];
+                assert_eq!(png(w, h, short, channels), first_png(w, h, short, channels), "{w} x {h} x {channels}");
+            }
+        }
+    }
 
     fn sample() -> Vec<u8> {
         // 3 x 2: opaque red, half-covered white, clear; opaque green, blue, black

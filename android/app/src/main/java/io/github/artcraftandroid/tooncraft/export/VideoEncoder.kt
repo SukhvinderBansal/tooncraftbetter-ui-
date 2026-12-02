@@ -16,6 +16,7 @@ import io.github.artcraftandroid.tooncraft.core.encoderFailure
 import io.github.artcraftandroid.tooncraft.core.encoderTries
 import io.github.artcraftandroid.tooncraft.core.exportStallSeconds
 import io.github.artcraftandroid.tooncraft.core.logLine
+import java.nio.ByteBuffer
 
 /**
  * A movie's frames through the system's H.264 encoder: each frame the core draws (I420, BT.709's
@@ -24,6 +25,45 @@ import io.github.artcraftandroid.tooncraft.core.logLine
  */
 /** What came of trying the ways to start an encoder in turn: the first that started (with its try), and why each before it didn't. */
 internal class Started<T>(val value: Pair<EncoderTry, T>?, val refused: List<String>)
+
+/**
+ * Copies [rows] rows of [rowLength] bytes from [src] (from [from], one after another) into [dst], each [stride]
+ * bytes after the one before (the last row cut to what [dst] holds); whole when the rows are back to back.
+ */
+internal fun copyRows(dst: ByteBuffer, stride: Int, src: ByteArray, from: Int, rowLength: Int, rows: Int) {
+    if (stride == rowLength && dst.limit() >= rowLength * rows && src.size >= from + rowLength * rows) {
+        dst.position(0)
+        dst.put(src, from, rowLength * rows)
+        return
+    }
+    for (y in 0 until rows) {
+        val at = y * stride
+        val n = minOf(rowLength, dst.limit() - at, src.size - (from + y * rowLength))
+        if (n <= 0) return
+        dst.position(at)
+        dst.put(src, from + y * rowLength, n)
+    }
+}
+
+/**
+ * Whether [v] is the same memory as [u] one byte on: the colour differences interleaved, Cb first (NV12), so the
+ * frame's interleaved rows go into [u] whole. Found by writing into [u] and reading [v] (each put back after).
+ */
+internal fun interleavedFromFirst(u: ByteBuffer, v: ByteBuffer): Boolean {
+    if (u.limit() < 2 || v.limit() < 1) return false
+    val (keptU, keptV) = u.get(1) to v.get(0)
+    var shared = true
+    for (mark in listOf(0x5A.toByte(), 0x3C.toByte())) {
+        u.put(1, mark)
+        shared = shared && v.get(0) == mark
+    }
+    u.put(1, keptU)
+    if (!shared) v.put(0, keptV)
+    return shared
+}
+
+/** How an encoder's input picture lays out its colour: three planes, the differences interleaved Cb first, or another way (filled a byte at a time). */
+internal enum class ChromaLayout { PLANAR, INTERLEAVED, OTHER }
 
 /** Tries [tries] in order until [start] gives one (it throws for a try that doesn't start). */
 internal fun <T> firstThatStarts(tries: List<EncoderTry>, start: (EncoderTry) -> T): Started<T> {
@@ -49,6 +89,14 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
     /** When the encoder last took a frame or gave a picture. */
     private var lastProgress = SystemClock.uptimeMillis()
 
+    /** The encoder's input pictures' layout, found on the first one. */
+    private var layout: ChromaLayout? = null
+
+    /** Where the time went, ms: waiting for the core's frames, copying them in, waiting for the encoder. */
+    private var framesMs = 0L
+    private var copyMs = 0L
+    private var encoderMs = 0L
+
     /** Gives up on an encoder that has done nothing for [stallMs]. */
     private fun checkStalled(what: String) {
         if (SystemClock.uptimeMillis() - lastProgress > stallMs) error("the system's encoder stopped $what for ${stallMs / 1000} s")
@@ -57,12 +105,13 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
     /** Encodes every frame; [progress] after each, [cancelled] asked between them. */
     fun run(progress: (Int) -> Unit, cancelled: () -> Boolean) {
         val codec = start()
+        val began = SystemClock.uptimeMillis()
         try {
             val out = MediaCodec.BufferInfo()
             val steps = info.steps.toInt()
             for (i in 0 until steps) {
                 if (cancelled()) return
-                val frame = s.exportVideoFrame(i.toUInt(), false) ?: error("frame $i couldn't be drawn")
+                var t = SystemClock.uptimeMillis()
                 var index = codec.dequeueInputBuffer(TIMEOUT)
                 while (index < 0) {
                     drain(codec, out, false, cancelled)
@@ -71,10 +120,20 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
                     index = codec.dequeueInputBuffer(TIMEOUT)
                 }
                 val image = codec.getInputImage(index) ?: error("the encoder gave no picture to fill")
-                fill(image, frame)
+                val layout = layout ?: layoutOf(image).also { layout = it }
+                encoderMs += SystemClock.uptimeMillis() - t
+                t = SystemClock.uptimeMillis()
+                // the frame as the picture lays it out where it can be copied in whole rows
+                val frame = s.exportVideoFrame(i.toUInt(), layout == ChromaLayout.INTERLEAVED) ?: error("frame $i couldn't be drawn")
+                framesMs += SystemClock.uptimeMillis() - t
+                t = SystemClock.uptimeMillis()
+                fill(image, frame, layout)
+                copyMs += SystemClock.uptimeMillis() - t
                 codec.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs(i), 0)
                 lastProgress = SystemClock.uptimeMillis()
+                t = SystemClock.uptimeMillis()
                 drain(codec, out, false, cancelled)
+                encoderMs += SystemClock.uptimeMillis() - t
                 progress(i + 1)
             }
             var index = codec.dequeueInputBuffer(TIMEOUT)
@@ -86,7 +145,10 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
             }
             codec.queueInputBuffer(index, 0, 0, ptsUs(steps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             lastProgress = SystemClock.uptimeMillis()
+            val t = SystemClock.uptimeMillis()
             drain(codec, out, true, cancelled)
+            encoderMs += SystemClock.uptimeMillis() - t
+            logLine(LogLevel.INFO, "export", "movie frames: $steps in ${SystemClock.uptimeMillis() - began} ms (${layout?.name?.lowercase()} input): waiting for drawn frames $framesMs ms, copying them in $copyMs ms, the encoder $encoderMs ms")
         } finally {
             try {
                 codec.stop()
@@ -166,11 +228,31 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
         if (ask == EncoderAsk.HIGH_PROFILE) setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
     }
 
-    /** Copies I420 planes into the encoder's picture, by its planes' strides. */
-    private fun fill(image: android.media.Image, yuv: ByteArray) {
+    /** The input picture's colour layout. */
+    private fun layoutOf(image: android.media.Image): ChromaLayout {
+        val (y, u, v) = Triple(image.planes[0], image.planes[1], image.planes[2])
+        return when {
+            u.pixelStride == 1 && v.pixelStride == 1 -> ChromaLayout.PLANAR
+            y.pixelStride == 1 && u.pixelStride == 2 && v.pixelStride == 2 && u.rowStride == v.rowStride && interleavedFromFirst(u.buffer, v.buffer) -> ChromaLayout.INTERLEAVED
+            else -> ChromaLayout.OTHER
+        }
+    }
+
+    /** Copies the frame (NV12 for an interleaved picture, else I420) into the encoder's picture, by its planes' strides. */
+    private fun fill(image: android.media.Image, yuv: ByteArray, layout: ChromaLayout) {
         val cw = (width + 1) / 2
         val ch = (height + 1) / 2
         val planes = image.planes
+        if (layout == ChromaLayout.INTERLEAVED) {
+            val y = planes[0]
+            copyRows(y.buffer, y.rowStride, yuv, 0, width, height)
+            val (u, v) = planes[1] to planes[2]
+            copyRows(u.buffer, u.rowStride, yuv, width * height, cw * 2, ch)
+            // Cb's plane ends at its last byte: the last Cr byte is reached through Cr's
+            val last = (ch - 1) * v.rowStride + (cw - 1) * 2
+            if (last >= 0 && last < v.buffer.limit()) v.buffer.put(last, yuv[width * height + cw * ch * 2 - 1])
+            return
+        }
         val sources = listOf(Triple(0, width, height), Triple(width * height, cw, ch), Triple(width * height + cw * ch, cw, ch))
         for ((p, src) in sources.withIndex()) {
             val (start, w, h) = src
@@ -178,16 +260,15 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
             val buffer = plane.buffer
             val row = plane.rowStride
             val pixel = plane.pixelStride
-            for (y in 0 until h) {
-                val at = y * row
-                if (pixel == 1) {
-                    buffer.position(at)
-                    buffer.put(yuv, start + y * w, w)
-                } else {
-                    for (x in 0 until w) {
-                        val i = at + x * pixel
-                        if (i < buffer.limit()) buffer.put(i, yuv[start + y * w + x])
-                    }
+            if (pixel == 1) {
+                copyRows(buffer, row, yuv, start, w, h)
+                continue
+            }
+            for (r in 0 until h) {
+                val at = r * row
+                for (x in 0 until w) {
+                    val i = at + x * pixel
+                    if (i < buffer.limit()) buffer.put(i, yuv[start + r * w + x])
                 }
             }
         }

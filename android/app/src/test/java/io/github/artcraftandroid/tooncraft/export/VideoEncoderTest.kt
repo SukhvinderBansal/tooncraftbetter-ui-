@@ -2,9 +2,13 @@ package io.github.artcraftandroid.tooncraft.export
 
 import io.github.artcraftandroid.tooncraft.core.EncoderAsk
 import io.github.artcraftandroid.tooncraft.core.EncoderTry
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
 
 class VideoEncoderTest {
     private fun tries(vararg names: String) = names.flatMap { n ->
@@ -34,5 +38,33 @@ class VideoEncoderTest {
         assertNull(started.value)
         assertEquals(6, started.refused.size)
         assertEquals(firstThatStarts(emptyList<EncoderTry>()) { 1 }.refused, emptyList<String>())
+    }
+
+    @Test
+    fun rowsGoInByTheirStrideTheLastCutToWhatThePlaneHolds() {
+        // 3 rows of 4 bytes into rows 6 apart, the plane ending 2 bytes into the last row: the rest of it left out
+        val src = ByteArray(12) { (it + 1).toByte() }
+        val plane = ByteBuffer.allocate(6 * 2 + 2)
+        copyRows(plane, 6, src, 0, 4, 3)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0, 9, 10), plane.array())
+        // back to back: all at once, from an offset
+        val whole = ByteBuffer.allocate(8)
+        copyRows(whole, 4, src, 4, 4, 2)
+        assertArrayEquals(byteArrayOf(5, 6, 7, 8, 9, 10, 11, 12), whole.array())
+    }
+
+    @Test
+    fun anInterleavedPictureIsFoundByItsPlanesSharingMemoryAndLeftAsItWas() {
+        val memory = ByteArray(16) { it.toByte() }
+        val all = ByteBuffer.wrap(memory)
+        val u = all.duplicate().apply { position(0) }.slice()
+        val v = all.duplicate().apply { position(1) }.slice()
+        assertTrue(interleavedFromFirst(u, v))
+        assertArrayEquals(ByteArray(16) { it.toByte() }, memory)
+        // Cr first (NV21), or planes of their own: not
+        assertFalse(interleavedFromFirst(v, u))
+        assertFalse(interleavedFromFirst(ByteBuffer.allocate(8), ByteBuffer.allocate(8)))
+        assertArrayEquals(ByteArray(16) { it.toByte() }, memory)
+        assertFalse(interleavedFromFirst(ByteBuffer.allocate(1), ByteBuffer.allocate(1)))
     }
 }

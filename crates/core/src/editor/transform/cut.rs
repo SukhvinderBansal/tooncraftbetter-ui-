@@ -324,6 +324,7 @@ impl Editor {
             multi: false,
             points: false,
             cut: true,
+            peg: false,
         }))
     }
 

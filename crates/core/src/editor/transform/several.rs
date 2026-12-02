@@ -192,6 +192,7 @@ impl Editor {
             multi: true,
             points: false,
             cut: false,
+            peg: false,
         })
     }
 

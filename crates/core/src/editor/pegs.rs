@@ -103,10 +103,13 @@ mod tests {
         assert!(e.onion_enabled && e.tool == Tool::Pointer);
         assert_eq!(e.peg_edited(), Some(-1));
         assert!(e.timeline().onion_pegs);
-        // a drag moves it 10 canvas pixels right
-        let screen = e.view().to_screen();
-        let (a, b) = (screen.apply(Vec2::new(20.0, 20.0)), screen.apply(Vec2::new(30.0, 20.0)));
+        // a drag beside its box (past the tap's reach, back) moves it 10 canvas pixels right
+        e.set_viewport(crate::editor::Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        e.view = tooncraft_engine::view::View::from_affine(Affine::IDENTITY);
+        e.set_transform_snapping(false);
+        let (a, b) = (Vec2::new(35.0, 35.0), Vec2::new(45.0, 35.0));
         assert!(e.stroke_begin(a, 1.0));
+        e.stroke_to(Vec2::new(60.0, 35.0), 1.0);
         e.stroke_to(b, 1.0);
         e.stroke_end();
         let t = e.onion.peg(-1).unwrap();

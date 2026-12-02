@@ -144,6 +144,7 @@ impl Editor {
             multi: false,
             points: true,
             cut: false,
+            peg: false,
         })
     }
 

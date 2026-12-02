@@ -44,6 +44,7 @@ use super::{Editor, Snapshot};
 
 mod cut;
 pub(crate) mod path_keys;
+mod peg_box;
 pub(super) mod points;
 mod several;
 
@@ -378,6 +379,8 @@ struct Drag {
     points: bool,
     /// It holds the box round paths cut along the selection.
     cut: bool,
+    /// It holds the box round an onion skin's neighbour out of its pegs.
+    peg: bool,
     /// What it moves when not lifted pixels.
     target: Option<Target>,
     /// The layer's transform at the frame (keys over plain values) as the press began, and the
@@ -425,6 +428,8 @@ pub(super) struct TransformState {
     points_tap: Option<f64>,
     /// The paths cut along the selection, as the gesture left them.
     pub(super) cut: Option<cut::CutBox>,
+    /// The box round an onion skin's neighbour out of its pegs, as the gesture left it.
+    peg: Option<peg_box::PegBox>,
     /// A press with nothing in the box, kept to tell a tap (it picks the layer under it): where
     /// and when it began, and whether it has moved.
     pick: Option<(Vec2, Option<f64>, bool)>,
@@ -451,6 +456,7 @@ impl Default for TransformState {
             points: None,
             points_tap: None,
             cut: None,
+            peg: None,
             pick: None,
             select_on_canvas: true,
         }
@@ -539,6 +545,8 @@ struct Framed {
     points: bool,
     /// It frames paths cut along the selection.
     cut: bool,
+    /// It frames an onion skin's neighbour out of its pegs.
+    peg: bool,
 }
 
 impl Framed {
@@ -757,7 +765,8 @@ impl Editor {
     /// Whether `mode` can be picked now: Perspective and Warp for any layer (its effect, or a
     /// pixel layer's pixels).
     pub fn scaling_mode_usable(&self, mode: ScalingMode) -> bool {
-        !mode.bends() || matches!(self.transform_target(), Some(Target::Layer(_)))
+        // (a neighbour out of its pegs: Uniform and Freeform only)
+        !mode.bends() || (self.peg_edited().is_none() && matches!(self.transform_target(), Some(Target::Layer(_))))
     }
 
     /// Whether Perspective and Warp bend paths now (a cut along the selection, or selected points),
@@ -1053,6 +1062,10 @@ impl Editor {
     /// What the gizmo frames: the selected pixels lifted out of the selected layer while there is
     /// a selection, else the target.
     fn framed(&mut self) -> Option<Framed> {
+        // an onion skin's neighbour out of its pegs
+        if self.peg_edited().is_some() {
+            return self.peg_framed();
+        }
         let screen = self.view.to_screen();
         if self.lift_target().is_some() {
             let lift = self.ensure_lift()?;
@@ -1071,6 +1084,7 @@ impl Editor {
                 multi: false,
                 points: false,
                 cut: false,
+                peg: false,
             });
         }
         // several things selected: one box round them all (none while one of them is hidden or locked)
@@ -1100,22 +1114,26 @@ impl Editor {
             multi: false,
             points: false,
             cut: false,
+            peg: false,
         })
     }
 
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
     /// selected layer, or the selection on it, is empty).
     pub fn transform_gizmo(&mut self) -> Option<TransformGizmo> {
-        // moving an onion skin's neighbour: no layer's box
-        if self.tool != super::Tool::Pointer || self.playing() || self.peg_edited().is_some() {
+        if self.tool != super::Tool::Pointer || self.playing() {
             return None;
         }
-        self.settle_warp_mode();
-        if self.warp_effect_editing() {
-            return self.warp_effect_gizmo();
-        }
-        if self.perspective_effect_editing() {
-            return self.perspective_effect_gizmo();
+        // (moving an onion skin's neighbour: its box, not the layer's or an effect's)
+        let pegged = self.peg_edited().is_some();
+        if !pegged {
+            self.settle_warp_mode();
+            if self.warp_effect_editing() {
+                return self.warp_effect_gizmo();
+            }
+            if self.perspective_effect_editing() {
+                return self.perspective_effect_gizmo();
+            }
         }
         let f = self.framed()?;
         if f.bendable() && self.xf.scaling.bends() {
@@ -1147,7 +1165,8 @@ impl Editor {
         };
         // lifted pixels, several things and points have no pivot of their own unless the temporary
         // one is on
-        let pivot_shown = pl.pivot_shown && (!(f.lift || f.multi || f.points || f.cut) || self.sel.temporary_pivot);
+        let pivot_shown =
+            pl.pivot_shown && !f.peg && (!(f.lift || f.multi || f.points || f.cut) || self.sel.temporary_pivot);
         Some(TransformGizmo {
             corners: pl.handles.iter().take(4).map(|p| pt(*p)).collect(),
             handles,
@@ -1369,15 +1388,19 @@ impl Editor {
     }
 
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
-        if self.peg_edited().is_some() {
+        // a neighbour out of its pegs with nothing painted has no box: a drag anywhere moves it
+        let pegged = self.peg_edited().is_some();
+        if pegged && self.peg_framed().is_none() {
             return self.peg_begin(at);
         }
-        self.settle_warp_mode();
-        if self.warp_effect_editing() {
+        if !pegged {
+            self.settle_warp_mode();
+        }
+        if !pegged && self.warp_effect_editing() {
             self.close_transform_menu();
             return self.warp_effect_begin(at);
         }
-        if self.perspective_effect_editing() {
+        if !pegged && self.perspective_effect_editing() {
             self.close_transform_menu();
             return self.perspective_effect_begin(at);
         }
@@ -1415,8 +1438,13 @@ impl Editor {
         });
         // the pivot only moves with pivot editing on (lifted pixels': their temporary pivot on);
         // else a press there takes the layer
-        let pivot_moves =
-            if f.lift || f.multi || f.points || f.cut { self.sel.temporary_pivot } else { self.xf.pivot_editing };
+        let pivot_moves = if f.peg {
+            false
+        } else if f.lift || f.multi || f.points || f.cut {
+            self.sel.temporary_pivot
+        } else {
+            self.xf.pivot_editing
+        };
         let bending = f.bendable() && self.xf.scaling.bends();
         let bent = if bending { self.bent_grab(&f, at) } else { None };
         // the motion path's keys and knobs lie over the box
@@ -1437,13 +1465,15 @@ impl Editor {
         let was = f.was;
         // lifted pixels and points scale about the opposite handle and turn about their box's
         // middle (both about the temporary pivot while it is on)
+        // (a neighbour out of its pegs: about the opposite handle and its box's middle always)
         let anchor = match grab {
-            Grab::Handle(i) if (f.lift || f.points || f.cut) && !self.sel.temporary_pivot => {
+            Grab::Handle(i) if f.peg || ((f.lift || f.points || f.cut) && !self.sel.temporary_pivot) => {
                 handle_point(b, opposite(i))
             }
             _ => pivot,
         };
-        let start = if f.lift || f.points || f.cut || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
+        let start =
+            if f.lift || f.points || f.cut || f.peg || was.pivot.is_none() { was.with_pivot(anchor) } else { was };
         // a warp point dragged comes to the front
         if let Grab::WarpPoint(k) = grab {
             if f.lift {
@@ -1473,6 +1503,7 @@ impl Editor {
             multi: f.multi,
             points: f.points,
             cut: f.cut,
+            peg: f.peg,
             target: f.target,
             was,
             start,
@@ -1553,10 +1584,14 @@ impl Editor {
         // each move starts again from the open clip as the press found it (what snapping pulls to
         // stays where it was then)
         // (a cut is written again whole from what it kept)
-        if !drag.lift && !drag.cut {
+        if !drag.lift && !drag.cut && !drag.peg {
             self.restore_open_clip(&drag.before.project);
         }
         let new = self.dragged(&drag, at, density);
+        if drag.peg {
+            self.apply_peg(&new);
+            return;
+        }
         if drag.lift {
             if drag.grab == Grab::Pivot {
                 self.sel.pivot = new.pivot;
@@ -1663,6 +1698,11 @@ impl Editor {
         self.xf.guides.clear();
         self.xf.angle = None;
         let quick = quick_since(drag.time, self.pen_time);
+        // a neighbour out of its pegs: written as it went, no undo step, no menu
+        if drag.peg {
+            self.changed();
+            return;
+        }
         if !drag.moved {
             let on_gizmo = !matches!(drag.grab, Grab::Move { on_box: false });
             if let Grab::PathKey(_) | Grab::PathKnob { .. } = drag.grab {
@@ -1744,6 +1784,12 @@ impl Editor {
         self.perspective_effect_cancel();
         self.xf.knob_alone = false;
         if let Some(drag) = self.xf.drag.take() {
+            if drag.peg {
+                self.apply_peg(&drag.was);
+                self.xf.guides.clear();
+                self.xf.angle = None;
+                return;
+            }
             if drag.lift {
                 if let Some(lift) = self.sel.lift.as_mut() {
                     lift.transform = drag.was;
@@ -2166,6 +2212,9 @@ impl Editor {
     /// screen's upright (or level) line through the pivot, which stays put: one of its scales turned
     /// round and its turn mirrored with it. One undo step.
     pub fn flip_layer(&mut self, horizontally: bool) -> bool {
+        if self.peg_edited().is_some() {
+            return self.flip_peg(horizontally);
+        }
         if self.lift_target().is_some() {
             // lifted pixels flip about their box's middle (their temporary pivot while it is on)
             let temporary = self.sel.temporary_pivot.then_some(self.sel.pivot).flatten();

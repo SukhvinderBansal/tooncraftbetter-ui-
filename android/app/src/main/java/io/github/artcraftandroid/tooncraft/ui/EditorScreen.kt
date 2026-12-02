@@ -98,12 +98,23 @@ import io.github.artcraftandroid.tooncraft.core.tools
 /** The popovers the bars open. */
 enum class Popover { MENU, FPS, ONION, LOOP, COLOUR, ROW_MENU, KEY_ROW_MENU, KEY_MENU, ADD_ROW_MENU, DRAWING_MENU, SCENES, BRUSHES, EASING, SCALING_MODES, RESIZING_FILTERS, SELECTION_MODES, SELECTION_MORE, SOFT_EDGE, ADD_SHAPE, PATH_MODES, LIQUIFY, HIERARCHY, CELL_MENU, CURSOR_MENU, MARKER_INFO, EFFECT_MENU, TIMELINE_HEIGHT }
 
-/** Keeps touches on the bars from reaching the canvas under them. */
+/**
+ * Keeps touches on the bars, panels, cards and sheets from reaching what is under them (the canvas,
+ * the timeline): being there is enough, as only the topmost of overlapping siblings gets a touch.
+ * Presses, lets-go, hovers and the wheel are taken too, so nothing round it starts on them; a held
+ * finger's moves are left alone ([blocksChange]): taken here, after what lies on it saw them, they
+ * would call off its lists' drags and its rows' taps (a list on a page never scrolled).
+ */
 fun Modifier.blockTouches(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
-        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+        while (true) {
+            awaitPointerEvent().changes.forEach { if (blocksChange(it.pressed, it.previousPressed)) it.consume() }
+        }
     }
 }
+
+/** Whether [blockTouches] takes a change: everything but a held finger's (or pen's) move. */
+fun blocksChange(pressed: Boolean, previousPressed: Boolean): Boolean = !(pressed && previousPressed)
 
 /**
  * The editor: the canvas (drawn by the core into a surface) with the top bar, the tool bar, the

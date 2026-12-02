@@ -342,7 +342,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_in_closed_outlines_inside_its_box() {
-        assert_eq!(drawn::ALL.len(), 168);
+        assert_eq!(drawn::ALL.len(), 169);
         for &icon in drawn::ALL {
             let shapes = icon_shapes(icon);
             assert!(!shapes.is_empty(), "{icon:?}");

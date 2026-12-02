@@ -1368,7 +1368,10 @@ mod tests {
     fn every_tab_lists_its_cards_with_the_measured_heights() {
         let s = Session::new();
         let tabs = settings_tabs();
-        assert_eq!(tabs.len(), 8);
+        // the reference's eight, then Plugins, whose page the interfaces draw from the plugins' cards
+        assert_eq!(tabs.len(), 9);
+        assert_eq!(tabs.last().map(|t| (t.tab, t.icon)), Some((SettingsTab::Plugins, Icon::SettingsPlugins)));
+        assert!(s.settings_page(SettingsTab::Plugins).cards.is_empty());
         assert_eq!(tabs[1].icon, Icon::Fill);
         let general = s.settings_page(SettingsTab::General);
         // General: 3 toggles, a segments row, 2 toggles, 2 segments rows, under a title

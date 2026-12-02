@@ -226,7 +226,8 @@ pub fn key_row_action_label(action: KeyRowAction) -> String {
 /// The title of the alert the curves button brings when no key is selected to show.
 pub const NO_KEY_TO_EASE: &str = "Select a keyframe to change its curve.";
 
-/// The header over a layer's own rows (shown while it or its row has effects).
+/// The header over a layer's own rows, the umbrella row (shown while it or its row has effects, or
+/// always with Umbrella Row Visibility at Always Visible).
 fn kind_name(l: &DrawingLayer) -> &'static str {
     if l.is_text() {
         "Text Layer"
@@ -502,7 +503,9 @@ impl Editor {
     /// The property rows of the block at `home`: each effect of the row and then of the layer, in
     /// their order, under a header with the effect's kind (a rig's: its selected bone's while the
     /// bone tool is in hand, `bones`; one without rows shows nothing), then the home's own, headed
-    /// with its kind while it or its row has effects. With Only Show Properties of the Selected
+    /// with its kind while it or its row has effects (always, with Settings' Umbrella Row
+    /// Visibility at Always Visible). With Only Show Properties with Keyframes, only the rows with
+    /// keys. With Only Show Properties of the Selected
     /// Effect on and the home's own list holding the selected effect, that effect's rows alone,
     /// unheaded. Open groups show their rows in their place. Rows hidden under the timeline row are
     /// left out (a hidden group with its rows, a hidden header with its section), and a section left
@@ -565,7 +568,9 @@ impl Editor {
                     (key_row_specs(l), l.map_or("Pixel Layer", kind_name), l.map(|l| l.id))
                 }
             };
-            let section = effects.then(|| kind.to_owned());
+            // the umbrella row: the header over the layer's own rows, while there are effects
+            // (Automatic) or always (Always Visible)
+            let section = (effects || self.umbrella_always).then(|| kind.to_owned());
             if !hides(owner, &section) {
                 for (label, channels) in own {
                     match owner.filter(|_| label == "Scale" && channels.len() == 2) {
@@ -578,6 +583,10 @@ impl Editor {
             }
         }
         out.retain(|s| !hidden.contains(&s.track()));
+        // Only Show Properties with Keyframes: the rows with no key left out
+        if self.only_keyed_rows {
+            out.retain(|s| self.spec_keyed(s));
+        }
         // each section's header over its first row left
         let mut last = None;
         for s in &mut out {
@@ -585,6 +594,12 @@ impl Editor {
             last = Some(s.owner);
         }
         out
+    }
+
+    /// Whether row `s` has a key on any of its channels.
+    fn spec_keyed(&self, s: &KeySpec) -> bool {
+        let Some((keys, _)) = self.keys_of(s.keys_box()) else { return false };
+        s.channels.iter().filter_map(|c| keys.channel(c)).any(|c| !c.keys.is_empty())
     }
 
     /// The rows hidden under the timeline row with id `row`.
@@ -775,10 +790,11 @@ impl Editor {
                 span_length,
             });
         }
-        // the "×" on every row of a block of two lines or more
+        // the "×" on every row of a block of two lines or more (none while only the rows with keys
+        // show: those can't be hidden)
         let lines = self.key_block_lines();
         for r in &mut out {
-            r.closable = lines.iter().any(|(b, n)| *b as u32 == r.block && *n >= 2);
+            r.closable = !self.only_keyed_rows && lines.iter().any(|(b, n)| *b as u32 == r.block && *n >= 2);
         }
         out
     }

@@ -372,3 +372,47 @@ fn on_a_phone_a_press_just_beside_a_key_takes_it_and_one_further_off_does_not() 
         assert_eq!(selected(&e), [(3, vec![7])], "{density}");
     }
 }
+
+#[test]
+fn the_umbrella_row_and_only_the_rows_with_keys_show_as_settings_say() {
+    // rows and headers shown: label, its header, whether its "×" shows
+    let shown = |e: &Editor| -> Vec<(String, Option<String>, bool)> {
+        e.key_rows().into_iter().map(|r| (r.label, r.header, r.closable)).collect()
+    };
+    let row = |l: &str, h: Option<&str>, x: bool| (l.to_owned(), h.map(str::to_owned), x);
+    let mut e = editor();
+    // Automatic, every row: no header without effects, each row's "×"
+    assert_eq!(
+        shown(&e),
+        [
+            row("Position", None, true),
+            row("Rotation", None, true),
+            row("Scale", None, true),
+            row("Opacity", None, true)
+        ]
+    );
+    assert_eq!(e.key_lines(), 4);
+    // Always Visible: the layer's kind over its rows, a line of its own
+    e.set_key_row_settings(true, false);
+    assert_eq!(shown(&e)[0], row("Position", Some("Pixel Layer"), true));
+    assert_eq!(e.key_lines(), 5);
+    // Only Show Properties with Keyframes: Rotation and Opacity (keys on 1, 7 and 1, 4, 7) under
+    // the header, no "×" on them (seen with two rows under the umbrella row)
+    e.set_key_row_settings(true, true);
+    assert_eq!(shown(&e), [row("Rotation", Some("Pixel Layer"), false), row("Opacity", None, false)]);
+    assert_eq!(e.key_lines(), 3);
+    // Automatic again: the two rows alone
+    e.set_key_row_settings(false, true);
+    assert_eq!(shown(&e), [row("Rotation", None, false), row("Opacity", None, false)]);
+    // a tap lands on the rows as they now lie: Opacity's key on frame 4 is on the second line
+    assert_eq!(tap(&mut e, at(1, 4), 0.0), None);
+    assert_eq!(selected(&e), [(1, vec![4])]);
+    // a key added to Scale brings its row back
+    e.set_key_row_settings(false, false);
+    assert!(!e.tap_key_row(2));
+    e.go_to_frame(3);
+    assert!(e.add_keyframe());
+    e.set_key_row_settings(false, true);
+    let labels: Vec<String> = e.key_rows().into_iter().map(|r| r.label).collect();
+    assert_eq!(labels, ["Rotation", "Scale", "Opacity"]);
+}

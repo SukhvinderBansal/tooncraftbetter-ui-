@@ -106,7 +106,7 @@ fn set_value(keying: &OpacityKeying, l: &mut DrawingLayer, channel: &str, value:
 
 /// Whether a path layer's points are keyed (an eraser leaves such a path alone: its keys would no
 /// longer meet the points they key).
-fn points_keyed(l: &DrawingLayer) -> bool {
+pub(super) fn points_keyed(l: &DrawingLayer) -> bool {
     l.keyframes.channels.iter().any(|c| !c.keys.is_empty() && path_layer::shapes_path(&c.id))
 }
 
@@ -1119,10 +1119,13 @@ mod tests {
         assert!(drag(&mut e, &over));
         let names: Vec<String> = tree(&e).into_iter().map(|t| t.0).collect();
         assert_eq!(names, ["Layer 2", "Shape 1", "Layer 1"]);
-        // the smudge leaves paths alone
+        // the smudge pushes the paths' points (down across the line here)
         e.tap_tool(Tool::Smudge);
         e.select_drawing_layer(1);
-        assert!(!drag(&mut e, &[(30.0, 30.0), (60.0, 30.0)]));
+        let before = e.current_drawing().unwrap().layers[1].path.clone();
+        let down: Vec<(f32, f32)> = (0..=20).map(|i| (21.0, 20.0 + i as f32 * 2.0)).collect();
+        assert!(drag(&mut e, &down));
+        assert_ne!(e.current_drawing().unwrap().layers[1].path, before);
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub mod path_layer;
 pub mod presets;
 pub mod render;
 pub mod scan;
+pub mod smudge;
 pub mod tools;
 
 use serde_json::{Map, Value};

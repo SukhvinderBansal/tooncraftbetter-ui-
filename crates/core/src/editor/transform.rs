@@ -732,14 +732,18 @@ impl Editor {
             self.changed();
             return true;
         }
-        // without a selection they work on the layer's effect (or ask to add one)
-        if mode == ScalingMode::Warp && self.lift_target().is_none() {
+        // without a selection they work on the layer's effect (or ask to add one); pixels lifted
+        // with no selection (Automatic Pixel Edit Mode Switching) land first
+        if mode.bends() && self.selection_lift_target().is_none() && self.sel.lift.is_some() {
+            self.drop_lift();
+        }
+        if mode == ScalingMode::Warp && self.selection_lift_target().is_none() {
             return self.pick_warp_mode();
         }
-        if mode == ScalingMode::Perspective && self.lift_target().is_none() {
+        if mode == ScalingMode::Perspective && self.selection_lift_target().is_none() {
             return self.pick_perspective_mode();
         }
-        if mode.bends() && self.lift_target().is_none() {
+        if mode.bends() && self.selection_lift_target().is_none() {
             self.sel.asking = Some(mode);
             self.changed();
             return false;

@@ -270,16 +270,50 @@ impl Editor {
         })
     }
 
-    /// The selected pixel layer's index when the transform tool works on its selected pixels.
+    /// The selected pixel layer's index when the transform tool works on its pixels: those a
+    /// selection holds, or (Automatic Pixel Edit Mode Switching) all of them with no selection.
     pub(super) fn lift_target(&self) -> Option<usize> {
+        self.selection_lift_target().or_else(|| self.pixel_edit_target())
+    }
+
+    /// The selected pixel layer's index when the transform tool works on a selection's pixels.
+    pub(super) fn selection_lift_target(&self) -> Option<usize> {
         self.sel.area.as_ref()?;
         let super::transform::Target::Layer(i) = self.transform_target()? else { return None };
         let l = self.current_drawing()?.layers.get(i)?;
         l.is_pixel().then_some(i)
     }
 
-    /// The selected pixels of the selected layer, lifted now if they weren't (none when the
-    /// selection covers nothing painted there).
+    /// Settings › Tools › Automatic Pixel Edit Mode Switching: with no selection, the transform
+    /// tool edits the selected pixel layer's pixels (all of them, as a selection's) rather than the
+    /// layer's own transform, unless the layer's transform is animated or set up to be: keyframe
+    /// mode is on, the layer has keys on its transform, a Perspective or Warp effect, or its row
+    /// is in the transform hierarchy. One pixel layer selected alone; the setting off, never.
+    pub(super) fn pixel_edit_target(&self) -> Option<usize> {
+        if !self.pixel_edit_switching
+            || self.sel.area.is_some()
+            || self.keyframe_mode
+            || !self.secondary_layers.is_empty()
+            || !self.secondary_rows.is_empty()
+        {
+            return None;
+        }
+        let super::transform::Target::Layer(i) = self.transform_target()? else { return None };
+        let l = self.current_drawing()?.layers.get(i)?;
+        let bent = l.effects.iter().any(|e| {
+            matches!(
+                e.kind,
+                tooncraft_engine::effects::EffectKind::Perspective(_) | tooncraft_engine::effects::EffectKind::Warp(_)
+            )
+        });
+        let row = self.clip()?.layers.get(self.layer)?;
+        let in_hierarchy = self.clip()?.hierarchy.contains(row.id);
+        (l.is_pixel() && !tooncraft_engine::transform::has_keys(&l.keyframes) && !bent && !in_hierarchy).then_some(i)
+    }
+
+    /// The selected pixels of the selected layer (with no selection, all of them: see
+    /// [`Editor::pixel_edit_target`]), lifted now if they weren't (none when nothing painted is
+    /// there).
     pub(super) fn ensure_lift(&mut self) -> Option<&Lift> {
         let i = self.lift_target()?;
         let l = self.current_drawing()?.layers.get(i)?;
@@ -287,10 +321,10 @@ impl Editor {
             return self.sel.lift.as_ref();
         }
         let id = l.id;
-        // the selection in the layer's own coordinates
-        let local = self.layer_mask(i)?;
+        // the selection in the layer's own coordinates (none: the whole layer)
+        let local = if self.sel.area.is_some() { Some(self.layer_mask(i)?) } else { None };
         let l = self.current_drawing()?.layers.get(i)?;
-        let lift = Lift::take(id, &l.pixels, Some(&local))?;
+        let lift = Lift::take(id, &l.pixels, local.as_ref())?;
         self.sel.pivot = Some(lift.middle());
         self.sel.lift = Some(lift);
         self.sel.lift.as_ref()
@@ -740,3 +774,7 @@ mod tests {
         assert_eq!(e.scaling_mode(), ScalingMode::Uniform);
     }
 }
+
+#[cfg(test)]
+#[path = "pixel_edit_tests.rs"]
+mod pixel_edit_tests;

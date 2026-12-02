@@ -115,7 +115,7 @@ impl Editor {
             && self.xf.scaling == ScalingMode::Warp
             && self.warp_host().is_some()
             && !self.bends_paths()
-            && self.lift_target().is_none()
+            && self.selection_lift_target().is_none()
     }
 
     /// Warp or Perspective mode left on with nothing to bend (no such effect selected, nothing
@@ -126,7 +126,8 @@ impl Editor {
             ScalingMode::Perspective => self.perspective_host(),
             _ => return,
         };
-        if host.is_none() && self.lift_target().is_none() && self.sel.lift.is_none() && !self.bends_paths() {
+        let lifted = self.selection_lift_target().is_some() || self.sel.lift.is_some();
+        if host.is_none() && !lifted && !self.bends_paths() {
             self.xf.scaling = ScalingMode::Uniform;
         }
     }

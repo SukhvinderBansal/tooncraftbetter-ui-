@@ -167,6 +167,12 @@ impl Editor {
         self.only_erase_paths = on;
     }
 
+    /// Settings' Only Smudge Selected Path Layers: the smudge on a vector group pushes only the
+    /// path layers selected (unless the group itself is).
+    pub fn set_only_smudge_paths(&mut self, on: bool) {
+        self.only_smudge_paths = on;
+    }
+
     /// A notice to show for a moment (once), such as a fill that found no closed area.
     pub fn take_notice(&mut self) -> Option<std::borrow::Cow<'static, str>> {
         self.take_timed_notice().map(|(text, _)| text)
@@ -508,9 +514,13 @@ mod tests {
         let a = art(&e);
         assert_eq!(a.shapes.len(), 1);
         assert_eq!(a.shapes[0].subpaths.len(), 2);
-        // the smudge leaves a vector layer alone
+        // the smudge pushes a vector layer's points (down across the line's start here), never paints
         e.tap_tool(Tool::Smudge);
-        assert!(!drag(&mut e, &[(40.0, 50.0), (60.0, 50.0)]));
+        let before = art(&e);
+        let down: Vec<(f32, f32)> = (0..=20).map(|i| (21.0, 40.0 + i as f32 * 2.0)).collect();
+        assert!(drag(&mut e, &down));
+        assert_ne!(art(&e), before);
+        assert_eq!(layers(&e).len(), 3);
     }
 
     /// The current drawing's layers: name, depth, and whether each is a path layer.

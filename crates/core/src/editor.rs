@@ -84,6 +84,7 @@ pub(crate) mod timeline_drag;
 pub mod tool_banner;
 pub(crate) mod transform;
 pub mod vector;
+mod vector_smudge;
 pub mod video;
 pub mod warp_effect;
 
@@ -782,6 +783,16 @@ pub struct Editor {
     merge_vector_strokes: bool,
     /// Settings' Only Erase Selected Path Layers.
     only_erase_paths: bool,
+    /// Settings' Only Smudge Selected Path Layers.
+    only_smudge_paths: bool,
+    /// Settings › Tools › Automatic Pixel Edit Mode Switching (see
+    /// [`Editor::pixel_edit_target`]). Off until the settings say (their default is on).
+    pixel_edit_switching: bool,
+    /// Settings › General › Umbrella Row Visibility is Always Visible: the header over a layer's
+    /// own property rows shows whether or not it has effects.
+    umbrella_always: bool,
+    /// Settings › General › Only Show Properties with Keyframes.
+    only_keyed_rows: bool,
     /// Settings' Vector Workflow Preference is Vector Group: a vector brush's strokes become path
     /// layers in groups.
     vector_groups: bool,
@@ -904,6 +915,8 @@ pub struct Editor {
     clip_library: clip_library::LibraryState,
     /// The smudge tool's Liquify: its settings, its session and its stroke.
     lq: liquify::LiquifyState,
+    /// A smudge stroke over vector content under way.
+    vsmudge: Option<Box<vector_smudge::VectorSmudge>>,
     /// The tool picked from the bar whose name shows over the canvas, and when.
     /// The tool just picked from the bar, when, and a bone or mesh mode's own words.
     tool_banner: Option<(Tool, f64, Option<&'static str>)>,
@@ -1048,6 +1061,10 @@ impl Editor {
             fill_flash: None,
             merge_vector_strokes: true,
             only_erase_paths: false,
+            only_smudge_paths: false,
+            pixel_edit_switching: false,
+            umbrella_always: false,
+            only_keyed_rows: false,
             vector_groups: false,
             create_vector_groups: false,
             merge_after_paste: false,
@@ -1109,6 +1126,7 @@ impl Editor {
             context_picture: None,
             clip_library: clip_library::LibraryState::default(),
             lq: liquify::LiquifyState::default(),
+            vsmudge: None,
             tool_banner: None,
             revision: 1,
             shown_revision: 1,
@@ -2284,6 +2302,7 @@ impl Editor {
             || self.filling.is_some()
             || self.guide_pressing()
             || self.liquify_pressing()
+            || self.vector_smudging()
             || self.transform_pressing()
             || self.selection_drawing()
             || self.path_pressing()
@@ -2623,6 +2642,12 @@ impl Editor {
         if self.tool == Tool::Smudge && self.liquify_active() {
             return self.liquify_begin(at, pressure);
         }
+        // on a vector layer or a vector group the smudge pushes the shapes' points
+        if self.tool == Tool::Smudge
+            && let Some(targets) = self.vector_smudge_targets()
+        {
+            return self.vector_smudge_begin(at, pressure, targets);
+        }
         let mode = match self.tool {
             Tool::Brush => PaintMode::Paint,
             Tool::Eraser | Tool::Smudge => PaintMode::Erase,
@@ -2865,6 +2890,10 @@ impl Editor {
             self.liquify_to(at, pressure);
             return;
         }
+        if self.vector_smudging() {
+            self.vector_smudge_to(at, pressure);
+            return;
+        }
         if self.transform_pressing() {
             self.transform_to(at);
             return;
@@ -3094,6 +3123,10 @@ impl Editor {
             self.liquify_stroke_end();
             return;
         }
+        if self.vector_smudging() {
+            self.vector_smudge_end();
+            return;
+        }
         if self.transform_pressing() {
             self.transform_end();
             return;
@@ -3261,6 +3294,7 @@ impl Editor {
         }
         self.guide_press_cancel();
         self.liquify_cancel();
+        self.vector_smudge_cancel();
         self.transform_cancel();
         self.selection_cancel();
         self.path_cancel();
@@ -4756,8 +4790,35 @@ impl Editor {
     }
 
     pub fn set_keyframe_mode(&mut self, on: bool) {
+        // the transform tool goes from a pixel layer's pixels to its transform: what it lifted
+        // with no selection lands first
+        if on != self.keyframe_mode && self.sel.area.is_none() && self.sel.lift.is_some() {
+            self.drop_lift();
+        }
         self.keyframe_mode = on;
         self.changed();
+    }
+
+    /// Settings › Tools › Automatic Pixel Edit Mode Switching (see [`Editor::pixel_edit_target`]):
+    /// turned off, pixels it lifted with no selection land.
+    pub fn set_pixel_edit_switching(&mut self, on: bool) {
+        if on != self.pixel_edit_switching {
+            if self.sel.area.is_none() && self.sel.lift.is_some() {
+                self.drop_lift();
+            }
+            self.pixel_edit_switching = on;
+            self.changed();
+        }
+    }
+
+    /// Settings › General › Umbrella Row Visibility (Always Visible: `always`) and Only Show
+    /// Properties with Keyframes (`only_keyed`), for keyframe mode's property rows.
+    pub fn set_key_row_settings(&mut self, always: bool, only_keyed: bool) {
+        if (always, only_keyed) != (self.umbrella_always, self.only_keyed_rows) {
+            self.umbrella_always = always;
+            self.only_keyed_rows = only_keyed;
+            self.changed();
+        }
     }
 
     pub fn set_timeline_expanded(&mut self, on: bool) {

@@ -99,7 +99,7 @@ impl Editor {
             && self.xf.scaling == ScalingMode::Perspective
             && self.perspective_host().is_some()
             && !self.bends_paths()
-            && self.lift_target().is_none()
+            && self.selection_lift_target().is_none()
     }
 
     /// A Perspective effect was selected: what the selection lifted drops and the selection goes,

@@ -1071,7 +1071,8 @@ fn laid_frame_cut(
     let nested = laid_frame(symbols, s, frame, canvas, pictures, chain);
     let pending = pictures.pending;
     pictures.pending |= was;
-    let picture = pictures.drawn_when_read(s.clip.id, frame, canvas, chain);
+    let (w, h) = framing(&s.clip, frame).unwrap_or((s.width.max(1), s.height.max(1)));
+    let picture = pictures.drawn_when_read(s.clip.id, frame, canvas, w > canvas.0 || h > canvas.1, chain);
     // (laid out with a video's picture still coming: laid out again next time)
     if !pending {
         pictures.keep_layout(s.clip.id, frame, canvas, nested.clone(), picture.clone());
@@ -1103,7 +1104,9 @@ fn laid_frame(
     let mut fx = crate::effects::EffectCache::default();
     fx.update(&clip, frame, cap, &pictures.ids);
     let (paper, items, made) = render::nested_layout(&clip, &fx, frame, canvas, w, h)?;
-    let size = (w.min(holder.0.max(1)), h.min(holder.1.max(1)));
+    // (what lies past the holder's canvas shows past it, as far as its pictures reach there)
+    let reach = crate::raster::reach_of(holder.0.max(1), holder.1.max(1));
+    let size = (w.min(reach.x1.max(1) as u32), h.min(reach.y1.max(1) as u32));
     Some(Arc::new(Nested::new(s.clip.id, frame, size, paper, items, made)))
 }
 
@@ -1116,12 +1119,13 @@ impl SymbolPictures {
         }
     }
 
-    /// The picture of clip `clip`'s frame `frame` cut to a holder's canvas `canvas` (inside the
-    /// clips of `chain`), drawn the first time it is read (see [`Raster::drawn_when_read`]).
-    fn drawn_when_read(&self, clip: Id, frame: u32, canvas: (u32, u32), chain: &[Id]) -> Raster {
+    /// The picture of clip `clip`'s frame `frame` made a holder's canvas `canvas`'s size (inside
+    /// the clips of `chain`; `past`: larger than it, reaching past it), drawn the first time it is
+    /// read (see [`Raster::drawn_when_read`]).
+    fn drawn_when_read(&self, clip: Id, frame: u32, canvas: (u32, u32), past: bool, chain: &[Id]) -> Raster {
         let Some(src) = self.sources.clone() else { return Raster::new(canvas.0, canvas.1) };
         let chain = chain.to_vec();
-        Raster::drawn_when_read(canvas.0, canvas.1, Arc::new(move |_, _| src.draw(clip, frame, canvas, &chain)))
+        Raster::drawn_when_read(canvas.0, canvas.1, past, Arc::new(move |_, _| src.draw(clip, frame, canvas, &chain)))
     }
 }
 
@@ -1257,9 +1261,10 @@ fn packed_at(clip: &Clip, frame: u32) -> Vec<std::sync::Arc<crate::raster::Packe
     out
 }
 
-/// `picture` made `canvas`'s size: what lies inside it from the top left, unscaled (its painted
-/// part, cut to the canvas). Tile by tile: a tile wholly inside both is shared, the others' parts
-/// copied.
+/// `picture` made `canvas`'s size: what lies in it from the top left, unscaled; what lies past
+/// `canvas` (a clip larger than its holder's canvas, shrunk to fit there) kept past its edges as
+/// far as a picture reaches there ([`Raster::reach`]), as a layer moved past the page keeps it.
+/// Tile by tile: a tile wholly inside both is shared, the others' parts copied.
 fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
     if (picture.width(), picture.height()) == canvas {
         return picture;
@@ -1267,17 +1272,20 @@ fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
     let mut out = Raster::new(canvas.0, canvas.1);
     if picture.has_beyond() {
         if let Some((r, bytes)) = picture.cropped() {
-            out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+            out.paste_any(r.x0, r.y0, r.width(), r.height(), &bytes);
         }
         return out;
     }
-    let ink = picture.content_bounds().intersect(out.bounds());
+    let ink = picture.content_bounds().intersect(out.reach());
     if ink.is_empty() {
         return out;
     }
+    let page = out.bounds();
     let t = crate::raster::TILE;
     let row = (t * 4) as usize;
     let (cols, rows) = picture.grid();
+    // the parts of tiles the page's edge cuts through or that lie past it
+    let mut past = Vec::new();
     for ty in 0..rows {
         for tx in 0..cols {
             let Some(tile) = picture.tile(tx, ty) else { continue };
@@ -1285,6 +1293,10 @@ fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
             let whole = IRect::new(ox, oy, ox + t as i32, oy + t as i32);
             let part = whole.intersect(ink);
             if part.is_empty() {
+                continue;
+            }
+            if whole.intersect(page) != whole {
+                past.push(part);
                 continue;
             }
             if part == whole {
@@ -1300,6 +1312,10 @@ fn fitted(picture: Raster, canvas: (u32, u32)) -> Raster {
                 }
             }
         }
+    }
+    for part in past {
+        let bytes = picture.read_rect_any(part);
+        out.paste_any(part.x0, part.y0, part.width(), part.height(), &bytes);
     }
     out.drop_clear_tiles();
     out
@@ -1545,9 +1561,10 @@ mod tests {
     use crate::easing::Easing;
     use crate::keyframes::{Channel, INT, Key};
 
-    /// A symbol's frame cut to another canvas tile by tile has what pasting its painted part did:
-    /// canvases smaller, larger and of other shapes, pictures painted at their edges, across tiles,
-    /// with clear pixels holding colour; a tile wholly inside both is shared.
+    /// A symbol's frame made another canvas's size tile by tile has what pasting its painted part
+    /// did, what lies past that canvas kept past it: canvases smaller, larger and of other shapes,
+    /// pictures painted at their edges, across tiles, with clear pixels holding colour; a tile
+    /// wholly inside both is shared.
     #[test]
     fn a_frame_cut_to_a_canvas_by_tiles_is_as_its_painted_part_pasted() {
         let old = |picture: &Raster, canvas: (u32, u32)| {
@@ -1556,7 +1573,7 @@ mod tests {
             }
             let mut out = Raster::new(canvas.0, canvas.1);
             if let Some((r, bytes)) = picture.cropped() {
-                out.paste(r.x0, r.y0, r.width(), r.height(), &bytes);
+                out.paste_any(r.x0, r.y0, r.width(), r.height(), &bytes);
             }
             out
         };
@@ -1579,6 +1596,16 @@ mod tests {
                 let want = old(&picture, canvas);
                 assert_eq!((new.width(), new.height()), canvas);
                 assert_eq!(new.read_rect(new.bounds()), want.read_rect(want.bounds()), "{w}×{h} to {canvas:?}");
+                // past the canvas too: the whole picture there
+                let all = picture.bounds().union(new.bounds());
+                assert_eq!(new.read_rect_any(all), want.read_rect_any(all), "{w}×{h} to {canvas:?}");
+                // (the picture whole there, but for clear pixels' colour)
+                let shown = |v: Vec<u8>| {
+                    v.chunks(4)
+                        .flat_map(|p| if p.get(3) == Some(&0) { [0; 4].to_vec() } else { p.to_vec() })
+                        .collect::<Vec<u8>>()
+                };
+                assert_eq!(shown(new.read_rect_any(picture.bounds())), shown(picture.read_rect(picture.bounds())));
                 let (cols, rows) = new.grid();
                 for ty in 0..rows {
                     for tx in 0..cols {
@@ -2031,6 +2058,60 @@ mod tests {
         assert_eq!(shown, [[0, 0, 255, 255], [0, 0, 255, 255]]);
     }
 
+    /// A clip larger than its holder's canvas (a 2048 × 2048 clip in a 1580 × 1152 scene, put in
+    /// shrunk to fit) shows whole: what lies past the holder's page from the top left is kept past
+    /// it, drawn on the processor and laid out for the GPU alike; the frame drawn shows the clip's
+    /// far corner where the transform takes it.
+    #[test]
+    fn a_clip_larger_than_its_holders_canvas_shows_whole_when_shrunk_to_fit() {
+        let mut p = Project::new("s", 158, 115, 24);
+        // the clip: 205 × 205, clear but for a red square at its top left and a blue one at its
+        // bottom right (past the holder's page from the top left)
+        let mut row = p.new_animation_layer("Art");
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels = Raster::new(205, 205);
+        d.layers[0].pixels.paste(0, 0, 20, 20, &[255, 0, 0, 255].repeat(400));
+        d.layers[0].pixels.paste(185, 185, 20, 20, &[0, 0, 255, 255].repeat(400));
+        row.drawings = vec![d];
+        let big = p.new_symbol("Big", (205, 205), 24, vec![row]);
+        p.symbols[0].clip.background_visible = false;
+        // shrunk to fit the holder's height, its middle on the holder's middle
+        let mut l = p.new_symbol_layer("Big", big, Vec2::new(102.5, 102.5));
+        let k = 115.0 / 205.0;
+        l.transform = Transform { position: Vec2::new(79.0, 57.5), scale: Vec2::new(k, k), ..l.transform };
+        p.scenes[0].layers[0].drawings[0].layers = vec![l];
+        // drawn on the processor: the picture keeps the blue square past the holder's page
+        let mut cpu = p.clone();
+        cpu.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        let shown = cpu.scenes[0].layers[0].drawings[0].layers[0].clone();
+        assert_eq!((shown.pixels.width(), shown.pixels.height()), (158, 115));
+        assert_eq!(shown.pixels.pixel_at(5, 5), [255, 0, 0, 255]);
+        assert_eq!(shown.pixels.pixel_at(195, 195), [0, 0, 255, 255]);
+        assert_eq!(shown.content_bounds(), IRect::new(0, 0, 205, 205));
+        // the frame drawn: the blue square near the bottom right of the shrunk clip's place
+        let frame =
+            render::frame(&cpu.scenes[0], &cpu.file, 1, (158, 115), 158, 115, render::Resampling::default(), 4096);
+        let at = |x: usize, y: usize| frame.get((y * 158 + x) * 4..(y * 158 + x) * 4 + 4).unwrap_or_default().to_vec();
+        // the clip's corner (205, 205) lands at (79 + 102.5 k, 57.5 + 102.5 k) = (136.5, 115)
+        assert_eq!(at(132, 110), [0, 0, 255, 255]);
+        assert_eq!(at(25, 3), [255, 0, 0, 255]);
+        // laid out for the GPU: the frame its own size, not cut to the holder's page; its picture
+        // read draws the same pixels as the processor
+        let mut gpu = p.clone();
+        let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        gpu.show_symbols(0, None, 1, &mut pictures);
+        let l = gpu.scenes[0].layers[0].drawings[0].layers[0].clone();
+        let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+        assert_eq!(n.size, (205, 205));
+        assert!(n.area.x1 >= 205 && n.area.y1 >= 205, "{:?}", n.area);
+        assert!(l.pixels.has_beyond());
+        assert_eq!(l.pixels.pixel_at(195, 195), [0, 0, 255, 255]);
+        assert_eq!(
+            l.pixels.read_rect_any(IRect::new(0, 0, 205, 205)),
+            shown.pixels.read_rect_any(IRect::new(0, 0, 205, 205))
+        );
+    }
+
     #[test]
     fn a_symbol_inside_itself_shows_nothing_there() {
         let mut p = Project::new("s", 4, 4, 24);
@@ -2080,10 +2161,10 @@ mod tests {
     }
 
     /// Laid out for the GPU, a symbol layer gets its frame laid out (its clip's frames inside it
-    /// laid out in turn, cut to the holder's canvas: what lies wholly past it left out, the area
-    /// what its pictures reach) and a picture drawn only when read, then the processor's picture
-    /// as before; no frame is drawn on the processor for it, and a second pass reads the layouts
-    /// kept.
+    /// laid out in turn, each its own size: what lies past the holder's canvas kept, the area what
+    /// its pictures reach) and a picture drawn only when read, then the processor's picture as
+    /// before, past the canvas too; no frame is drawn on the processor for it, and a second pass
+    /// reads the layouts kept.
     #[test]
     fn a_symbol_laid_out_for_the_gpu_is_drawn_only_when_its_picture_is_read() {
         let p = rig();
@@ -2097,17 +2178,24 @@ mod tests {
         let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
         assert!(l.pixels.is_undrawn());
         assert_eq!(pictures.frames_kept().0, 0, "no frame drawn on the processor");
-        // cut to the scene's canvas; the picture lying wholly past it left out
-        assert_eq!(n.size, (120, 80));
-        assert_eq!(n.items.len(), 2, "{:?}", n.items.iter().map(|i| i.leaves().len()).collect::<Vec<_>>());
+        // its own size, larger than the scene's canvas: the picture lying wholly past it laid too
+        assert_eq!(n.size, (200, 150));
+        assert_eq!(n.items.len(), 3, "{:?}", n.items.iter().map(|i| i.leaves().len()).collect::<Vec<_>>());
         let inner = n.items.iter().flat_map(|i| i.leaves()).find_map(|p| p.nested.clone()).unwrap();
         assert_eq!(inner.size, (100, 100));
         // (its painted tile)
         assert_eq!(inner.area, IRect::new(0, 0, 64, 64));
-        assert!(n.area.x0 == 0 && n.area.y0 == 0 && n.area.x1 <= 120 && n.area.y1 <= 80, "{:?}", n.area);
+        assert!(
+            n.area.x0 == 0 && n.area.y0 == 0 && n.area.x1 > 120 && n.area.x1 <= 200 && n.area.y1 <= 150,
+            "{:?}",
+            n.area
+        );
         assert_eq!(pictures.laid_kept().0, 2);
-        // read: drawn as the processor draws it
+        // read: drawn as the processor draws it, past the scene's canvas too
         assert_eq!(l.pixels.read_rect(l.pixels.bounds()), want.read_rect(want.bounds()));
+        let clip = IRect::new(0, 0, 200, 150);
+        assert_eq!(l.pixels.read_rect_any(clip), want.read_rect_any(clip));
+        assert_eq!(want.pixel_at(160, 110), [0, 0, 0, 255]);
         assert!(!l.pixels.is_undrawn());
         // a second pass at the same frame reads what is kept
         let mut again = p.clone();

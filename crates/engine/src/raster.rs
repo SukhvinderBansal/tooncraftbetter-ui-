@@ -125,6 +125,18 @@ pub type Beyond = Arc<std::collections::BTreeMap<(i32, i32), Arc<Tile>>>;
 /// picture may hold and still be read back.
 pub const MOST_CONTENT_PIXELS: u64 = 4096 * 4096;
 
+/// How far past a canvas of `width` × `height` a picture's pixels may lie (see [`Raster::reach`]):
+/// the canvas grown by as much on every side as keeps the whole within [`MOST_CONTENT_PIXELS`].
+pub fn reach_of(width: u32, height: u32) -> IRect {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let most = MOST_CONTENT_PIXELS as f64;
+    // (w + 2m)(h + 2m) = most, for m
+    let m = if w * h >= most { 0.0 } else { ((w - h).hypot(2.0 * most.sqrt()) - (w + h)) / 4.0 };
+    let m = (m.floor().max(0.0) as i32).min(1 << 20);
+    let (x1, y1) = (i32::try_from(width).unwrap_or(i32::MAX), i32::try_from(height).unwrap_or(i32::MAX));
+    IRect::new(-m, -m, x1.saturating_add(m), y1.saturating_add(m))
+}
+
 /// A tile's rectangle in pixels.
 pub fn tile_rect(tx: i32, ty: i32) -> IRect {
     let t = TILE as i32;
@@ -574,11 +586,13 @@ impl Raster {
 
     /// As [`Raster::drawn`], a picture costly to draw (a symbol's frame) drawn only when its pixels
     /// are read for themselves: not drawn to be compared (see [`PartialEq`]), counted or unpacked
-    /// ahead, and told apart while it isn't drawn (see [`Raster::is_undrawn`]).
-    pub fn drawn_when_read(width: u32, height: u32, draw: Draw) -> Raster {
+    /// ahead, and told apart while it isn't drawn (see [`Raster::is_undrawn`]). `reaches_past`:
+    /// what it draws may lie past the canvas (a symbol clip larger than its holder's canvas).
+    pub fn drawn_when_read(width: u32, height: u32, reaches_past: bool, draw: Draw) -> Raster {
         let mut r = Raster::new(width, height);
         let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height));
         p.aside = true;
+        p.reaches_past = reaches_past;
         r.packed = Some(Arc::new(p));
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
@@ -636,13 +650,7 @@ impl Raster {
     /// How far past the canvas its pixels may lie: the canvas grown by as much on every side as
     /// keeps the whole within [`MOST_CONTENT_PIXELS`] (a canvas that large keeps nothing past it).
     pub fn reach(&self) -> IRect {
-        let (w, h) = (f64::from(self.width), f64::from(self.height));
-        let most = MOST_CONTENT_PIXELS as f64;
-        // (w + 2m)(h + 2m) = most, for m
-        let m = if w * h >= most { 0.0 } else { ((w - h).hypot(2.0 * most.sqrt()) - (w + h)) / 4.0 };
-        let m = (m.floor().max(0.0) as i32).min(1 << 20);
-        let b = self.bounds();
-        IRect::new(b.x0 - m, b.y0 - m, b.x1.saturating_add(m), b.y1.saturating_add(m))
+        reach_of(self.width, self.height)
     }
 
     /// The tile at column `tx`, row `ty` (either may be negative or past the canvas), if any.

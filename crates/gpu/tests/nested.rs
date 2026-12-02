@@ -179,7 +179,7 @@ fn differences(a: &[u8], b: &[u8]) -> (u8, usize) {
 
 /// A rig (each clip's pictures its canvas's size, as files have them): a scene holding a symbol
 /// turned, scaled and moved by parts of a pixel, its clip larger
-/// than the scene's canvas (cut to it), holding another symbol (turned and scaled again, at half
+/// than the scene's canvas (shown past it), holding another symbol (turned and scaled again, at half
 /// strength, in Multiply) beside pictures in Screen and a group at 70 % whose second layer is
 /// clipped to its first (and an inverted mask), the innermost holding pictures turned and scaled
 /// up past twice their size; and the inner symbol again in the scene, moved by whole pixels. On
@@ -242,6 +242,34 @@ fn a_rig_composited_on_the_gpu_shows_what_the_processor_draws_within_a_level() {
 /// moved by part of a pixel, the innermost holding a picture: the differences of one level don't
 /// grow as the frames are laid inside one another (within a level, all but one in a thousand the
 /// same).
+/// A clip larger than the scene's canvas, shrunk to fit there (as the Library puts one in), shows
+/// whole on the GPU as on the processor: its gradient band reaches across the shrunk clip, where
+/// before it stopped where the scene's canvas ended in the clip's own pixels.
+#[test]
+fn a_clip_larger_than_the_canvas_shrunk_to_fit_shows_whole_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let mut p = Project::new("big", 160, 120, 24);
+    let pic = layer(&mut p, painted(320, 320, 5), Transform::default());
+    let clip = symbol(&mut p, "Big", (320, 320), vec![pic]);
+    let mut l = p.new_symbol_layer("Big", clip, Vec2::new(160.0, 160.0));
+    l.transform = moved((160.0, 160.0), (80.0, 60.0), 0.0, (0.375, 0.375));
+    let mut d = p.new_drawing(1, 1);
+    d.layers = vec![l];
+    p.scenes[0].layers[0].drawings = vec![d];
+    let cpu = composite(&gpu, &p, false);
+    let on_gpu = composite(&gpu, &p, true);
+    let (most, count) = differences(&cpu, &on_gpu);
+    println!("larger clip: {most} at most, {count} of {} channels differ", cpu.len());
+    assert!(most <= 1, "{most} at most");
+    assert!(count * 500 < cpu.len(), "{count} differ");
+    // the band (the clip's rows 154..166, all across) lands on row 60, from x 20 to 140: past x 80
+    // it is the clip's part past the scene's 160 pixels
+    let alpha = |px: &[u8], x: usize, y: usize| px[(y * 160 + x) * 4 + 3];
+    for x in [30, 70, 100, 130] {
+        assert!(alpha(&cpu, x, 60) > 0 && alpha(&on_gpu, x, 60) > 0, "nothing at {x}, 60");
+    }
+}
+
 #[test]
 fn symbols_eight_deep_stay_within_a_level_of_the_processors_drawing() {
     let Some(gpu) = gpu() else { return };

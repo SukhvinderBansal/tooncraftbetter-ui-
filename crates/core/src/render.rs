@@ -32,6 +32,8 @@ impl Device {
             crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
         let gpu = Gpu::for_surface(instance, &surface)?;
         crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
+        // the effects' blurs on it too
+        crate::effects_gpu::blur_effects_on(&gpu);
         Ok(Device { gpu, surface })
     }
 }
@@ -70,6 +72,8 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
         let ended = draw_until_lost(&shared, &device);
         // (exports smooth on this device only while the canvas draws on it)
         *shared.export_gpu.lock() = None;
+        // (the effects' blurs let go of the device with the canvas)
+        crate::effects_gpu::blur_effects_off();
         match ended {
             Ended::Stopped => break,
             Ended::Lost => {

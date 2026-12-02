@@ -293,3 +293,21 @@ fn a_keyed_blur_at_1920_by_1080_played_round() {
     assert!(rounds[1].mean * 20.0 < rounds[0].mean && again.mean * 20.0 < rounds[0].mean, "{rounds:?} {again:?}");
     assert!(within[1].mean < within[0].mean, "{within:?}");
 }
+
+/// The keyed blur's first loop at 1920 × 1080 (every frame's pictures made) with the effects'
+/// blurs on the GPU (a device of its own here; the canvas's in the apps), against the processor.
+/// Measured by hand in release.
+#[test]
+#[ignore = "a measurement, run by hand in release"]
+fn a_keyed_blur_made_on_the_gpu_at_1920_by_1080() {
+    let Ok(gpu) = tooncraft_gpu::Gpu::headless() else { return };
+    let cpu = played_rounds(&phone(keyed_blur(1920, 1080)), 0.0, 1)[0];
+    crate::effects_gpu::blur_effects_on(&gpu);
+    let on_gpu = played_rounds(&phone(keyed_blur(1920, 1080)), 0.0, 1)[0];
+    crate::effects_gpu::blur_effects_off();
+    println!(
+        "1920 × 1080, a quarter of 12 rows with a keyed blur, the first loop: processor {:.1} ms a frame (most {:.1}),          GPU {:.1} ms a frame (most {:.1})",
+        cpu.mean, cpu.most, on_gpu.mean, on_gpu.most
+    );
+    assert!(on_gpu.mean < cpu.mean, "{on_gpu:?} against {cpu:?}");
+}

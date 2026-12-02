@@ -339,11 +339,48 @@ fn straight(p: [f32; 4]) -> ([f32; 3], f32) {
 
 /// The blur of the Gaussian Blur and the drop shadow at radius `r`: the Gaussian of σ = 0.27 r
 /// run twice over the picture, each time with its edge pixels repeated, so it spreads as one
-/// Gaussian of σ = 0.27 √2 r ≈ 0.38 r.
+/// Gaussian of σ = 0.27 √2 r ≈ 0.38 r. A picture of [`LEAST_SENT`] pixels or more goes to the
+/// blurrer when there is one (the GPU the canvas draws with), which sums as the processor does.
 pub fn effect_blur(img: &mut Img, r: f32) {
+    let sigma = SIGMA_PER_RADIUS * r;
+    if super::positive(sigma)
+        && img.w.saturating_mul(img.h) >= LEAST_SENT
+        && let Some(blurrer) = blurrer()
+        && blurrer(img, &blur_weights(sigma), 2)
+    {
+        return;
+    }
     let mut scratch = Vec::new();
-    super::blur::gaussian_blur_in(img, SIGMA_PER_RADIUS * r, &mut scratch);
-    super::blur::gaussian_blur_in(img, SIGMA_PER_RADIUS * r, &mut scratch);
+    super::blur::gaussian_blur_in(img, sigma, &mut scratch);
+    super::blur::gaussian_blur_in(img, sigma, &mut scratch);
+}
+
+/// What can run the effects' Gaussian blurs instead of the processor (the GPU the canvas draws
+/// with): given a picture, one Gaussian's weights (from as many pixels before to as many after)
+/// and how many times to run it over the picture (across its rows, then down its columns, the edge
+/// pixels repeated), blurs the picture in place, summing as the processor sums; false when it
+/// can't (the processor then does).
+pub type Blurrer = dyn Fn(&mut Img, &[f32], u32) -> bool + Send + Sync;
+
+/// Pictures with fewer pixels than this are blurred on the processor (sending them costs more
+/// than it saves).
+pub const LEAST_SENT: usize = 256 * 256;
+
+static BLURRER: std::sync::RwLock<Option<std::sync::Arc<Blurrer>>> = std::sync::RwLock::new(None);
+
+/// Sets (or, with none, takes away) what runs the effects' blurs instead of the processor.
+pub fn set_blurrer(b: Option<std::sync::Arc<Blurrer>>) {
+    *BLURRER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = b;
+}
+
+fn blurrer() -> Option<std::sync::Arc<Blurrer>> {
+    BLURRER.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// The weights of a Gaussian of spread `sigma` (pixels) as the effects' blur takes them: from
+/// 4 σ before to 4 σ after (1 to 4096 pixels), adding up to one.
+pub fn blur_weights(sigma: f32) -> Vec<f32> {
+    super::blur::gaussian_weights(sigma)
 }
 
 /// The working picture and where it lies: `origin` is its top-left corner in the layer's

@@ -670,6 +670,32 @@ pub fn run(e: &mut Editor, shortcut: Shortcut, now: f64) -> bool {
         }
         Shortcut::SelectAllLayers => e.select_all_layers(),
         Shortcut::Delete => e.quick_delete(),
+        // the selected row's and the selected drawing layer's eye and lock, turned over
+        Shortcut::AnimationLayerVisibility | Shortcut::AnimationLayerLock => {
+            let row = e.selected_layer();
+            let Some((visible, locked)) = e.clip().and_then(|c| c.layers.get(row)).map(|r| (r.visible, r.locked))
+            else {
+                return false;
+            };
+            if shortcut == Shortcut::AnimationLayerVisibility {
+                e.set_layer_visible(row, !visible)
+            } else {
+                e.set_layer_locked(row, !locked)
+            }
+        }
+        Shortcut::DrawingLayerVisibility | Shortcut::DrawingLayerLock => {
+            let at = e.selected_drawing_layer();
+            let Some((visible, locked)) =
+                e.current_drawing().and_then(|d| d.layers.get(at)).map(|l| (l.visible, l.locked))
+            else {
+                return false;
+            };
+            if shortcut == Shortcut::DrawingLayerVisibility {
+                e.set_drawing_layer_visible(at, !visible)
+            } else {
+                e.set_drawing_layer_locked(at, !locked)
+            }
+        }
         _ => false,
     }
 }
@@ -812,6 +838,27 @@ mod tests {
         // the panels' keys and Close Menu are the interface's
         assert!(!run(&mut e, Shortcut::CloseMenu, 0.0));
         assert!(!run(&mut e, Shortcut::Properties, 0.0));
+    }
+
+    #[test]
+    fn the_visibility_and_lock_keys_turn_the_row_and_the_layer_over() {
+        let mut e = Editor::new(Project::new("t", 100, 100, 24));
+        assert!(run(&mut e, Shortcut::AddDrawing, 0.0));
+        let row = |e: &Editor| e.clip().map(|c| (c.layers[0].visible, c.layers[0].locked)).unwrap();
+        let layer = |e: &Editor| e.current_drawing().map(|d| (d.layers[0].visible, d.layers[0].locked)).unwrap();
+        assert!(run(&mut e, Shortcut::AnimationLayerVisibility, 0.0));
+        assert_eq!(row(&e), (false, false));
+        assert!(run(&mut e, Shortcut::AnimationLayerLock, 0.0));
+        assert_eq!(row(&e), (false, true));
+        assert!(run(&mut e, Shortcut::AnimationLayerVisibility, 0.0));
+        assert!(run(&mut e, Shortcut::AnimationLayerLock, 0.0));
+        assert_eq!(row(&e), (true, false));
+        assert!(run(&mut e, Shortcut::DrawingLayerVisibility, 0.0));
+        assert!(run(&mut e, Shortcut::DrawingLayerLock, 0.0));
+        assert_eq!(layer(&e), (false, true));
+        // each one undo step
+        assert!(e.undo());
+        assert_eq!(layer(&e), (false, false));
     }
 
     #[test]

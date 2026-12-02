@@ -48,6 +48,12 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             *scale *= zoom;
             let x = hover.map_or(0.0, |p| p.x - cells.left());
             state.timeline_scroll = session.timeline_pinch(*scale, x, state.timeline_scroll, now);
+            state.timeline_scroll = chrome::timeline_scroll_kept(
+                state.timeline_scroll,
+                session.timeline_frame_width(),
+                tl.length,
+                cells.width(),
+            );
             pinched = Some(TimelineInfo { frame_width: session.timeline_frame_width(), ..tl.clone() });
         }
     } else if state.timeline_pinch.take().is_some() {
@@ -69,11 +75,16 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let d = ui.input(|i| i.smooth_scroll_delta);
     // (or a press on the layer column moved up or down before the hold lifts its row)
     state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
+    // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
+    // and room for 40 more (the core's reach)
+    let kept = |v: f32| chrome::timeline_scroll_kept(v, tl.frame_width, tl.length, cells.width());
     if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
         state.timeline_vscroll -= d.y;
-        state.timeline_scroll = (state.timeline_scroll - d.x).max(0.0);
+        state.timeline_scroll = kept(state.timeline_scroll - d.x);
     } else if ui.rect_contains_pointer(scroll_area) {
-        state.timeline_scroll = (state.timeline_scroll - d.x - d.y).max(0.0);
+        state.timeline_scroll = kept(state.timeline_scroll - d.x - d.y);
+    } else {
+        state.timeline_scroll = kept(state.timeline_scroll);
     }
     state.timeline_vscroll = chrome::rows_scroll(state.timeline_vscroll, row_count, lines, rows.height());
     let vs = state.timeline_vscroll;
@@ -1085,12 +1096,17 @@ fn grid_input(
         }
     }
     let view = session.grid_view(now)?;
+    let most = session.timeline_scroll_most(fw, grid.width());
+    let kept = |v: f32| if v.is_finite() { v.clamp(0.0, most) } else { 0.0 };
     if view.scrolling && state.grid_press {
-        state.timeline_scroll = (state.timeline_scroll - delta.x).max(0.0);
+        state.timeline_scroll = kept(state.timeline_scroll - delta.x);
         state.timeline_vscroll = (state.timeline_vscroll - delta.y).clamp(0.0, rows_most.max(0.0));
+        session.grid_scrolled(state.timeline_scroll);
     }
     if view.auto_scroll != 0.0 {
-        state.timeline_scroll = (state.timeline_scroll + view.auto_scroll * dt).max(0.0);
+        state.timeline_scroll = kept(state.timeline_scroll + view.auto_scroll * dt);
+        // (the core measures the press against the part shown)
+        session.grid_scrolled(state.timeline_scroll);
     }
     if view.animating || state.grid_press {
         ui.ctx().request_repaint();

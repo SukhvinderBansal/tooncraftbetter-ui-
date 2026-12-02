@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Bounds
+import io.github.artcraftandroid.tooncraft.core.timelineScrollKept
 import io.github.artcraftandroid.tooncraft.core.CellInfo
 import io.github.artcraftandroid.tooncraft.core.MadePicture
 import io.github.artcraftandroid.tooncraft.core.PictureKey
@@ -308,6 +309,12 @@ fun Timeline(
     // the ruler and the cells: the grid's presses go to the core, which says what they do (a tap on
     // the ruler picks its frame, a drag on it scrolls)
     val cellsWidth = w - z.layerColumn
+    // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
+    // and room for 40 more (the core's reach)
+    val latestLength by rememberUpdatedState(tl.length)
+    val latestCellsWidthNow by rememberUpdatedState(cellsWidth)
+    fun kept(v: Float) = timelineScrollKept(v, latestFrameWidth, latestLength, latestCellsWidthNow)
+    LaunchedEffect(tl.length, frameWidth, cellsWidth) { scroll = kept(scroll) }
     var gridClock by remember { mutableDoubleStateOf(nowSeconds()) }
     var gridPointer by remember { mutableStateOf<Offset?>(null) }
     val gridView: GridView? = remember(gridClock, vm.version) { s.gridView(gridClock) }
@@ -340,7 +347,9 @@ fun Timeline(
             last = gridClock
             // near the sides the grid scrolls by itself, the pointer staying put
             if (v.autoScroll != 0f) {
-                scroll = (scroll + v.autoScroll * dt).coerceAtLeast(0f)
+                scroll = kept(scroll + v.autoScroll * dt)
+                // (the core measures the press against the part shown)
+                s.gridScrolled(scroll)
                 gridPointer?.let { p ->
                     val before = s.revision()
                     s.gridMove(p.x / unit + scroll, p.y / unit - latestRulerH + latestVs, gridClock)
@@ -357,7 +366,7 @@ fun Timeline(
                     val u = density
                     glide.stop()
                     val speed = DragSpeed()
-                    val glideOn = { glide.start(glideScope, speed.velocity()) { d -> scroll = (scroll + d).coerceAtLeast(0f) } }
+                    val glideOn = { glide.start(glideScope, speed.velocity()) { d -> scroll = kept(scroll + d) } }
                     if (down.position.y / u < latestRulerH) {
                         // the ruler: a tap reaches the play cursor (its menu), a marker (its info) or
                         // a frame (the core goes there); a drag scrubs, the playhead following the
@@ -421,7 +430,7 @@ fun Timeline(
                                     if (a == null || b == null || !a.pressed || !b.pressed) break
                                     val middle = (a.position.x + b.position.x) / 2f / u
                                     val scale = (a.position - b.position).getDistance() / spread
-                                    scroll = s.timelinePinch(scale, middle, scroll, nowSeconds())
+                                    scroll = kept(s.timelinePinch(scale, middle, scroll, nowSeconds()))
                                     vm.changed()
                                 }
                                 s.timelinePinchEnd()
@@ -447,7 +456,8 @@ fun Timeline(
                             val scrolling = s.gridView(nowSeconds())?.scrolling == true
                             if (scrolling) {
                                 val dx = (change.position.x - change.previousPosition.x) / u
-                                scroll = (scroll - dx).coerceAtLeast(0f)
+                                scroll = kept(scroll - dx)
+                                s.gridScrolled(scroll)
                                 scrollRows(-(change.position.y - change.previousPosition.y) / u)
                                 speed.moved(change.uptimeMillis, -dx)
                             }

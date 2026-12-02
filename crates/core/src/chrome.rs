@@ -1088,6 +1088,28 @@ pub fn frame_x(frame: u32, frame_width: f32, scroll: f32) -> f32 {
     CELL_INSET + frame_width * (frame.max(1) - 1) as f32 - scroll
 }
 
+/// How far the frames grid scrolls at most, frames `frame_width` wide, in a scene of `length`
+/// frames, the grid `width` wide on the screen: its content is as wide as the scene's frames or the
+/// frames that fit in view, whichever is more, and room for
+/// [`tooncraft_engine::timeline::ROOM_PAST_END`] more past them; scrolled to the most, the view
+/// shows the content's end. Every scroll of the grid (a drag, a glide, a pinch, the wheel, a drag's
+/// scroll near the grid's side) stops there.
+#[uniffi::export]
+pub fn timeline_scroll_most(frame_width: f32, length: u32, width: f32) -> f32 {
+    let fw = if frame_width.is_finite() && frame_width > 0.0 { frame_width } else { FRAME_WIDTH };
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let in_view = (width / fw).ceil().min(u32::MAX as f32) as u32;
+    let frames = length.max(in_view).saturating_add(tooncraft_engine::timeline::ROOM_PAST_END);
+    (CELL_INSET + fw * frames as f32 - width).max(0.0)
+}
+
+/// `scroll` kept within the frames grid's reach (see [`timeline_scroll_most`]); a number that
+/// isn't one goes back to the start.
+#[uniffi::export]
+pub fn timeline_scroll_kept(scroll: f32, frame_width: f32, length: u32, width: f32) -> f32 {
+    if scroll.is_finite() { scroll.clamp(0.0, timeline_scroll_most(frame_width, length, width)) } else { 0.0 }
+}
+
 /// The frame under `x` (from the cells' left, scrolled by `scroll`), from 1.
 #[uniffi::export]
 pub fn frame_at(x: f32, frame_width: f32, scroll: f32) -> u32 {

@@ -66,6 +66,18 @@ impl Session {
         self.edit(|e| e.grid_press(Vec2::new(x, y), frame_width, window, now));
     }
 
+    /// The grid was scrolled to `left` while pressed (by itself near a side, or otherwise): what
+    /// the press reaches and how fast the grid scrolls by itself follow the part shown.
+    pub fn grid_scrolled(&self, left: f32) {
+        self.edit(|e| e.grid_scrolled(left));
+    }
+
+    /// How far the frames grid scrolls at most, `width` wide with frames `frame_width` wide, in the
+    /// open scene (see [`crate::chrome::timeline_scroll_most`]).
+    pub fn timeline_scroll_most(&self, frame_width: f32, width: f32) -> f32 {
+        self.edit(|e| e.timeline_scroll_most(frame_width, width))
+    }
+
     /// The press has moved to `x`, `y`.
     pub fn grid_move(&self, x: f32, y: f32, now: f64) {
         self.edit(|e| e.grid_move(Vec2::new(x, y), now));

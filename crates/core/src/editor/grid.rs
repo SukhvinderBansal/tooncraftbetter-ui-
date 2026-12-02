@@ -37,7 +37,7 @@
 
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::moves::{Dragged, MovePlan, group_span};
-use tooncraft_engine::project::Id;
+use tooncraft_engine::project::{Clip, Id};
 
 use super::Editor;
 use super::groups::{LockedGroup, Refused};
@@ -296,14 +296,20 @@ fn box_of(a: Vec2, b: Vec2) -> (Vec2, Vec2) {
     (lo, hi)
 }
 
-/// How fast the grid scrolls with the pointer at `x` in `window` (units a second).
-fn auto_scroll(x: f32, window: GridWindow) -> f32 {
+/// How fast the grid scrolls with the pointer at `x` in `window` (units a second), the grid
+/// scrolling `most` at the most: the deeper into the band the faster, at most the band's depth's
+/// worth (past the grid's side as at its edge); none toward an end the grid is already at.
+fn auto_scroll(x: f32, window: GridWindow, most: f32) -> f32 {
+    if !(x.is_finite() && window.left.is_finite() && window.width.is_finite()) {
+        return 0.0;
+    }
     let from_left = x - window.left;
     let from_right = window.left + window.width - x;
-    if from_left < AUTO_SCROLL_BAND {
-        -(AUTO_SCROLL_BAND - from_left) * AUTO_SCROLL_SPEED
-    } else if from_right < AUTO_SCROLL_BAND {
-        (AUTO_SCROLL_BAND - from_right) * AUTO_SCROLL_SPEED
+    let depth = |from: f32| (AUTO_SCROLL_BAND - from).clamp(0.0, AUTO_SCROLL_BAND) * AUTO_SCROLL_SPEED;
+    if from_left < AUTO_SCROLL_BAND && window.left > 0.0 {
+        -depth(from_left)
+    } else if from_right < AUTO_SCROLL_BAND && from_left >= AUTO_SCROLL_BAND && window.left < most {
+        depth(from_right)
     } else {
         0.0
     }
@@ -801,6 +807,23 @@ impl Editor {
         }
     }
 
+    /// The grid was scrolled to `left` (its part on the screen's left edge, grid units) while
+    /// pressed: by itself near a side, or otherwise. What the press reaches and how fast the grid
+    /// scrolls by itself follow the part shown.
+    pub fn grid_scrolled(&mut self, left: f32) {
+        if let Some(p) = self.grid.press.as_mut()
+            && left.is_finite()
+        {
+            p.window.left = left.max(0.0);
+        }
+    }
+
+    /// How far the frames grid scrolls at most, `width` wide with frames `frame_width` wide (see
+    /// [`chrome::timeline_scroll_most`]).
+    pub fn timeline_scroll_most(&self, frame_width: f32, width: f32) -> f32 {
+        chrome::timeline_scroll_most(frame_width, self.clip().map_or(1, Clip::length), width)
+    }
+
     /// The press has moved to `at`.
     pub fn grid_move(&mut self, at: Vec2, now: f64) {
         self.grid_advance(now);
@@ -1179,15 +1202,16 @@ impl Editor {
             key_press: held.or(springing),
         };
         let held = p.held.and_then(|h| self.grid_cell(h.item));
+        let most = self.timeline_scroll_most(p.frame_width, p.window.width);
         match &p.phase {
             Phase::Pressed { boxing } => view.animating = !boxing && (p.held.is_some() || p.key.is_some()),
             Phase::Selecting => {
                 let (lo, hi) = box_of(p.start, p.at);
                 view.selecting = Some(GridRect { x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y });
-                view.auto_scroll = auto_scroll(p.at.x, p.window);
+                view.auto_scroll = auto_scroll(p.at.x, p.window, most);
             }
             Phase::Scrolling => view.scrolling = true,
-            Phase::Retiming(_) => view.auto_scroll = auto_scroll(p.at.x, p.window),
+            Phase::Retiming(_) => view.auto_scroll = auto_scroll(p.at.x, p.window, most),
             Phase::Lifted { .. } => {
                 let t = progress(now, p.pressed + HOLD_SECONDS, ANIMATION_SECONDS);
                 view.lifted = held.map(|c| GridCell { scale: 1.0 + (LIFT_SCALE - 1.0) * ease_in_out(t), ..c });
@@ -1199,7 +1223,7 @@ impl Editor {
                 view.animating = true;
             }
             Phase::Dragging(h) => {
-                view.auto_scroll = auto_scroll(p.at.x, p.window);
+                view.auto_scroll = auto_scroll(p.at.x, p.window, most);
                 view.hidden = p
                     .items
                     .iter()
@@ -1980,6 +2004,84 @@ mod tests {
         e.grid_move(Vec2::new(400.0, 10.0), 1.2);
         assert_eq!(e.grid_view(1.2).map(|v| v.auto_scroll), Some(0.0));
         e.grid_release(1.3);
+    }
+
+    #[test]
+    fn a_drawing_held_at_the_grids_right_side_scrolls_to_the_contents_end_and_stops_there() {
+        // the tester's freeze: a drawing lifted, dragged to the far right and held there scrolled the
+        // grid on and on (faster the further it went: the press measured itself against the part
+        // shown when it went down) until the numbers ran out and the timeline went blank. The app's
+        // loop played for 12 s at 60 a second: the scroll steps by the view's speed, kept within the
+        // grid's reach, the core told, the pointer staying put on the screen
+        let mut e = editor();
+        let length = e.clip().unwrap().length();
+        let most = e.timeline_scroll_most(FW, WIN.width);
+        // the content: the frames in view (10 at 80 across 800) and 40 more: 4001 wide, 3201 to scroll
+        assert_eq!(most, chrome::timeline_scroll_most(FW, length, WIN.width));
+        assert!((most - (1.0 + 50.0 * FW - WIN.width)).abs() < 1e-3, "{most}");
+        let pointer = Vec2::new(WIN.width - 10.0, 10.0);
+        let mut view = drag_to(&mut e, at(0, 4), pointer, 0.0);
+        let before = (e.undo_steps(), spans(&e), e.revision());
+        let (mut scroll, mut t, mut fastest, mut slowest_call) = (0.0f32, 1.0f64, 0.0f32, 0.0f64);
+        let mut reached = None;
+        // what the view hands the app each tick stays the same size the whole hold (nothing in
+        // it or the scene grows while it is held)
+        let size = |v: &GridView| v.hidden.len() + v.moved.len();
+        let first_size = size(&view);
+        for tick in 0..720 {
+            let dt = 1.0 / 60.0;
+            t += dt;
+            scroll = chrome::timeline_scroll_kept(scroll + view.auto_scroll * dt as f32, FW, length, WIN.width);
+            e.grid_scrolled(scroll);
+            let started = std::time::Instant::now();
+            e.grid_move(pointer + Vec2::new(scroll, 0.0), t);
+            view = e.grid_view(t).unwrap();
+            slowest_call = slowest_call.max(started.elapsed().as_secs_f64());
+            fastest = fastest.max(view.auto_scroll);
+            assert!(view.auto_scroll.is_finite() && scroll.is_finite() && scroll <= most, "{tick}: {scroll}");
+            assert_eq!(size(&view), first_size, "{tick}");
+            assert_eq!(e.clip().unwrap().length(), length, "{tick}");
+            if reached.is_none() && scroll >= most {
+                reached = Some(tick);
+            }
+        }
+        // at most the band's worth a second (500, 8 a tick), so the end is
+        // reached in 3201 / 437.5 s (the pointer 10 in) and the scroll then stops there
+        assert!((fastest - 70.0 * AUTO_SCROLL_SPEED).abs() < 1e-3, "{fastest}");
+        let reached = reached.expect("the end reached");
+        assert!((436..=442).contains(&reached), "{reached}");
+        assert_eq!((scroll, view.auto_scroll), (most, 0.0));
+        assert!(!view.animating, "nothing left to draw again while held still at the end");
+        // nothing changed while held: no step, the drawings where they were, the frames the same
+        assert_eq!((e.undo_steps(), spans(&e)), (before.0, before.1));
+        // the landing spot is within the content: its last frame shown, no further
+        let shown_last = chrome::frame_at(most + WIN.width - 1.0, FW, 0.0);
+        assert!(shown_last <= length + 40 + 10, "{shown_last}");
+        assert!(slowest_call < 0.05, "{slowest_call}");
+        // let go there: the drawing lands on a frame inside the content, one step
+        e.grid_release(t + 0.1);
+        let landed = e.clip().unwrap().layers[0].drawings.iter().map(|d| d.start).max().unwrap();
+        assert!(landed > length && landed <= shown_last, "{landed}");
+        assert_eq!(e.undo_steps(), before.0 + 1);
+        // a number that isn't one keeps the start; past the end, the end
+        assert_eq!(chrome::timeline_scroll_kept(f32::NAN, FW, length, WIN.width), 0.0);
+        assert_eq!(chrome::timeline_scroll_kept(1e30, FW, length, WIN.width), most);
+        assert_eq!(chrome::timeline_scroll_kept(-5.0, FW, length, WIN.width), 0.0);
+    }
+
+    #[test]
+    fn near_the_left_side_a_drag_scrolls_back_only_while_there_is_somewhere_to_go() {
+        let mut e = editor();
+        e.grid_press(at(0, 4), FW, GridWindow { left: 0.0, ..WIN }, 0.0);
+        e.grid_move(at(0, 4) + Vec2::new(1.0, 0.0), HOLD_SECONDS + 0.1);
+        e.grid_move(Vec2::new(5.0, 10.0), 1.0);
+        // at the start: nothing to scroll back to
+        assert_eq!(e.grid_view(1.0).map(|v| v.auto_scroll), Some(0.0));
+        // scrolled 300 in: back at the band's speed, at most the band's depth's worth past the side
+        e.grid_scrolled(300.0);
+        e.grid_move(Vec2::new(300.0 - 40.0, 10.0), 1.1);
+        assert_eq!(e.grid_view(1.1).map(|v| v.auto_scroll), Some(-AUTO_SCROLL_BAND * AUTO_SCROLL_SPEED));
+        e.grid_release(1.2);
     }
 
     #[test]

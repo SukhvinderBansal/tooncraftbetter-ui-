@@ -2777,6 +2777,97 @@ fn a_grip_dragged_as_the_testers_phone_did_retimes_with_the_finger_until_it_lift
 }
 
 #[test]
+fn a_drawing_held_at_the_timelines_right_side_scrolls_to_the_end_and_stays_responsive() {
+    use tooncraft_core::chrome;
+    // the tester's freeze: a drawing lifted, dragged to the far right and held there scrolled the
+    // timeline on and on, faster and faster, until it went blank and stopped answering. Held 12 s at
+    // 60 frames a second: the frames stop at the content's end, every frame drawn quickly
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1604.0 / 1.26, 720.0 / 1.26);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    session.go_to_frame(1);
+    let tl = session.timeline();
+    let markers = !tl.markers.is_empty();
+    let h =
+        chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, markers, tl.expanded, tl.dragged_height, screen.1);
+    let y = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(markers) + 25.0;
+    let on_drawing = egui::pos2(chrome::LAYER_COLUMN + chrome::frame_x(1, tl.frame_width, 0.0) + 20.0, y);
+    let edge = egui::pos2(screen.0 - 10.0, y);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let run = |state: &mut UiState, events: Vec<egui::Event>| {
+        feed_60(&ctx, screen, events, |ui| ui::editor(ui, &session, state))
+    };
+    run(&mut state, vec![egui::Event::PointerMoved(on_drawing), button(on_drawing, true)]);
+    // held still past the hold: it lifts; then to the right side
+    run(&mut state, (0..40).map(|_| egui::Event::PointerMoved(on_drawing)).collect());
+    let steps: Vec<egui::Event> =
+        (1..=20).map(|i| egui::Event::PointerMoved(on_drawing + (edge - on_drawing) * (i as f32 / 20.0))).collect();
+    run(&mut state, steps);
+    let most = session.timeline_scroll_most(tl.frame_width, screen.0 - chrome::LAYER_COLUMN);
+    assert!(most > 0.0 && most < 100_000.0, "{most}");
+    let mut slowest = 0.0f64;
+    let (mut scrolls, mut drawn) = (Vec::new(), Vec::new());
+    for _ in 0..720 {
+        let started = std::time::Instant::now();
+        let time = CLOCK.with(|c| {
+            c.set(c.get() + 1.0 / 60.0);
+            c.get()
+        });
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, screen.1))),
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(edge)],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state));
+        out.textures_delta.clear();
+        slowest = slowest.max(started.elapsed().as_secs_f64());
+        scrolls.push(state.timeline_scroll);
+        drawn.push(out.shapes.len());
+    }
+    // (the frames' width as laid out can differ from the window's by a hundredth)
+    assert!(scrolls.iter().all(|s| s.is_finite() && *s <= most + 0.05), "{:?}", scrolls.last());
+    // it got there and stayed: the last 2 s all at the end
+    assert!(scrolls[600..].iter().all(|s| (s - most).abs() < 0.05), "{:?} of {most}", scrolls.last());
+    assert!(slowest < 1.0, "a frame took {slowest} s");
+    // what each frame draws stays about as much the whole hold (it never piles up), and the same
+    // every frame once it rests at the end
+    let first = drawn[0].max(1);
+    assert!(drawn.iter().all(|n| *n <= 2 * first), "{first} then up to {:?}", drawn.iter().max());
+    assert!(drawn[600..].iter().all(|n| *n == drawn[600]), "{:?}", &drawn[600..610]);
+    // nothing changed while held; let go, it lands inside the content
+    assert_eq!(session.timeline().length, tl.length);
+    run(&mut state, vec![button(edge, false)]);
+    let landed = session.timeline().rows[0].cells.iter().map(|c| c.start).max().unwrap_or(0);
+    assert!(landed > 1 && landed <= tl.length + 40 + 20, "{landed}");
+    // scrolled with the wheel far past the end: still the end
+    run(
+        &mut state,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-1e9, 0.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }],
+    );
+    run(&mut state, (0..10).map(|_| egui::Event::PointerMoved(egui::pos2(screen.0 / 2.0, y))).collect());
+    assert!(
+        state.timeline_scroll.is_finite()
+            && state.timeline_scroll
+                <= session.timeline_scroll_most(tl.frame_width, screen.0 - chrome::LAYER_COLUMN) + 0.05
+    );
+}
+
+#[test]
 fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_reach_every_preset_and_create() {
     use tooncraft_core::projects as pj;
     let dir = std::env::temp_dir().join(format!("tooncraft-sheet-fit-{}", std::process::id()));

@@ -3119,3 +3119,39 @@ fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_rea
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// On a short window the row menu opens right of the row's header and stays on the window, so its
+/// first item, Rename, takes a click at once (it ran off the window's top, opened above the row).
+#[test]
+fn on_a_short_window_the_row_menu_opens_beside_its_row_and_rename_takes_a_click() {
+    use tooncraft_core::chrome;
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let mut state = UiState::default();
+    let screen = (900.0, 570.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let tl = session.timeline();
+    let h = chrome::timeline_height_dragged(tl.rows.len() as u32 + 1, 0, false, true, None, screen.1);
+    let rows_top = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(false);
+    // the selected row's header: a click opens its menu
+    let header = egui::pos2(60.0, rows_top + 25.0);
+    feed_at(&ctx, screen, click_at(header), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::RowMenu));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    // where the core lays it: right of the header, wholly on the window
+    let groups = session.row_menu(state.menu_row as u32);
+    let rows: usize = groups.iter().map(Vec::len).sum();
+    let height = 16.0 + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
+    let source = tooncraft_core::alert::Bounds { x: 0.0, y: rows_top, width: chrome::LAYER_COLUMN, height: 50.0 };
+    let m = chrome::timeline_menu(chrome::TimelineMenuKind::Row, source, 230.0, height, screen.0, screen.1);
+    assert!(m.card.x >= chrome::LAYER_COLUMN && m.card.y >= chrome::POPOVER_MARGIN, "{m:?}");
+    assert!(m.card.bottom() <= screen.1, "{m:?}");
+    assert_eq!(m.arrow, chrome::ArrowPoints::Left);
+    // its first row, Rename: renaming the row starts
+    assert_eq!(groups.first().and_then(|g| g.first()), Some(&tooncraft_core::RowAction::Rename));
+    let rename = egui::pos2(m.card.x + 100.0, m.card.y + 8.0 + 19.0);
+    feed_at(&ctx, screen, click_at(rename), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    assert!(state.renaming_row.is_some(), "Rename took the click");
+}

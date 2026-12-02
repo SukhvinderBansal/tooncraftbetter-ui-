@@ -800,6 +800,48 @@ pub fn panel_menu(
     place_popover(source, width, height, (screen_width, screen_height), ways)
 }
 
+/// The timeline's menus: a row's (the selected row's header tapped) and those opened from a cell,
+/// a group's cell or a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum TimelineMenuKind {
+    Row,
+    Cell,
+}
+
+/// A timeline menu `width` × `height` from `source` on a screen `screen_width` × `screen_height`
+/// (see [`place_popover`]): a row's right of the row's header (its source the header's first
+/// [`TIMELINE_ROW`] down), its middle on the row's, moved up or down to stay on the screen; a
+/// cell's above the cell, moved down to stay on it (over the cell, without its arrow, when there's
+/// no room above).
+#[uniffi::export]
+pub fn timeline_menu(
+    kind: TimelineMenuKind,
+    source: Bounds,
+    width: f32,
+    height: f32,
+    screen_width: f32,
+    screen_height: f32,
+) -> PopoverPlace {
+    let screen = (screen_width, screen_height);
+    match kind {
+        TimelineMenuKind::Row => {
+            let header = Bounds { height: TIMELINE_ROW, ..source };
+            place_popover(header, width, height, screen, &[ArrowPoints::Left])
+        }
+        TimelineMenuKind::Cell => place_popover(source, width, height, screen, &[ArrowPoints::Down]),
+    }
+}
+
+/// A popover `width` × `height` over the point (`x`, `y`), its arrow pointing down at it, on a
+/// screen `screen_width` × `screen_height`: centred over it, kept within the screen less
+/// [`POPOVER_MARGIN`] (see [`place_popover`]): moved down onto the point, without its arrow, when
+/// there's no room above it.
+#[uniffi::export]
+pub fn popover_above(x: f32, y: f32, width: f32, height: f32, screen_width: f32, screen_height: f32) -> PopoverPlace {
+    let point = Bounds { x, y, width: 0.0, height: 0.0 };
+    place_popover(point, width, height, (screen_width, screen_height), &[ArrowPoints::Down])
+}
+
 /// The editor's menu (the top bar's burger; on a wide screen the bar's Actions): its card's width,
 /// its arrow's depth and half its base, each row's icon (a box this big, its middle this far in)
 /// and label (this far in, this big). The card hangs under the button by its arrow, centred on it
@@ -2477,6 +2519,56 @@ mod tests {
         // the source under the card (a card taller than the screen pushed onto it): no arrow
         let m = place_popover(b(300.0, 50.0, 10.0, 10.0), 200.0, 2000.0, (744.0, 1133.0), &[ArrowPoints::Up]);
         assert_eq!((m.arrow, m.card.y), (ArrowPoints::Nowhere, POPOVER_MARGIN));
+    }
+
+    /// A row's menu opens right of its header, its middle on the row's, and stays on a short window
+    /// (its first row, Rename, on it), as a cell's menu does above its cell: never past the window's
+    /// top, where a menu over the timeline's bottom row ran off a short desktop window.
+    #[test]
+    fn timeline_menus_open_beside_the_row_or_above_the_cell_and_stay_on_a_short_window() {
+        let b = |x, y, w, h| Bounds { x, y, width: w, height: h };
+        // the row menu's thirteen items in six groups
+        let height = 2.0 * MENU_PAD + 13.0 * MENU_ROW + 5.0 * (2.0 * MENU_GAP + 1.0);
+        assert_eq!(height, 555.0);
+        // a tall window: right of the header, the arrow pointing left at its middle
+        let header = b(0.0, 700.0, LAYER_COLUMN, TIMELINE_ROW);
+        let m = timeline_menu(TimelineMenuKind::Row, header, MENU_WIDTH, height, 1440.0, 1000.0);
+        assert_eq!(m.arrow, ArrowPoints::Left);
+        assert_eq!(m.card, b(LAYER_COLUMN + POPOVER_ARROW, 1000.0 - POPOVER_MARGIN - height, MENU_WIDTH, height));
+        assert_eq!((m.tip_x, m.tip_y), (LAYER_COLUMN + 1.0, 725.0));
+        // the header's cell taller (keyframe mode's property lines under it): its first 50 count
+        let tall = b(0.0, 300.0, LAYER_COLUMN, 200.0);
+        let m = timeline_menu(TimelineMenuKind::Row, tall, MENU_WIDTH, 100.0, 1440.0, 1000.0);
+        assert_eq!((m.card.y, m.tip_y), (325.0 - 50.0, 325.0));
+        // a short window (570 high, its bottom row at 520): the whole menu on it, its top at the margin
+        let m =
+            timeline_menu(TimelineMenuKind::Row, b(0.0, 520.0, LAYER_COLUMN, 50.0), MENU_WIDTH, height, 900.0, 570.0);
+        assert_eq!((m.card.y, m.card.bottom(), m.arrow), (POPOVER_MARGIN, 565.0, ArrowPoints::Left));
+        // a cell's menu above it, moved down over it when there's no room above (no arrow then)
+        let cell = b(400.0, 520.0, 80.0, 50.0);
+        let m = timeline_menu(TimelineMenuKind::Cell, cell, MENU_WIDTH, 300.0, 900.0, 900.0);
+        assert_eq!((m.card.y, m.card.x, m.arrow), (520.0 - POPOVER_ARROW - 300.0, 440.0 - 115.0, ArrowPoints::Down));
+        let m = timeline_menu(TimelineMenuKind::Cell, cell, MENU_WIDTH, height, 900.0, 570.0);
+        assert_eq!((m.card.y, m.arrow), (POPOVER_MARGIN, ArrowPoints::Nowhere));
+        // a menu over a point: above it while it fits, else on the window
+        let m = popover_above(300.0, 600.0, 230.0, 200.0, 1000.0, 800.0);
+        assert_eq!(
+            (m.card, m.arrow, m.tip_x, m.tip_y),
+            (b(185.0, 386.0, 230.0, 200.0), ArrowPoints::Down, 300.0, 599.0)
+        );
+        let m = popover_above(300.0, 300.0, 230.0, 555.0, 1000.0, 570.0);
+        assert_eq!((m.card.y, m.arrow), (POPOVER_MARGIN, ArrowPoints::Nowhere));
+        // every place on every window: within the margins when the menu fits
+        for (w, h) in [(640.0, 480.0), (900.0, 600.0), (1440.0, 900.0)] {
+            for y in [0.0, 100.0, h / 2.0, h - 50.0, h + 20.0] {
+                for kind in [TimelineMenuKind::Row, TimelineMenuKind::Cell] {
+                    let m = timeline_menu(kind, b(0.0, y, LAYER_COLUMN, 50.0), MENU_WIDTH, 400.0, w, h);
+                    let c = m.card;
+                    assert!(c.y >= POPOVER_MARGIN && c.bottom() <= h - POPOVER_MARGIN, "{w}x{h} {y} {kind:?}: {c:?}");
+                    assert!(c.x >= POPOVER_MARGIN && c.right() <= w - POPOVER_MARGIN, "{w}x{h} {y} {kind:?}: {c:?}");
+                }
+            }
+        }
     }
 
     /// The brush library, Liquify and Add Shape open beside the tool bar on the side they show on:

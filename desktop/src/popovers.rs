@@ -100,23 +100,41 @@ fn vslider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> Option<f32> {
 /// pointing down at it; returns the card.
 pub(crate) fn card_above(ui: &Ui, id: &str, anchor: Pos2, size: egui::Vec2, body: impl FnOnce(&mut Ui, Rect)) -> Rect {
     let screen = ui.ctx().content_rect();
-    let left = crate::ui::within(anchor.x - size.x / 2.0, screen.left() + 10.0, screen.right() - size.x - 10.0);
-    let card = Rect::from_min_size(pos2(left, anchor.y - 14.0 - size.y), size);
+    let at = anchor - screen.min;
+    let place = tooncraft_core::chrome::popover_above(at.x, at.y, size.x, size.y, screen.width(), screen.height());
+    card_placed(ui, id, place, body)
+}
+
+/// Runs `body` on a card where the core placed it (`place`, in the window's units from its top
+/// left), its arrow drawn where the core says; returns the card.
+pub(crate) fn card_placed(
+    ui: &Ui,
+    id: &str,
+    place: tooncraft_core::chrome::PopoverPlace,
+    body: impl FnOnce(&mut Ui, Rect),
+) -> Rect {
+    use tooncraft_core::chrome::{ArrowPoints as A, POPOVER_ARROW};
+    let screen = ui.ctx().content_rect();
+    let card =
+        Rect::from_min_size(screen.min + vec2(place.card.x, place.card.y), vec2(place.card.width, place.card.height));
+    let tip = screen.min + vec2(place.tip_x, place.tip_y);
+    let half = POPOVER_ARROW - 1.0;
+    let base = match place.arrow {
+        A::Right => Some([pos2(card.right() - 1.0, tip.y - half), pos2(card.right() - 1.0, tip.y + half)]),
+        A::Left => Some([pos2(card.left() + 1.0, tip.y - half), pos2(card.left() + 1.0, tip.y + half)]),
+        A::Up => Some([pos2(tip.x - half, card.top() + 1.0), pos2(tip.x + half, card.top() + 1.0)]),
+        A::Down => Some([pos2(tip.x - half, card.bottom() - 1.0), pos2(tip.x + half, card.bottom() - 1.0)]),
+        A::Nowhere => None,
+    };
     egui::Area::new(ui.scope_id().with(id)).constrain(false).order(egui::Order::Foreground).fixed_pos(card.min).show(
         ui.ctx(),
         |ui| {
             ui.allocate_rect(card, Sense::click());
             let p = ui.painter().clone();
             popover_card(&p, card);
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    pos2(anchor.x - 13.0, card.bottom() - 1.0),
-                    pos2(anchor.x + 13.0, card.bottom() - 1.0),
-                    pos2(anchor.x, card.bottom() + 13.0),
-                ],
-                c(theme().background3),
-                Stroke::NONE,
-            ));
+            if let Some([a, b]) = base {
+                p.add(egui::Shape::convex_polygon(vec![a, tip, b], c(theme().background3), Stroke::NONE));
+            }
             body(ui, card);
         },
     );
@@ -329,6 +347,32 @@ pub fn words_menu_above<T: Copy>(
     menu_above_laid(ui, id, anchor, width, groups, s.action_menu_pad, s.action_label_x)
 }
 
+/// A timeline menu of `kind` from `source` (a row's header, a cell), placed by the core (see
+/// `tooncraft_core::chrome::timeline_menu`): `groups` of items and labels, separated by lines, each
+/// item's `icon` before its label; returns the item clicked and the card.
+pub fn timeline_menu<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    kind: tooncraft_core::chrome::TimelineMenuKind,
+    source: Rect,
+    width: f32,
+    groups: &[Vec<(T, String)>],
+    icon: impl Fn(T) -> Option<Icon>,
+) -> (Option<T>, Rect) {
+    let screen = ui.ctx().content_rect();
+    let height = menu_height(groups, 8.0);
+    let at = source.min - screen.min;
+    let from = tooncraft_core::alert::Bounds { x: at.x, y: at.y, width: source.width(), height: source.height() };
+    let place = tooncraft_core::chrome::timeline_menu(kind, from, width, height, screen.width(), screen.height());
+    menu_laid(ui, id, place, groups, 8.0, 53.0, icon)
+}
+
+/// A menu's height: `pad` at its ends, 38 a row, 9 between groups.
+fn menu_height<T>(groups: &[Vec<T>], pad: f32) -> f32 {
+    let rows: usize = groups.iter().map(Vec::len).sum();
+    2.0 * pad + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0
+}
+
 /// [`menu_above`] with `pad` at its ends and its labels `label_x` in.
 fn menu_above_laid<T: Copy>(
     ui: &mut Ui,
@@ -339,10 +383,27 @@ fn menu_above_laid<T: Copy>(
     pad: f32,
     label_x: f32,
 ) -> (Option<T>, Rect) {
-    let rows: usize = groups.iter().map(Vec::len).sum();
-    let height = 2.0 * pad + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
+    let screen = ui.ctx().content_rect();
+    let at = anchor - screen.min;
+    let height = menu_height(groups, pad);
+    let place = tooncraft_core::chrome::popover_above(at.x, at.y, width, height, screen.width(), screen.height());
+    menu_laid(ui, id, place, groups, pad, label_x, |_| None)
+}
+
+/// A menu's card where the core placed it, `pad` at its ends and its labels `label_x` in, each
+/// item's `icon` (if it has one) in its box before the label (as the editor menu's rows).
+fn menu_laid<T: Copy>(
+    ui: &mut Ui,
+    id: &str,
+    place: tooncraft_core::chrome::PopoverPlace,
+    groups: &[Vec<(T, String)>],
+    pad: f32,
+    label_x: f32,
+    icon: impl Fn(T) -> Option<Icon>,
+) -> (Option<T>, Rect) {
+    use tooncraft_core::chrome::{EDITOR_MENU_ICON, EDITOR_MENU_ICON_X};
     let mut picked = None;
-    let card = card_above(ui, id, anchor, vec2(width, height), |ui, r| {
+    let card = card_placed(ui, id, place, |ui, r| {
         let p = ui.painter().clone();
         let mut y = r.top() + pad;
         for (g, group) in groups.iter().enumerate() {
@@ -353,6 +414,11 @@ fn menu_above_laid<T: Copy>(
             }
             for (k, (item, text)) in group.iter().enumerate() {
                 let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
+                if let Some(icon) = icon(*item) {
+                    let side = vec2(EDITOR_MENU_ICON, EDITOR_MENU_ICON);
+                    let at = Rect::from_center_size(pos2(row.left() + EDITOR_MENU_ICON_X, row.center().y), side);
+                    icons::draw_on(&p, at, icon, c(theme().menu_label), c(theme().background3));
+                }
                 p.text(
                     pos2(row.left() + label_x, row.center().y),
                     Align2::LEFT_CENTER,

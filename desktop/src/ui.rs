@@ -1393,7 +1393,15 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             let app = session.row_menu(state.menu_row as u32);
             let (groups, extra) =
                 crate::plugins_ui::with_plugin_rows(session, app, tooncraft_core::row_action_label, PluginPlace::Row);
-            let (picked, r) = crate::popovers::menu_above(ui, "row menu", state.popover_anchor, 230.0, &groups);
+            // right of the row's header (the anchor is its top middle)
+            let header = Rect::from_min_size(
+                state.popover_anchor - vec2(tooncraft_core::chrome::LAYER_COLUMN / 2.0, 0.0),
+                vec2(tooncraft_core::chrome::LAYER_COLUMN, tooncraft_core::chrome::TIMELINE_ROW),
+            );
+            let kind = tooncraft_core::chrome::TimelineMenuKind::Row;
+            let pick_icon = crate::plugins_ui::pick_icon(tooncraft_core::row_action_icon);
+            let icon = |pick| Some(pick_icon(pick));
+            let (picked, r) = crate::popovers::timeline_menu(ui, "row menu", kind, header, 230.0, &groups, icon);
             if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
                 state.popover = None;
                 crate::plugins_ui::run_pick(session, &extra, at);

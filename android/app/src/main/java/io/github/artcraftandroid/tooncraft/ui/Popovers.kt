@@ -39,19 +39,25 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.ArrowPoints
+import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.EasingSetting
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.LoopSettings
 import io.github.artcraftandroid.tooncraft.core.SwipeOutcome
+import io.github.artcraftandroid.tooncraft.core.TimelineMenuKind
 import io.github.artcraftandroid.tooncraft.core.listLooks
 import io.github.artcraftandroid.tooncraft.core.OnionSettings
+import io.github.artcraftandroid.tooncraft.core.PopoverPlace
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.easingActionLabel
 import io.github.artcraftandroid.tooncraft.core.easingKinds
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
+import io.github.artcraftandroid.tooncraft.core.popoverAbove
 import io.github.artcraftandroid.tooncraft.core.sideMenuCard
+import io.github.artcraftandroid.tooncraft.core.timelineMenu
 import kotlin.math.roundToInt
 
 /** The segmented control: a track with the chosen segment raised. */
@@ -120,24 +126,63 @@ private fun Track(t: Float, vertical: Boolean, mirrored: Boolean, modifier: Modi
 }
 
 /**
- * A popover card of [w] by [h] 14 above [anchorX], [anchorY] (a button's top middle), arrow down;
- * a press beside it calls [onClose] (none: the press goes on to what is under it).
+ * A popover card of [w] by [h] 14 above [anchorX], [anchorY] (a button's top middle), arrow down,
+ * kept on a screen [screenW] by [screenH] (moved down onto the button, without its arrow, when
+ * there's no room above: the core's placing); a press beside it calls [onClose] (none: the press
+ * goes on to what is under it).
  */
 @Composable
-fun CardAbove(screenW: Float, anchorX: Float, anchorY: Float, w: Float, h: Float, onClose: (() -> Unit)?, content: @Composable (left: Float, top: Float) -> Unit) {
-    val left = (anchorX - w / 2f).coerceIn(10f, (screenW - w - 10f).coerceAtLeast(10f))
-    val top = anchorY - 14f - h
+fun CardAbove(
+    screenW: Float,
+    anchorX: Float,
+    anchorY: Float,
+    w: Float,
+    h: Float,
+    onClose: (() -> Unit)?,
+    screenH: Float = Float.POSITIVE_INFINITY,
+    content: @Composable (left: Float, top: Float) -> Unit,
+) {
+    CardPlaced(popoverAbove(anchorX, anchorY, w, h, screenW, screenH), onClose, content)
+}
+
+/**
+ * A popover card where the core placed it ([place], in the screen's units), its arrow drawn where
+ * the core says; a press beside it calls [onClose] (none: the press goes on to what is under it).
+ */
+@Composable
+fun CardPlaced(place: PopoverPlace, onClose: (() -> Unit)?, content: @Composable (left: Float, top: Float) -> Unit) {
+    val left = place.card.x
+    val top = place.card.y
+    val w = place.card.width
+    val h = place.card.height
     val source = remember { MutableInteractionSource() }
     if (onClose != null) Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
     Box(Modifier.offset(left.dp, top.dp).size(w.dp, h.dp).popoverCard().blockTouches())
-    At(anchorX - 13f, top + h - 1f, 26f, 14f) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawPath(Path().apply {
-                moveTo(0f, 0f)
-                lineTo(size.width, 0f)
-                lineTo(size.width / 2, size.height)
-                close()
-            }, rgb(Look.theme.background3))
+    // the arrow, its base on the card's side facing the source
+    val half = 13f
+    val tipX = place.tipX
+    val tipY = place.tipY
+    if (place.arrow != ArrowPoints.NOWHERE) {
+        val boxLeft = minOf(tipX, left) - 1f
+        val boxTop = minOf(tipY, top) - 1f
+        At(boxLeft, boxTop, maxOf(tipX, left + w) - boxLeft + 1f, maxOf(tipY, top + h) - boxTop + 1f) {
+            Canvas(Modifier.fillMaxSize()) {
+                val u = density
+                fun pt(x: Float, y: Float) = Offset((x - boxLeft) * u, (y - boxTop) * u)
+                val (a, b) = when (place.arrow) {
+                    ArrowPoints.RIGHT -> pt(left + w - 1f, tipY - half) to pt(left + w - 1f, tipY + half)
+                    ArrowPoints.LEFT -> pt(left + 1f, tipY - half) to pt(left + 1f, tipY + half)
+                    ArrowPoints.UP -> pt(tipX - half, top + 1f) to pt(tipX + half, top + 1f)
+                    else -> pt(tipX - half, top + h - 1f) to pt(tipX + half, top + h - 1f)
+                }
+                val tip = pt(tipX, tipY)
+                drawPath(Path().apply {
+                    moveTo(a.x, a.y)
+                    lineTo(tip.x, tip.y)
+                    lineTo(b.x, b.y)
+                    close()
+                }, rgb(Look.theme.background3))
+            }
         }
     }
     content(left, top)
@@ -267,8 +312,9 @@ private fun ColourStrip(before: UInt, after: UInt) {
 }
 
 /**
- * A menu card above ([anchorX], [anchorY]), arrow down: [groups] of items and labels, [pad] at its
- * ends and its labels [labelX] in (a menu of words alone takes the core's for those).
+ * A menu card above ([anchorX], [anchorY]), arrow down, kept on a screen [screenW] by [screenH]:
+ * [groups] of items and labels, [pad] at its ends and its labels [labelX] in (a menu of words alone
+ * takes the core's for those).
  */
 @Composable
 fun <T> MenuAbove(
@@ -280,12 +326,56 @@ fun <T> MenuAbove(
     onClose: () -> Unit,
     pad: Float = 8f,
     labelX: Float = 53f,
+    screenH: Float = Float.POSITIVE_INFINITY,
+    onPick: (T) -> Unit,
+) {
+    val place = popoverAbove(anchorX, anchorY, width, menuHeight(groups, pad), screenW, screenH)
+    MenuPlaced(place, groups, onClose, pad, labelX, { null }, onPick)
+}
+
+/**
+ * A timeline menu of [kind] from [source] (a row's header, a cell) on a screen [screenW] by
+ * [screenH], placed by the core: [groups] of items and labels, separated by lines, each item's
+ * [icon] before its label.
+ */
+@Composable
+fun <T> TimelineMenu(
+    kind: TimelineMenuKind,
+    source: Bounds,
+    screenW: Float,
+    screenH: Float,
+    width: Float,
+    groups: List<List<Pair<T, String>>>,
+    onClose: () -> Unit,
+    icon: (T) -> Icon?,
+    onPick: (T) -> Unit,
+) {
+    val place = timelineMenu(kind, source, width, menuHeight(groups, 8f), screenW, screenH)
+    MenuPlaced(place, groups, onClose, 8f, 53f, icon, onPick)
+}
+
+/** A menu's height: [pad] at its ends, 38 a row, 9 between groups. */
+private fun <T> menuHeight(groups: List<List<T>>, pad: Float): Float =
+    2f * pad + groups.sumOf { it.size } * 38f + (groups.size - 1).coerceAtLeast(0) * 9f
+
+/**
+ * A menu's card where the core placed it: [groups] of items and labels, [pad] at its ends, its labels
+ * [labelX] in, each item's [icon] (if it has one) in its box before the label, as the editor menu's.
+ */
+@Composable
+private fun <T> MenuPlaced(
+    place: PopoverPlace,
+    groups: List<List<Pair<T, String>>>,
+    onClose: () -> Unit,
+    pad: Float,
+    labelX: Float,
+    icon: (T) -> Icon?,
     onPick: (T) -> Unit,
 ) {
     val t = Look.theme
-    val rows = groups.sumOf { it.size }
-    val height = 2f * pad + rows * 38f + (groups.size - 1).coerceAtLeast(0) * 9f
-    CardAbove(screenW, anchorX, anchorY, width, height, onClose) { left, top ->
+    val z = Look.sizes
+    val width = place.card.width
+    CardPlaced(place, onClose) { left, top ->
         var y = top + pad
         groups.forEachIndexed { g, items ->
             if (g > 0) {
@@ -296,6 +386,12 @@ fun <T> MenuAbove(
                 At(left, y, width, 38f) {
                     Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = labelX.dp), contentAlignment = Alignment.CenterStart) {
                         Label(text, 16.5f, rgb(t.menuLabel))
+                    }
+                }
+                icon(item)?.let { drawn ->
+                    val side = z.editorMenuIcon
+                    At(left + z.editorMenuIconX - side / 2f, y + 19f - side / 2f, side, side) {
+                        Canvas(Modifier.fillMaxSize()) { drawIcon(drawn, rgb(t.menuLabel), rgb(t.background3)) }
                     }
                 }
                 y += 38f

@@ -2462,11 +2462,12 @@ impl Editor {
         self.reset_on_pause = on;
     }
 
-    /// Whether the open clip's paper `clip` shows on the canvas: when visible, and a symbol's clip
-    /// edited on its own only with Include in Symbols on (as it shows inside the symbol); a scene's
-    /// always.
+    /// Whether the open clip's paper `clip` shows on the canvas: when visible; a symbol's clip
+    /// entered through a symbol layer, the clips round it drawn faintly behind, only with Include in
+    /// Symbols on (as it shows inside the symbol); a scene's, and a clip opened on its own (a new
+    /// one from the Library, or with nothing drawn behind it), as a scene's.
     pub(crate) fn paper_shown(&self, clip: &tooncraft_engine::project::Clip) -> bool {
-        clip.background_visible && (self.open_symbol().is_none() || clip.background_in_symbols)
+        clip.background_visible && (!self.context_behind() || clip.background_in_symbols)
     }
 
     /// The colour the canvas view shows at screen point `at`: the paper and the visible rows'

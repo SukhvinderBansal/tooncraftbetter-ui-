@@ -1153,6 +1153,41 @@ mod tests {
         assert_eq!(e.project.symbols.len(), 1);
     }
 
+    /// A new clip made in the Library and opened to edit shows its paper (white, on its page), as
+    /// a scene's does: it is opened on its own, not entered through a symbol with the clips round
+    /// it drawn faintly behind (only then is a paper without Include in Symbols left out). Its
+    /// strokes show on it.
+    #[test]
+    fn a_new_clip_opened_from_the_library_shows_its_paper() {
+        let mut e = editor();
+        // a phone upright
+        e.set_viewport(Viewport { width: 411.0, height: 914.0, density: 2.625, insets: [0.0, 24.0, 0.0, 48.0] });
+        let config = ProjectConfig { width: 1920, height: 1080, fps: 24, ..e.animation_clip_config() };
+        assert!(e.create_animation_clip(&config));
+        let clip = e.clip().unwrap();
+        assert!(clip.background_visible && !clip.background_in_symbols && !clip.background_infinite);
+        assert!(clip.layers[0].drawings.is_empty());
+        let f = e.render_frame();
+        assert_eq!((f.canvas, f.paper, f.paper_infinite), ((1920, 1080), Some([1.0, 1.0, 1.0]), false));
+        // the paper at the canvas's middle, the surround off it
+        let v = e.view().to_screen();
+        let middle = e.sample(v.apply(tooncraft_engine::geom::Vec2::new(960.0, 540.0))).unwrap();
+        assert_eq!([middle.r, middle.g, middle.b], [1.0, 1.0, 1.0]);
+        // entered through a symbol layer, the clips round it drawn behind: left out unless included
+        let mut p = Project::new("t", 40, 20, 24);
+        p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(10, 5, 4, 4, &[255, 0, 0, 255].repeat(16));
+        let mut e = Editor::new(p);
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        let id = e.current_drawing_id().unwrap();
+        assert!(e.create_symbol_from_drawing(0, id));
+        assert!(e.edit_clip(0));
+        assert!(e.context_behind());
+        assert_eq!(e.render_frame().paper, None);
+        // with the context off in Settings, nothing is drawn behind: shown as on its own
+        e.set_symbol_context(false, 0.5);
+        assert!(e.render_frame().paper.is_some());
+    }
+
     fn listed(e: &Editor) -> Vec<(String, LibraryItemKind)> {
         e.clip_library().items.iter().map(|i| (i.name.clone(), i.kind)).collect()
     }

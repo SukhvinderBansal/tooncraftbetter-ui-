@@ -199,11 +199,15 @@ impl Editor {
         context_picture(&self.project, &self.entered, self.scene, self.canvas_size())
     }
 
+    /// Whether the clips the open symbol was entered from are drawn faintly behind it (Settings
+    /// show them, and it was entered through a symbol layer, not opened on its own).
+    pub(crate) fn context_behind(&self) -> bool {
+        self.symbol_context.0 && self.entered.last().is_some_and(|e| e.through.is_some())
+    }
+
     /// Whether the picture of the clips the open symbol was entered from shows and isn't made yet.
     pub(crate) fn context_wanted(&self) -> bool {
-        self.context_picture.is_none()
-            && self.symbol_context.0
-            && self.entered.last().is_some_and(|e| e.through.is_some())
+        self.context_picture.is_none() && self.context_behind()
     }
 
     /// The symbol clips entered, for making their context away from the editor.

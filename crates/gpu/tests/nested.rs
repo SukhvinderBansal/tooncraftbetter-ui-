@@ -183,8 +183,9 @@ fn differences(a: &[u8], b: &[u8]) -> (u8, usize) {
 /// strength, in Multiply) beside pictures in Screen and a group at 70 % whose second layer is
 /// clipped to its first (and an inverted mask), the innermost holding pictures turned and scaled
 /// up past twice their size; and the inner symbol again in the scene, moved by whole pixels. On
-/// the GPU each pixel is within a level of the processor's drawing, and all but one in a thousand
-/// the same (where the GPU's sums land a hair the other side of a half).
+/// the GPU each pixel is within a level of the processor's drawing, and all but one in five hundred
+/// the same (where the GPU's sums land a hair the other side of a half: with lavapipe none, an
+/// Adreno 0.06 %, an NVIDIA GPU 0.1 %).
 #[test]
 fn a_rig_composited_on_the_gpu_shows_what_the_processor_draws_within_a_level() {
     let Some(gpu) = gpu() else { return };
@@ -234,7 +235,7 @@ fn a_rig_composited_on_the_gpu_shows_what_the_processor_draws_within_a_level() {
     );
     assert!(cpu.iter().any(|v| *v > 0), "something is drawn");
     assert!(most <= 1, "{most} at most");
-    assert!(count * 1000 < cpu.len(), "{count} differ");
+    assert!(count * 500 < cpu.len(), "{count} differ");
 }
 
 /// A symbol inside a symbol eight deep, each turned and scaled a little about another point and

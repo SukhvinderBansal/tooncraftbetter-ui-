@@ -368,6 +368,9 @@ pub(crate) struct ExportState {
     pub(crate) started: Option<std::time::Instant>,
     /// The page's preview, drawn away from the interface's thread.
     pub(crate) previews: crate::export_preview::Previews,
+    /// Where the last job's frames were smoothed on the GPU, if they were (kept past its end, for
+    /// the count).
+    pub(crate) gpu: Option<std::sync::Arc<crate::export_frames::GpuSmoothing>>,
 }
 
 impl State {
@@ -1244,11 +1247,15 @@ impl Session {
             project_file,
             codecs,
             memory,
+            gpu: self.shared.export_gpu.lock().clone(),
         };
         let (job, info) = ExportJob::start(settings, Path::new(&folder))
             .inspect_err(|e| crate::applog::work::told("export", true, &format!("the export couldn't start: {e}")))?;
         let at_once = job.frames_at_once();
+        let gpu = job.gpu_smoothing();
+        let smoothing = if gpu.is_some() { ", smoothed on the GPU" } else { "" };
         self.with(|st| {
+            st.export.gpu = gpu;
             st.export.stopper = job.stopper();
             st.export.job = Some(job);
             st.export.started = Some(std::time::Instant::now());
@@ -1257,7 +1264,7 @@ impl Session {
             "export",
             false,
             &format!(
-                "export started from the {:?} tab: {:?}, {}\u{d7}{} at {} fps, {} steps, {at_once} drawn at once{}",
+                "export started from the {:?} tab: {:?}, {}\u{d7}{} at {} fps, {} steps, {at_once} drawn at once{smoothing}{}",
                 prefs.tab,
                 info.kind,
                 info.width,
@@ -1384,7 +1391,8 @@ impl Session {
             } else {
                 format!("{} KB", crate::applog::work::size_kb(&made.path))
             };
-            crate::applog::work::told("export", false, &format!("export made {took}: {}, {size}", made.mime));
+            let gpu = self.export_gpu_told();
+            crate::applog::work::told("export", false, &format!("export made {took}: {}, {size}{gpu}", made.mime));
             self.with(|st| st.export.started = None);
         }
         made
@@ -1404,12 +1412,27 @@ impl Session {
             st.export.started.take().is_some()
         });
         if started {
-            crate::applog::work::told("export", false, &format!("export cancelled {took}"));
+            let gpu = self.export_gpu_told();
+            crate::applog::work::told("export", false, &format!("export cancelled {took}{gpu}"));
         }
     }
 }
 
 impl Session {
+    /// How many frames the last export smoothed on the GPU (the rest, if any, on the processor).
+    pub fn export_smoothed_on_gpu(&self) -> u64 {
+        let gpu = self.with(|st| st.export.gpu.clone());
+        gpu.map_or(0, |g| g.smoothed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// For the log: `, 230 frames smoothed on the GPU` (nothing where none were).
+    fn export_gpu_told(&self) -> String {
+        match self.export_smoothed_on_gpu() {
+            0 => String::new(),
+            n => format!(", {n} frames smoothed on the GPU"),
+        }
+    }
+
     /// How long the export under way has run, for the log: `after 3.2 s`.
     fn export_took(&self) -> String {
         let started = self.with(|st| st.export.started);

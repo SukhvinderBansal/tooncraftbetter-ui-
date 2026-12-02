@@ -37,6 +37,10 @@
 //! budgets as they go: each one's pictures are sent just before it, those of the passes before
 //! letting go past the layer budget, and frames already laid in all their holders past the frames'
 //! budget.
+//!
+//! An export's smoothing ([`Smoother`]) composites each of a frame's passes the same way (each a
+//! frame laid out, shifted by part of a pixel), adds their bytes into whole-number sums and reads
+//! back the sums' nearest whole share: the processor's average of its drawings, within a level.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -52,6 +56,9 @@ use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
 use tooncraft_engine::transform::mapped_bounds;
 
 pub use wgpu;
+
+mod smooth;
+pub use smooth::Smoother;
 
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

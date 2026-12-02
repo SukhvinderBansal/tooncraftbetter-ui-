@@ -67,7 +67,10 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        match draw_until_lost(&shared, &device) {
+        let ended = draw_until_lost(&shared, &device);
+        // (exports smooth on this device only while the canvas draws on it)
+        *shared.export_gpu.lock() = None;
+        match ended {
             Ended::Stopped => break,
             Ended::Lost => {
                 losses += 1;
@@ -190,6 +193,12 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         let started = Instant::now();
         let commands = crate::paint(&gathered, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
         gpu.queue.submit([commands]);
+        // exports smooth their frames on this device while it lasts
+        if shared.export_gpu.lock().is_none() {
+            let watch = Some(gpu.watch.clone());
+            *shared.export_gpu.lock() =
+                Some(crate::export_frames::ExportGpu { device: gpu.device.clone(), queue: gpu.queue.clone(), watch });
+        }
         gpu.queue.present(frame);
         shared.frame_took(&gathered, started.elapsed());
         shared.gpu_memory_look(r, &gpu.device);

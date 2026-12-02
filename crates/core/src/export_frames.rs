@@ -6,6 +6,12 @@
 //! planes, a picture file, a ProRes frame, or the pixels as drawn). The job takes them in order,
 //! a few frames ahead of it at most, as many workers as the processor has cores to spare and the
 //! memory free allows. Stopping lets every thread go at its next look, without waiting for it.
+//!
+//! A frame smoothed (several drawings shifted by parts of a pixel, averaged) is smoothed on the GPU
+//! the canvas draws on where there is one ([`GpuSmoothing`]): each worker lays its frame's passes
+//! out, then the GPU composites and averages them, a frame at a time. Where the GPU can't (another
+//! size than the canvas's, the nearest pixels) the processor smooths the frame; a GPU that fails
+//! once is left for the rest of the export.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
@@ -15,8 +21,10 @@ use tooncraft_engine::export::frames::At;
 use tooncraft_engine::export::image::{self, ImageFormat};
 use tooncraft_engine::export::render::{self, Antialiasing, Resampling};
 use tooncraft_engine::export::{prores, yuv};
+use tooncraft_engine::nested::Nested;
 use tooncraft_engine::project::{Clip, Project};
 use tooncraft_engine::symbol::SymbolPictures;
+use tooncraft_gpu::{DeviceWatch, Smoother, wgpu};
 
 /// What a frame is drawn from: a scene's frame, or a drawing on its own (its clip made by the job).
 pub(crate) enum Source {
@@ -103,6 +111,118 @@ impl std::fmt::Debug for Stopper {
     }
 }
 
+/// The most bytes of vector layers drawn again for a frame's smoothing passes laid out before the
+/// GPU is free for them (those after are laid out as it takes them).
+const READY_BYTES: u64 = 64 << 20;
+
+/// The GPU the canvas draws on, for the exports' smoothing: its device and queue, and what watches
+/// the device where something does.
+#[derive(Clone, Debug)]
+pub(crate) struct ExportGpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub watch: Option<DeviceWatch>,
+}
+
+/// An export's smoothing on the GPU, shared by its workers: the GPU, what smooths on it (made when
+/// first needed, its textures within `budgets`), whether it failed (the processor smooths from
+/// then on), and how many frames it smoothed.
+#[derive(Debug)]
+pub(crate) struct GpuSmoothing {
+    gpu: ExportGpu,
+    budgets: (u64, u64),
+    smoother: Mutex<Option<Smoother>>,
+    failed: std::sync::atomic::AtomicBool,
+    pub smoothed: std::sync::atomic::AtomicU64,
+}
+
+impl GpuSmoothing {
+    /// Smoothing on `gpu`, on a device of `total` bytes of memory where that is known: its
+    /// pictures' textures within half the canvas's share (the canvas keeps its own meanwhile).
+    pub(crate) fn new(gpu: ExportGpu, total: Option<u64>) -> GpuSmoothing {
+        GpuSmoothing {
+            gpu,
+            budgets: (tooncraft_gpu::layer_budget_for(total) / 2, tooncraft_gpu::nested_budget_for(total)),
+            smoother: Mutex::new(None),
+            failed: std::sync::atomic::AtomicBool::new(false),
+            smoothed: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Frame `frame` of `clip` drawn as `drawn` says, smoothed on the GPU where it can be (the
+    /// passes laid out here, composited and averaged there, one frame at a time), else on the
+    /// processor; a GPU that fails once is left for the rest of the export.
+    pub(crate) fn draw(&self, clip: &Clip, project: &Project, frame: u32, drawn: Drawn) -> Vec<u8> {
+        let canvas = (project.width, project.height);
+        let Drawn { width, height, resampling, aa, cap } = drawn;
+        let ok = !self.failed.load(std::sync::atomic::Ordering::Relaxed)
+            && Smoother::fits(&self.gpu.device, (width, height))
+            && self.gpu.watch.as_ref().is_none_or(|w| !w.is_lost());
+        if !ok {
+            return render::frame_smoothed(clip, &project.file, frame, canvas, width, height, resampling, cap, aa);
+        }
+        // (a frame the GPU doesn't smooth drawn here, its effects worked out once)
+        let layout = match render::smoothing(clip, &project.file, frame, canvas, width, height, resampling, cap, aa) {
+            render::Smoothing::Drawn(px) => return px,
+            render::Smoothing::Passes(layout) => layout,
+        };
+        {
+            // the first passes laid out here, beside the other workers' (their vector layers drawn
+            // again within READY_BYTES), the rest as the GPU takes them
+            let mut ready: Vec<Option<Arc<Nested>>> = Vec::new();
+            let mut bytes = 0u64;
+            while ready.len() < layout.len() && bytes < READY_BYTES {
+                let pass = layout.pass(ready.len());
+                bytes += pass.made;
+                ready.push(Some(pass));
+            }
+            let mut pass = |k: usize| ready.get_mut(k).and_then(Option::take).unwrap_or_else(|| layout.pass(k));
+            let mut smoother = self.smoother.lock();
+            let s = smoother.get_or_insert_with(|| {
+                let mut s = Smoother::new(&self.gpu.device);
+                s.set_budgets(self.budgets.0, self.budgets.1);
+                s
+            });
+            let watch = self.gpu.watch.clone();
+            let lost = move || watch.as_ref().is_some_and(DeviceWatch::is_lost);
+            match s.smoothed(&self.gpu.device, &self.gpu.queue, layout.len(), layout.size(), &mut pass, lost) {
+                Ok(px) => {
+                    self.smoothed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return px;
+                }
+                Err(e) => {
+                    self.failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::applog::work::told(
+                        "export",
+                        true,
+                        &format!("smoothing on the GPU failed ({e}): smoothed on the processor from here on"),
+                    );
+                }
+            }
+        }
+        render::frame_smoothed(clip, &project.file, frame, canvas, width, height, resampling, cap, aa)
+    }
+}
+
+/// Frame `frame` of `clip` drawn as `drawn` says: smoothed on the GPU where `gpu` can, else on the
+/// processor.
+pub(crate) fn draw_frame(
+    clip: &Clip,
+    project: &Project,
+    frame: u32,
+    drawn: Drawn,
+    gpu: Option<&GpuSmoothing>,
+) -> Vec<u8> {
+    match gpu {
+        Some(g) => g.draw(clip, project, frame, drawn),
+        None => {
+            let Drawn { width, height, resampling, aa, cap } = drawn;
+            let canvas = (project.width, project.height);
+            render::frame_smoothed(clip, &project.file, frame, canvas, width, height, resampling, cap, aa)
+        }
+    }
+}
+
 /// The frames a job will ask for, made ahead of it once it first asks.
 pub(crate) struct Ahead {
     shared: Arc<Shared>,
@@ -112,6 +232,8 @@ pub(crate) struct Ahead {
     order: Vec<usize>,
     sources: Option<Vec<Source>>,
     drawn: Drawn,
+    /// Where frames are smoothed on the GPU, when the job has one.
+    gpu: Option<Arc<GpuSmoothing>>,
     /// How many workers, what they make (none until the job first asks), and whether they run.
     workers: usize,
     make: Option<Make>,
@@ -153,10 +275,11 @@ impl Ahead {
         sources: Vec<Source>,
         drawn: Drawn,
         workers: usize,
+        gpu: Option<Arc<GpuSmoothing>>,
     ) -> Ahead {
         let shared = Arc::new(Shared { line: Mutex::new(Line::default()), changed: Condvar::new() });
         let workers = workers.max(1);
-        Ahead { shared, project, order, sources: Some(sources), drawn, workers, make: None, running: false }
+        Ahead { shared, project, order, sources: Some(sources), drawn, gpu, workers, make: None, running: false }
     }
 
     pub(crate) fn stopper(&self) -> Stopper {
@@ -225,9 +348,10 @@ impl Ahead {
         let mut started = 0;
         for n in 0..self.workers {
             let (shared, project, drawn) = (Arc::clone(&self.shared), Arc::clone(&self.project), self.drawn);
+            let gpu = self.gpu.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("export frames {n}"))
-                .spawn(move || draw_frames(&shared, &project, drawn, make));
+                .spawn(move || draw_frames(&shared, &project, drawn, make, gpu.as_deref()));
             started += usize::from(spawned.is_ok());
         }
         if started == 0 {
@@ -298,7 +422,7 @@ fn give_symbols(shared: &Shared, project: &Project, sources: Vec<Source>, window
 }
 
 /// A worker: frames taken in turn, drawn, made into what the export needs.
-fn draw_frames(shared: &Shared, project: &Project, drawn: Drawn, make: Make) {
+fn draw_frames(shared: &Shared, project: &Project, drawn: Drawn, make: Make, gpu: Option<&GpuSmoothing>) {
     loop {
         let (place, clip, frame) = {
             let mut line = shared.line.lock();
@@ -313,11 +437,9 @@ fn draw_frames(shared: &Shared, project: &Project, drawn: Drawn, make: Make) {
             }
         };
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let canvas = (project.width, project.height);
-            let Drawn { width, height, resampling, aa, cap } = drawn;
-            let px = render::frame_smoothed(&clip, &project.file, frame, canvas, width, height, resampling, cap, aa);
+            let px = draw_frame(&clip, project, frame, drawn, gpu);
             drop(clip);
-            finish(px, width, height, make)
+            finish(px, drawn.width, drawn.height, make)
         }))
         .ok()
         .flatten();

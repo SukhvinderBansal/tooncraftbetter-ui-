@@ -242,6 +242,12 @@ fn timed<T, R>(items: &[T], mut f: impl FnMut(&T) -> R) -> (Vec<f64>, Vec<R>) {
 /// apart on its first frames.
 fn measure(name: &str, path: &Path, last: u32) {
     let s = Session::new();
+    // smoothed on the GPU as the app smooths it, with `EXPORT_SPEED_GPU` (where there is one)
+    let gpu = std::env::var_os("EXPORT_SPEED_GPU").and_then(|_| tooncraft_gpu::Gpu::headless().ok());
+    if let Some(g) = &gpu {
+        s.set_export_gpu(&g.device, &g.queue);
+        println!("{name}: smoothed on the GPU ({})", g.adapter.get_info().name);
+    }
     let opened = Instant::now();
     s.open_project(path.to_string_lossy().into_owned()).unwrap();
     let project: Arc<Project> = Arc::new(tooncraft_engine::projfile::read_path(path).unwrap().project);
@@ -266,9 +272,13 @@ fn measure(name: &str, path: &Path, last: u32) {
     for (label, tab, file_type, transparency) in runs {
         let (frames, ms, start) = export(&s, tab, file_type, transparency, last);
         println!(
-            "  {label}: {frames} frames in {:.2} s, {:.0} ms a frame (started in {start:.1} ms)",
+            "  {label}: {frames} frames in {:.2} s, {:.0} ms a frame (started in {start:.1} ms){}",
             ms / 1000.0,
-            ms / f64::from(frames.max(1))
+            ms / f64::from(frames.max(1)),
+            match s.export_smoothed_on_gpu() {
+                0 => String::new(),
+                n => format!(", {n} smoothed on the GPU"),
+            }
         );
     }
     // a frame's work taken apart, on the first frames (at most 6)
@@ -291,8 +301,10 @@ fn measure(name: &str, path: &Path, last: u32) {
     let dir = out_dir().join("exports");
     let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
     let alike = if (info.width, info.height) == (w, h) {
-        let same = (0..nv12s.len()).filter(|&i| s.export_video_frame(i as u32, true).as_ref() == nv12s.get(i)).count();
-        format!("{same} of {}", nv12s.len())
+        let made: Vec<Vec<u8>> = (0..nv12s.len()).map(|i| s.export_video_frame(i as u32, true).unwrap()).collect();
+        let same = made.iter().zip(&nv12s).filter(|(a, b)| a == b).count();
+        let most = made.iter().zip(&nv12s).flat_map(|(a, b)| a.iter().zip(b)).map(|(x, y)| x.abs_diff(*y)).max();
+        format!("{same} of {} (at most {} apart)", nv12s.len(), most.unwrap_or(0))
     } else {
         format!("not compared (the movie is {}×{})", info.width, info.height)
     };

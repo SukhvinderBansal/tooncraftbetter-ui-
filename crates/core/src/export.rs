@@ -24,7 +24,7 @@ use tooncraft_engine::export::render::{self, Antialiasing, Resampling};
 use tooncraft_engine::project::{Clip, Drawing, Project};
 use tooncraft_engine::projfile::ProjectExport;
 
-use crate::export_frames::{self, Ahead, Got, Make, Source, Stopper};
+use crate::export_frames::{self, Ahead, Got, GpuSmoothing, Make, Source, Stopper};
 
 /// The size effects are worked on within for exports: the high render quality's (whether an
 /// export follows Settings' quality is to check on the reference).
@@ -739,6 +739,9 @@ pub struct ExportJob {
     prores: bool,
     /// The frames made ahead of the steps asking for them (none for a job of one frame or none).
     ahead: Option<Ahead>,
+    /// Where its frames are smoothed on the GPU, if they are (those made ahead and those drawn
+    /// here alike).
+    gpu: Option<Arc<GpuSmoothing>>,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -761,6 +764,8 @@ pub struct JobSettings<'a> {
     /// The memory free and all there is, where the system says (bytes): how many frames are
     /// drawn at once is kept within a share of it.
     pub memory: (Option<u64>, Option<u64>),
+    /// The GPU the canvas draws on, where there is one: frames are smoothed on it.
+    pub(crate) gpu: Option<export_frames::ExportGpu>,
 }
 
 /// A movie's least side: below it the system encoders refuse the size (Windows' software H.264
@@ -809,17 +814,23 @@ pub fn export_size(project: &Project, export: &ProjectExport) -> (u32, u32) {
 
 /// A frame of `project` drawn for an export.
 pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resampling, aa: Antialiasing) -> Vec<u8> {
+    draw_on(project, at, export_frames::Drawn { width, height, resampling, aa, cap: EFFECT_CAP }, None)
+}
+
+/// As [`draw`], smoothed on the GPU where `gpu` can.
+fn draw_on(project: &Project, at: At, drawn: export_frames::Drawn, gpu: Option<&GpuSmoothing>) -> Vec<u8> {
     match project.scenes.get(at.scene) {
         Some(clip) => {
-            let canvas = (project.width, project.height);
-            let shown = project.with_symbols_at(clip, at.frame, canvas);
-            render::frame_smoothed(&shown, &project.file, at.frame, canvas, width, height, resampling, EFFECT_CAP, aa)
+            let shown = project.with_symbols_at(clip, at.frame, (project.width, project.height));
+            export_frames::draw_frame(&shown, project, at.frame, drawn, gpu)
         }
-        None => vec![0; width as usize * height as usize * 4],
+        None => vec![0; drawn.width as usize * drawn.height as usize * 4],
     }
 }
 
-/// A drawing on its own (its layers at their opacities, the row's left out), over clear.
+/// A drawing on its own (its layers at their opacities, the row's left out), over clear, smoothed
+/// on the processor (as the export draws it without a GPU).
+#[cfg(test)]
 pub(crate) fn draw_drawing(
     project: &Project,
     d: &Drawing,
@@ -828,9 +839,14 @@ pub(crate) fn draw_drawing(
     resampling: Resampling,
     aa: Antialiasing,
 ) -> Vec<u8> {
+    draw_drawing_on(project, d, export_frames::Drawn { width, height, resampling, aa, cap: EFFECT_CAP }, None)
+}
+
+/// A drawing on its own (its layers at their opacities, the row's left out), over clear, smoothed on
+/// the GPU where `gpu` can.
+fn draw_drawing_on(project: &Project, d: &Drawing, drawn: export_frames::Drawn, gpu: Option<&GpuSmoothing>) -> Vec<u8> {
     let clip = project.with_symbols_at(&drawing_clip(d), 1, (project.width, project.height));
-    let canvas = (project.width, project.height);
-    render::frame_smoothed(&clip, &project.file, 1, canvas, width, height, resampling, EFFECT_CAP, aa)
+    export_frames::draw_frame(&clip, project, 1, drawn, gpu)
 }
 
 /// A clip of drawing `d` alone, from frame 1, on a row of its own (shown whole, normally).
@@ -1089,6 +1105,7 @@ impl ExportJob {
         }
         let project = Arc::new(s.project.clone());
         let aa = p.antialiasing();
+        let gpu = s.gpu.clone().map(|g| Arc::new(GpuSmoothing::new(g, s.memory.1)));
         let ahead = (steps.len() > 1).then(|| {
             let drawn = export_frames::Drawn { width, height, resampling: p.resampling, aa, cap: EFFECT_CAP };
             let (order, sources): (Vec<usize>, Vec<Source>) =
@@ -1096,7 +1113,7 @@ impl ExportJob {
             let budget = export_frames::memory_budget(s.memory.0, s.memory.1);
             let cores = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
             let workers = export_frames::workers(cores, width, height, aa.passes > 1, budget);
-            Ahead::new(Arc::clone(&project), order, sources, drawn, workers)
+            Ahead::new(Arc::clone(&project), order, sources, drawn, workers, gpu.clone())
         });
         let info = ExportJobInfo {
             kind: if tab == ExportTab::Video && !prores { ExportJobKind::Video } else { ExportJobKind::Files },
@@ -1130,6 +1147,7 @@ impl ExportJob {
             audio,
             prores,
             ahead,
+            gpu,
         };
         Ok((job, info))
     }
@@ -1142,6 +1160,11 @@ impl ExportJob {
     /// How many frames are drawn at once (one where none are made ahead).
     pub fn frames_at_once(&self) -> usize {
         self.ahead.as_ref().map_or(1, Ahead::worker_count)
+    }
+
+    /// Where its frames are smoothed on the GPU, if they are.
+    pub(crate) fn gpu_smoothing(&self) -> Option<Arc<GpuSmoothing>> {
+        self.gpu.clone()
     }
 
     /// Frame step `index` made as `make`: taken from the frames made ahead, else drawn here.
@@ -1159,14 +1182,15 @@ impl ExportJob {
             }
         }
         let (w, h) = (self.width, self.height);
+        let drawn =
+            export_frames::Drawn { width: w, height: h, resampling: self.resampling, aa: self.aa, cap: EFFECT_CAP };
+        let gpu = self.gpu.as_deref();
         let px = match self.steps.get(index) {
-            Some(Step::Frame(at) | Step::SequenceFrame { at, .. }) => {
-                draw(&self.project, *at, w, h, self.resampling, self.aa)
-            }
+            Some(Step::Frame(at) | Step::SequenceFrame { at, .. }) => draw_on(&self.project, *at, drawn, gpu),
             Some(Step::Drawing { scene, row, drawing, .. }) => {
                 let d = self.project.scenes.get(*scene).and_then(|c| c.layers.get(*row)?.drawings.get(*drawing));
                 let Some(d) = d else { return Err(ExportError::Nothing) };
-                draw_drawing(&self.project, d, w, h, self.resampling, self.aa)
+                draw_drawing_on(&self.project, d, drawn, gpu)
             }
             _ => return Err(ExportError::Nothing),
         };

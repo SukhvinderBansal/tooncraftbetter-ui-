@@ -1062,6 +1062,8 @@ pub(crate) struct Shared {
     /// When (the session's clock) a held pointer or a resting pen is next due to do something, as
     /// last worked out: told while the session is held elsewhere (see [`Session::touch_due`]).
     pub(crate) touch_due_at: Mutex<Option<f64>>,
+    /// The GPU the canvas last drew on: exports smooth their frames on it.
+    pub(crate) export_gpu: Mutex<Option<export_frames::ExportGpu>>,
 }
 
 /// A frame's times (see [`Session::last_frame_times`]).
@@ -1174,7 +1176,15 @@ impl Session {
         let commands = paint(&gathered, renderer, device, queue, target, size);
         self.shared.frame_took(&gathered, started.elapsed());
         self.shared.gpu_memory_look(renderer, device);
+        self.set_export_gpu(device, queue);
         commands
+    }
+
+    /// Exports smooth their frames on `device` (the canvas's, as [`Session::render`] tells it
+    /// itself): none told, on the processor.
+    pub fn set_export_gpu(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let gpu = export_frames::ExportGpu { device: device.clone(), queue: queue.clone(), watch: None };
+        *self.shared.export_gpu.lock() = Some(gpu);
     }
 }
 
@@ -1797,6 +1807,7 @@ impl Session {
                 last_frame: Mutex::new(FrameTimes::default()),
                 moves: Mutex::new(Vec::new()),
                 touch_due_at: Mutex::new(None),
+                export_gpu: Mutex::new(None),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),

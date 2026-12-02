@@ -120,6 +120,38 @@ fn a_movies_frames_made_ahead_are_the_frames_drawn_one_at_a_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Smoothed on a GPU (skipped where there is none), a movie's frames are within a level of those
+/// the processor smooths (their colours' planes alike within a level), every frame with something
+/// moved smoothed there.
+#[test]
+fn a_movies_frames_smoothed_on_the_gpu_are_within_a_level_of_the_processors() {
+    let Ok(gpu) = tooncraft_gpu::Gpu::headless() else { return };
+    let (s, p) = opened();
+    s.set_export_gpu(&gpu.device, &gpu.queue);
+    let dir = folder("movie-gpu");
+    let info = start(&s, ExportTab::Video, &dir);
+    assert_eq!(info.steps, 12);
+    let (w, h) = (p.width, p.height);
+    let aa = Antialiasing { passes: 17, always: false };
+    let mut most = 0;
+    let mut moved = 0;
+    for i in 0..12u32 {
+        let shown = p.with_symbols_at(&p.scenes[0], i + 1, (w, h));
+        moved += u64::from(
+            render::smoothing_layout(&shown, &p.file, i + 1, (w, h), w, h, Resampling::Standard, 2048, aa).is_some(),
+        );
+        let want = yuv::nv12(&drawn(&p, i + 1), w, h);
+        let got = s.export_video_frame(i, true).unwrap();
+        assert_eq!(got.len(), want.len());
+        most = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).fold(most, u8::max);
+    }
+    s.export_cancel();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(most <= 1, "{most} apart");
+    assert!(moved >= 10, "{moved} frames moved");
+    assert_eq!(s.export_smoothed_on_gpu(), moved);
+}
+
 #[test]
 fn a_gif_sequences_and_a_prores_movie_made_ahead_are_what_one_frame_at_a_time_makes() {
     let (s, p) = opened();

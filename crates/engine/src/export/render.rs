@@ -376,6 +376,245 @@ pub(crate) fn nested_layout(
     Some((fill, items, made.get()))
 }
 
+/// The number the frames of the export's smoothing passes (see [`smoothing_layout`]) are laid out
+/// under, and that of the groups they lay together once: apart from symbols' clips.
+const SMOOTHING_PASS: u64 = u64::MAX - 1;
+const SMOOTHING_GROUP: u64 = u64::MAX - 2;
+
+/// A frame smoothed as [`frame_smoothed`] smooths it, laid out for the GPU (see
+/// [`smoothing_layout`]): each pass a frame of its own of the export's size, made when asked for,
+/// to be averaged as the processor averages its drawings (each channel's bytes summed, the sum's
+/// nearest whole share).
+#[derive(Clone, Debug)]
+pub struct SmoothingLayout {
+    frame: u32,
+    size: (u32, u32),
+    /// The paper filling each pass, if it does.
+    fill: Option<[u8; 4]>,
+    /// Where each pass is shifted to (output pixels).
+    shifts: Vec<(f32, f32)>,
+    items: Vec<Laid>,
+}
+
+/// What a pass lays, bottom first.
+#[derive(Clone, Debug)]
+enum Laid {
+    /// A picture, its map as its layer has it (each pass places it as the processor does), and,
+    /// for a vector layer, its shapes (drawn again where the pass shows them) and its source.
+    Picture { part: NestedPart, vector: Option<(VectorArt, u64)> },
+    /// A group's pictures laid together (the same frame in every pass), laid in its mode.
+    Group { frame: Arc<Nested>, blend: BlendMode },
+}
+
+impl SmoothingLayout {
+    /// How many passes it has.
+    pub fn len(&self) -> usize {
+        self.shifts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shifts.is_empty()
+    }
+
+    /// Each pass's size (the export's).
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Pass `k` laid out as the processor draws it: every picture where it shows, a move alone to
+    /// whole pixels, then (but for the first pass) shifted exactly, blended between pixels; each
+    /// group laid as one picture, shifted alike; a vector layer drawn again where it then shows.
+    /// Its frame's `made` tells the bytes of the vector layers drawn for it.
+    pub fn pass(&self, k: usize) -> Arc<Nested> {
+        let shift = self.shifts.get(k).copied().unwrap_or((0.0, 0.0));
+        let shifted = shift != (0.0, 0.0);
+        let nudge = Affine::translate(crate::geom::Vec2::new(shift.0, shift.1));
+        let (w, h) = self.size;
+        let mut made = 0u64;
+        let blank = Raster::new(1, 1);
+        let items = self
+            .items
+            .iter()
+            .map(|laid| match laid {
+                Laid::Picture { part, vector } => {
+                    let matrix = if shifted { snapped(part.matrix).then(nudge) } else { part.matrix };
+                    match vector {
+                        // drawn again where it shows (as the processor draws a vector layer moved)
+                        Some((art, source)) if !is_identity(matrix) => {
+                            let drawn = art.mapped(matrix).render(w, h);
+                            made += drawn.painted_bytes();
+                            Layered::One(NestedPart {
+                                id: picture_id(*source, REDRAWN, &drawn),
+                                pixels: drawn,
+                                nested: None,
+                                matrix: Affine::IDENTITY,
+                                ..part.clone()
+                            })
+                        }
+                        // (shifted, placed exactly; else a move alone to whole pixels, as placing
+                        // does it)
+                        _ => Layered::One(NestedPart {
+                            matrix: if shifted { matrix } else { snapped(matrix) },
+                            ..part.clone()
+                        }),
+                    }
+                }
+                Laid::Group { frame, blend } => Layered::One(NestedPart {
+                    id: frame.key | crate::nested::NESTED_BIT,
+                    pixels: blank.clone(),
+                    nested: Some(frame.clone()),
+                    opacity: 1.0,
+                    blend: *blend,
+                    matrix: if shifted { nudge } else { Affine::IDENTITY },
+                }),
+            })
+            .collect();
+        Arc::new(Nested::new(SMOOTHING_PASS, self.frame, self.size, self.fill, items, made))
+    }
+}
+
+/// Frame `frame` of `clip` (a canvas of `canvas` pixels) smoothed as [`frame_smoothed`] smooths it,
+/// laid out for the GPU: each of `aa`'s passes (see [`jitters`]) a frame of its own of the export's
+/// size, laid as the processor draws that pass (see [`SmoothingLayout::pass`]), the paper filling
+/// it. Effects worked on within `cap` pixels a side, bones matched by `ids`. None where the
+/// processor draws it once (one pass, or nothing moved unless always smoothed) or the GPU doesn't
+/// draw it this way: another size than its canvas's (or its camera's), or Nearest resampling.
+#[allow(clippy::too_many_arguments)]
+pub fn smoothing_layout(
+    clip: &Clip,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    cap: u32,
+    aa: Antialiasing,
+) -> Option<SmoothingLayout> {
+    let mut fx = EffectCache::default();
+    fx.update(clip, frame, cap, ids);
+    layout_with(clip, &fx, frame, canvas, (width, height), resampling, aa)
+}
+
+/// What an export makes of a frame to smooth (see [`smoothing`]).
+#[derive(Debug)]
+pub enum Smoothing {
+    /// Its passes laid out for the GPU.
+    Passes(SmoothingLayout),
+    /// The frame drawn here as the processor draws it: once (nothing moved), or smoothed where
+    /// the GPU doesn't draw it so.
+    Drawn(Vec<u8>),
+}
+
+/// Frame `frame` of `clip` to be smoothed as [`frame_smoothed`] smooths it: its passes laid out
+/// for the GPU (see [`smoothing_layout`]), else drawn here as [`frame_smoothed`] draws it; its
+/// effects worked out once either way.
+#[allow(clippy::too_many_arguments)]
+pub fn smoothing(
+    clip: &Clip,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    cap: u32,
+    aa: Antialiasing,
+) -> Smoothing {
+    let mut fx = EffectCache::default();
+    fx.update(clip, frame, cap, ids);
+    match layout_with(clip, &fx, frame, canvas, (width, height), resampling, aa) {
+        Some(layout) => Smoothing::Passes(layout),
+        None => Smoothing::Drawn(smoothed_with(clip, &fx, frame, canvas, width, height, resampling, aa)),
+    }
+}
+
+/// [`smoothing_layout`] with the frame's effects worked out (`fx`).
+fn layout_with(
+    clip: &Clip,
+    fx: &EffectCache,
+    frame: u32,
+    canvas: (u32, u32),
+    (width, height): (u32, u32),
+    resampling: Resampling,
+    aa: Antialiasing,
+) -> Option<SmoothingLayout> {
+    if aa.passes <= 1 || resampling != Resampling::Standard {
+        return None;
+    }
+    let (w, h) = (width.max(1), height.max(1));
+    let page = canvas;
+    let (canvas, view, camera) =
+        match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
+            Some((size, view)) => (size, view, true),
+            None => (canvas, Affine::IDENTITY, false),
+        };
+    if canvas != (w, h) {
+        return None;
+    }
+    let paper = clip.paper_colour_at(frame).premultiplied_bytes();
+    let paper_page = clip.background_visible && camera && !clip.background_infinite;
+    let fill = (clip.background_visible && !paper_page).then_some(paper);
+    let sheet = paper_page.then(|| {
+        let (pw, ph) = (page.0.max(1), page.1.max(1));
+        let mut sheet = Raster::new(pw, ph);
+        sheet.paste(0, 0, pw, ph, &paper.repeat(pw as usize * ph as usize));
+        sheet
+    });
+    let found = parts(clip, frame, fx, view);
+    // (as the processor's first drawing tells: a picture moved, turned or scaled, the camera's
+    // page among them)
+    let moved = sheet.is_some() && !is_identity(view) || found.iter().any(holds_moved);
+    if !(aa.always || moved) {
+        return None;
+    }
+    let laid = |p: &Part<'_>, matrix: Affine| NestedPart {
+        id: picture_id(p.source.0, p.source.1, p.pixels),
+        pixels: p.pixels.clone(),
+        nested: p.nested.cloned(),
+        opacity: p.opacity,
+        blend: p.blend,
+        matrix,
+    };
+    let picture =
+        |p: &Part<'_>| Laid::Picture { part: laid(p, p.matrix), vector: p.vector.map(|art| (art.clone(), p.source.0)) };
+    let mut items = Vec::new();
+    if let Some(sheet) = &sheet {
+        items.push(picture(&Part { matrix: view, ..plain(sheet, (0, SHEET)) }));
+    }
+    for item in &found {
+        // a group laid together once, as every pass lays it (its pictures where they show), its
+        // own mode left for when it is laid
+        let (inner, blend) = match item {
+            Layered::One(p) => {
+                items.push(picture(p));
+                continue;
+            }
+            Layered::Masked { base, show_base, inverted, members, blend } => {
+                let mut place = |p: &Part<'_>| laid(p, snapped(p.matrix));
+                let base = base.iter().map(|i| i.map(&mut place)).collect();
+                let members = members.iter().map(|i| i.map(&mut place)).collect();
+                let inner = Layered::Masked {
+                    base,
+                    show_base: *show_base,
+                    inverted: *inverted,
+                    members,
+                    blend: BlendMode::Normal,
+                };
+                (inner, *blend)
+            }
+            Layered::Group { items: grouped, opacity, blend, tint } => {
+                let mut place = |p: &Part<'_>| laid(p, snapped(p.matrix));
+                let grouped = grouped.iter().map(|i| i.map(&mut place)).collect();
+                (Layered::Group { items: grouped, opacity: *opacity, blend: BlendMode::Normal, tint: *tint }, *blend)
+            }
+        };
+        let frame = Arc::new(Nested::new(SMOOTHING_GROUP, frame, (w, h), None, vec![inner], 0));
+        items.push(Laid::Group { frame, blend });
+    }
+    Some(SmoothingLayout { frame, size: (w, h), fill, shifts: jitters(aa.passes), items })
+}
+
 impl<'a> Part<'a> {
     /// It, with `from`'s opacity and mode.
     fn with(self, from: &Part<'_>) -> Part<'a> {
@@ -508,14 +747,29 @@ pub fn frame_smoothed(
 ) -> Vec<u8> {
     let mut fx = EffectCache::default();
     fx.update(clip, frame, cap, ids);
-    let (first, moved) = draw_once(clip, &fx, frame, canvas, width, height, resampling, (0.0, 0.0));
+    smoothed_with(clip, &fx, frame, canvas, width, height, resampling, aa)
+}
+
+/// [`frame_smoothed`] with the frame's effects worked out (`fx`).
+#[allow(clippy::too_many_arguments)]
+fn smoothed_with(
+    clip: &Clip,
+    fx: &EffectCache,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    resampling: Resampling,
+    aa: Antialiasing,
+) -> Vec<u8> {
+    let (first, moved) = draw_once(clip, fx, frame, canvas, width, height, resampling, (0.0, 0.0));
     if aa.passes <= 1 || !(aa.always || moved) {
         return first;
     }
     let mut sum: Vec<u32> = first.iter().map(|v| u32::from(*v)).collect();
     let shifts = jitters(aa.passes);
     for &shift in shifts.iter().skip(1) {
-        let (more, _) = draw_once(clip, &fx, frame, canvas, width, height, resampling, shift);
+        let (more, _) = draw_once(clip, fx, frame, canvas, width, height, resampling, shift);
         for (s, v) in sum.iter_mut().zip(&more) {
             *s += u32::from(*v);
         }

@@ -308,20 +308,18 @@ impl Editor {
             .collect()
     }
 
-    /// Project file `bytes` taken into the open project whole (see [`tooncraft_engine::merge`]),
-    /// its folders and loose items into the Library's open folder: one undo step. What came in;
-    /// why not when the file can't be read as a project.
-    pub(crate) fn import_project_file(&mut self, bytes: &[u8]) -> Result<tooncraft_engine::merge::Merged, String> {
-        let opened = tooncraft_engine::projfile::read(bytes)
-            .map_err(|_| crate::library_import::UNREADABLE_PROJECT.to_owned())?;
+    /// Project `read` (from a project file: see `media_import`) taken into the open project whole
+    /// (see [`tooncraft_engine::merge`]), its folders and loose items into the Library's open
+    /// folder: one undo step. What came in.
+    pub(crate) fn import_project(&mut self, read: Project) -> tooncraft_engine::merge::Merged {
         let (into, now) = (self.open_folder(), crate::unix_now_ms());
         let mut merged = tooncraft_engine::merge::Merged::default();
         self.step(Step::Import, |e| {
-            merged = e.project.merge(opened.project, into, now);
+            merged = e.project.merge(read, into, now);
             true
         });
         self.forget_symbol_pictures();
-        Ok(merged)
+        merged
     }
 
     /// The folder open in the Library: the last one opened, while it is there (else the root).
@@ -399,7 +397,7 @@ impl Editor {
                     width: s.width,
                     height: s.height,
                     selected: st.checked.contains(&c),
-                    version: self.revision,
+                    version: self.clip_version(c),
                 }),
                 FolderItem::Kept(u) => self.media_named(&u).map(|(id, name, _)| {
                     let video = self.project.video(id);
@@ -993,6 +991,17 @@ impl Editor {
             }
             any
         })
+    }
+
+    /// Changes whenever clip `id`'s picture may: whenever any symbol clip changes (one clip shows
+    /// others), or the videos or the file's ids do; a stroke in a scene leaves it.
+    pub(crate) fn clip_version(&self, id: Id) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (id, self.project.symbols.stamp()).hash(&mut h);
+        self.project.videos.iter().map(|v| (v.id, v.bytes.len())).for_each(|v| v.hash(&mut h));
+        self.project.file.project.hash(&mut h);
+        h.finish()
     }
 
     /// Clip `id`'s picture cut to fill `width` × `height` pixels (premultiplied RGBA).

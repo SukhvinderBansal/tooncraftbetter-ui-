@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::ui::{looks, theme};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use tooncraft_core::pictures::PictureKey;
 use tooncraft_core::projects as pj;
 use tooncraft_core::{
     ClipAction, ClipAddItem, ClipLibraryItem, ClipLibraryView, ImportFor, ImportPath, LibraryDropTarget,
@@ -38,7 +39,9 @@ pub struct ClipLibraryUi {
     scroll: f32,
     /// A press closed a popover: until it is let go, it reaches nothing under it.
     swallow: bool,
-    thumbs: HashMap<u64, (u64, [u32; 2], egui::TextureHandle)>,
+    /// The clips' pictures as the core made them (away from this thread): each one's version and
+    /// size, and the picture (none: nothing shows).
+    thumbs: HashMap<u64, (u64, [u32; 2], Option<egui::TextureHandle>)>,
     /// Where the cells and the back button lay on the last frame, for a drag's target.
     cells: Vec<(Rect, u64)>,
     back: Option<Rect>,
@@ -401,17 +404,25 @@ fn thumbnail(
     ppp: f32,
 ) -> Option<egui::TextureHandle> {
     let size = [(rect.width() * ppp).round().max(1.0) as u32, (rect.height() * ppp).round().max(1.0) as u32];
-    if let Some((version, made, tex)) = st.thumbs.get(&item.id)
-        && *version == item.version
-        && *made == size
-    {
-        return Some(tex.clone());
+    // those made since (a big rig's picture takes long: made away from this thread)
+    for m in session.take_clip_pictures() {
+        if let PictureKey::Clip { clip, width, height } = m.key {
+            let tex = m.picture.as_ref().map(|t| {
+                let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+                ui.ctx().load_texture(format!("clip {clip}"), image, egui::TextureOptions::LINEAR)
+            });
+            st.thumbs.insert(clip, (m.version, [width, height], tex));
+        }
     }
-    let t = session.clip_thumbnail(item.id, size[0], size[1])?;
-    let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-    let tex = ui.ctx().load_texture(format!("clip {}", item.id), image, egui::TextureOptions::LINEAR);
-    st.thumbs.insert(item.id, (item.version, size, tex.clone()));
-    Some(tex)
+    if session.clip_pictures_pending() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    let had = st.thumbs.get(&item.id);
+    if had.is_none_or(|(version, made, _)| *version != item.version || *made != size) {
+        session.want_picture(PictureKey::Clip { clip: item.id, width: size[0], height: size[1] }, item.version);
+    }
+    // (the one it had shows meanwhile)
+    had.and_then(|(_, _, tex)| tex.clone())
 }
 
 /// Paints a clip's picture in `rect` (on white, its corners rounded).

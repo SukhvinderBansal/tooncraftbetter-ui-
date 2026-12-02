@@ -271,6 +271,9 @@ pub struct SymbolPictures {
     /// The symbol clip open for drawing in, as it shows inside itself (nothing): what symbol layers
     /// showing it find in its place while its frame is made (see [`Project::show_symbols`]).
     open: Option<Symbol>,
+    /// The most bytes of frames kept, any let go past it (a picture made once, for a thumbnail:
+    /// none is needed again once it is drawn into what holds it); none: as [`FRAMES_MOST`] says.
+    most: Option<u64>,
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
@@ -298,6 +301,12 @@ impl SymbolPictures {
     /// None drawn yet, for a project whose objects `ids` names.
     pub fn of(ids: &FileIds) -> SymbolPictures {
         SymbolPictures { ids: ids.clone(), ..SymbolPictures::default() }
+    }
+
+    /// These, keeping frames drawn within `bytes`, any let go past it (see
+    /// [`SymbolPictures::most`]).
+    pub fn within(self, bytes: u64) -> SymbolPictures {
+        SymbolPictures { most: Some(bytes), ..self }
     }
 
     /// Forgets every picture (what symbols hold has changed, or the layers' pictures were put
@@ -381,8 +390,12 @@ impl SymbolPictures {
         }
         self.frames_bytes += bytes;
         self.frames_peak = self.frames_peak.max(self.frames_bytes);
-        if self.frames_bytes > FRAMES_MOST {
-            self.let_go_down_to(FRAMES_MOST, true);
+        match self.most {
+            // (each frame made goes to its holder as a copy sharing its tiles: letting it go here
+            // costs only drawing it again should another holder show it)
+            Some(most) if self.frames_bytes > most => self.let_go_down_to(most, false),
+            _ if self.frames_bytes > FRAMES_MOST => self.let_go_down_to(FRAMES_MOST, true),
+            _ => {}
         }
     }
 
@@ -1125,6 +1138,14 @@ impl Project {
     pub fn with_symbols_at(&self, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Clip {
         let mut c = clip.clone();
         show_symbols(&self.symbols, &mut c, frame, canvas, &mut self.waiting_pictures());
+        c
+    }
+
+    /// As [`Project::with_symbols_at`], the frames drawn on the way kept within `bytes` (a
+    /// thumbnail made on a device short of memory).
+    pub fn with_symbols_within(&self, clip: &Clip, frame: u32, canvas: (u32, u32), bytes: u64) -> Clip {
+        let mut c = clip.clone();
+        show_symbols(&self.symbols, &mut c, frame, canvas, &mut self.waiting_pictures().within(bytes));
         c
     }
 

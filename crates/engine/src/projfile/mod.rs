@@ -362,6 +362,17 @@ pub fn symbol_thumbnail(project: &Project, id: crate::project::Id) -> Option<(u3
     symbol_thumbnail_at(project, id, frame)
 }
 
+/// As [`symbol_thumbnail`], the symbols' frames drawn on the way kept within `bytes` (the same
+/// picture, made within less memory: each frame dropped once it is drawn into its holder).
+pub fn symbol_thumbnail_within(project: &Project, id: crate::project::Id, bytes: u64) -> Option<(u32, u32, Vec<u8>)> {
+    let s = project.symbol(id)?;
+    let size = (s.width, s.height);
+    let (w, h) = write::thumbnail_size(size.0, size.1);
+    let frame = s.clip.thumbnail_frame.max(1);
+    let shown = project.with_symbols_within(&s.clip, frame, size, bytes);
+    Some((w, h, write::render_frame_on(&shown, &project.file, size, frame, w, h)))
+}
+
 /// As [`symbol_thumbnail`], at clip frame `frame` (from 1).
 pub fn symbol_thumbnail_at(project: &Project, id: crate::project::Id, frame: u32) -> Option<(u32, u32, Vec<u8>)> {
     let s = project.symbol(id)?;

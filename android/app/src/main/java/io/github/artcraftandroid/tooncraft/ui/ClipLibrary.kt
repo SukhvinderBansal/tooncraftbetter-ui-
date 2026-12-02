@@ -32,6 +32,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +79,9 @@ import io.github.artcraftandroid.tooncraft.core.ImportPath
 import io.github.artcraftandroid.tooncraft.core.LibraryDropTarget
 import io.github.artcraftandroid.tooncraft.core.LibraryItemKind
 import io.github.artcraftandroid.tooncraft.core.LibraryTab
+import io.github.artcraftandroid.tooncraft.core.MadePicture
+import io.github.artcraftandroid.tooncraft.core.PictureKey
+import io.github.artcraftandroid.tooncraft.core.keptPictures
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SortOrder
@@ -95,20 +100,50 @@ import io.github.artcraftandroid.tooncraft.core.newFolderName
 import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
 import java.nio.ByteBuffer
+import kotlinx.coroutines.delay
 
 /** The Library's popovers. */
 private enum class ClipPop { VIEW, ADD }
 
-/** The clips' pictures, made once per version and size. */
+/**
+ * The clips' pictures. The core makes them away from this thread (a big rig's takes long): a cell
+ * on the screen lacking its picture (or showing an older one) asks for it and shows what it had
+ * meanwhile; [keep] takes those made. Kept by clip, the least recently drawn let go past the
+ * core's bound.
+ */
 private class ClipThumbs {
-    private val kept = HashMap<ULong, Triple<ULong, Pair<Int, Int>, ImageBitmap>>()
+    /** Moves on as pictures come: the cells read it, so they draw again. */
+    var arrived by mutableIntStateOf(0)
 
-    fun get(s: Session, item: ClipLibraryItem, w: Int, h: Int): ImageBitmap? {
-        kept[item.id]?.let { (version, size, image) -> if (version == item.version && size == (w to h)) return image }
-        val t = s.clipThumbnail(item.id, w.coerceAtLeast(1).toUInt(), h.coerceAtLeast(1).toUInt()) ?: return null
-        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
-        return bitmap.asImageBitmap().also { kept[item.id] = Triple(item.version, w to h, it) }
+    private val kept = object : LinkedHashMap<ULong, Triple<ULong, Pair<Int, Int>, ImageBitmap?>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ULong, Triple<ULong, Pair<Int, Int>, ImageBitmap?>>) =
+            size > keptPictures().toInt()
+    }
+
+    /** Clip [item]'s picture as kept; asked for when [shown] (on the screen) and missing or old. */
+    fun get(s: Session, item: ClipLibraryItem, w: Int, h: Int, shown: Boolean): ImageBitmap? {
+        if (arrived < 0) return null
+        val had = kept[item.id]
+        val size = w.coerceAtLeast(1) to h.coerceAtLeast(1)
+        if (shown && (had == null || had.first != item.version || had.second != size)) {
+            s.wantPicture(PictureKey.Clip(item.id, size.first.toUInt(), size.second.toUInt()), item.version)
+        }
+        return had?.third
+    }
+
+    /** Keeps the pictures the core made. */
+    fun keep(made: List<MadePicture>) {
+        if (made.isEmpty()) return
+        for (m in made) {
+            val key = m.key as? PictureKey.Clip ?: continue
+            val image = m.picture?.let { t ->
+                val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+                bitmap.asImageBitmap()
+            }
+            kept[key.clip] = Triple(m.version, key.width.toInt() to key.height.toInt(), image)
+        }
+        arrived++
     }
 }
 
@@ -186,6 +221,13 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     val lz = remember { librarySizes() }
     val view = remember(vm.version) { s.clipLibrary() }
     val thumbs = remember { ClipThumbs() }
+    // the pictures the core makes, taken as they come
+    LaunchedEffect(s) {
+        while (true) {
+            thumbs.keep(s.takeClipPictures())
+            delay(if (s.clipPicturesPending()) 16L else 100L)
+        }
+    }
     var pull by remember { mutableFloatStateOf(0f) }
     var popover by remember { mutableStateOf<ClipPop?>(null) }
     var form by remember { mutableStateOf<ProjectConfig?>(null) }
@@ -233,6 +275,12 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
         ViewMode.LIST -> view.items.size * z.listRow
     }
     val density = LocalDensity.current.density
+    // the cells whose pictures are asked for: those on the screen, and half a screen round them
+    // (read in steps of half a screen, so a scroll doesn't draw every cell again)
+    val areaH = (h - areaTop - barH).coerceAtLeast(1f)
+    val step by remember(areaH, density) { derivedStateOf { (scroll.value / density / (areaH / 2f)).toInt() } }
+    val shownTop = (step - 1) * areaH / 2f
+    val shownBottom = shownTop + areaH * 2f
     // what lies under a point on the screen: a cell, the back button, the cells' ground or nothing
     val targetAt = rememberUpdatedState { at: Offset ->
         val areaBottom = h - barH
@@ -315,9 +363,14 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
                     ViewMode.GRID -> {
                         val x = z.inset + (i % columns) * (grid.cellWidth + grid.gap)
                         val y = z.gridTop - z.listTop + (i / columns) * grid.pitch
-                        ClipCell(s, vm, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, renaming, blocked, onRename = { renaming = it }, onClose = onClose)
+                        val shown = y + grid.pitch >= shownTop && y <= shownBottom
+                        ClipCell(s, vm, thumbs, view, item, x, y, grid.cellWidth, grid.thumbHeight, shown, renaming, blocked, onRename = { renaming = it }, onClose = onClose)
                     }
-                    ViewMode.LIST -> ClipRow(s, vm, thumbs, view, item, i * z.listRow, w, renaming, blocked, onRename = { renaming = it }, onClose = onClose)
+                    ViewMode.LIST -> {
+                        val y = i * z.listRow
+                        val shown = y + z.listRow >= shownTop && y <= shownBottom
+                        ClipRow(s, vm, thumbs, view, item, y, w, shown, renaming, blocked, onRename = { renaming = it }, onClose = onClose)
+                    }
                 }
             }
         }
@@ -446,7 +499,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
             val f = side / maxOf(first.width, first.height).toFloat()
             first.width.toFloat() * f to first.height.toFloat() * f
         }
-        ClipPicture(s, thumbs, first, at.x - pw / 2f, at.y - ph / 2f, pw, ph, false)
+        ClipPicture(s, thumbs, first, at.x - pw / 2f, at.y - ph / 2f, pw, ph, true, false)
         if (view.dragging.size > 1) {
             Box(
                 Modifier.offset((at.x + pw / 2f - 11f).dp, (at.y - ph / 2f - 11f).dp).size(22.dp)
@@ -503,6 +556,7 @@ private fun ClipPicture(
     y: Float,
     w: Float,
     h: Float,
+    shown: Boolean,
     selected: Boolean,
     dropAlpha: Float? = null,
 ) {
@@ -539,7 +593,7 @@ private fun ClipPicture(
     }
     val density = LocalDensity.current.density
     val (pw, ph) = (w * density).toInt() to (h * density).toInt()
-    val image = remember(item.id, item.version, pw, ph) { thumbs.get(s, item, pw, ph) }
+    val image = thumbs.get(s, item, pw, ph, shown)
     Canvas(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).clip(shape).background(Color.White)) {
         image?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
     }
@@ -636,6 +690,7 @@ private fun ClipCell(
     y: Float,
     cellW: Float,
     thumbH: Float,
+    shown: Boolean,
     renaming: Pair<ULong, String>?,
     blocked: Boolean,
     onRename: (Pair<ULong, String>?) -> Unit,
@@ -649,7 +704,7 @@ private fun ClipCell(
     val tw = frame.getOrElse(1) { cellW }
     Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).clipPress(s, vm, item, blocked, onClose))
     val dropAlpha = if (view.dropTarget == item.id) view.dropAlpha else null
-    ClipPicture(s, thumbs, item, tx, y, tw, thumbH, view.selecting && item.selected && !folder, dropAlpha)
+    ClipPicture(s, thumbs, item, tx, y, tw, thumbH, shown, view.selecting && item.selected && !folder, dropAlpha)
     if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
     val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
     val dx = x + desc.getOrElse(0) { 0f }
@@ -667,6 +722,7 @@ private fun ClipRow(
     item: ClipLibraryItem,
     y: Float,
     w: Float,
+    shown: Boolean,
     renaming: Pair<ULong, String>?,
     blocked: Boolean,
     onRename: (Pair<ULong, String>?) -> Unit,
@@ -677,7 +733,7 @@ private fun ClipRow(
     Box(Modifier.offset(0.dp, y.dp).size((z.listTextX - 4f).dp, z.listRow.dp).clipPress(s, vm, item, blocked, onClose))
     val tx = z.listThumbX
     val ty = y + z.listThumbY
-    ClipPicture(s, thumbs, item, tx, ty, z.listThumb, z.listThumb, false, if (view.dropTarget == item.id) view.dropAlpha else null)
+    ClipPicture(s, thumbs, item, tx, ty, z.listThumb, z.listThumb, shown, false, if (view.dropTarget == item.id) view.dropAlpha else null)
     if (view.selecting) CheckCircle(tx + z.listThumb / 2f, ty + z.listThumb / 2f, item.selected)
     ClipName(s, vm, item, z.listTextX, y + z.listNameMid - z.nameHeight / 2f, w - z.listTextX - z.inset, renaming, !blocked && !view.selecting, onRename)
     TextAt(z.listTextX, y + z.listDetailMid, item.detail, z.detailSize, rgb(k.detail), width = w - z.listTextX - z.inset)

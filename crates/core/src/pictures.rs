@@ -1,4 +1,4 @@
-//! The timeline's pictures, made one at a time away from the interface's thread.
+//! The timeline's and the Library's pictures, made one at a time away from the interface's thread.
 //!
 //! The interfaces keep the pictures they show, a bounded number of them ([`KEPT_PICTURES`], the
 //! least recently shown let go first). A cell whose picture is missing, or older than what it
@@ -6,12 +6,14 @@
 //! worker makes the pictures asked for one at a time, the latest asked for first, from a copy of
 //! what they show (the session is held only while that is copied). It waits while the animation
 //! plays, and lets go of what was asked for long ago (a cell scrolled away). [`Session::take_pictures`]
-//! hands over those made.
+//! hands over those made for the timeline, [`Session::take_clip_pictures`] the Library's (its
+//! clips' pictures: a big rig's take long, so the Library asks for its cells' as they show and
+//! opens at once).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tooncraft_engine::project::{Clip, Drawing};
+use tooncraft_engine::project::{Clip, Drawing, Project};
 
 use crate::{Session, Shared, Thumbnail};
 
@@ -37,7 +39,20 @@ pub enum PictureKey {
     Drawing { row: u32, drawing: u64, frame: u32 },
     /// What row `row`'s group of rows shows at frame `frame`.
     Group { row: u32, frame: u32 },
+    /// The Library's picture of clip `clip`, cut to fill `width` × `height` pixels.
+    Clip { clip: u64, width: u32, height: u32 },
 }
+
+impl PictureKey {
+    /// Whether it is one of the Library's pictures.
+    fn is_clip(&self) -> bool {
+        matches!(self, PictureKey::Clip { .. })
+    }
+}
+
+/// The most bytes of symbols' frames a Library picture keeps while it is made (each let go once
+/// drawn into what holds it): a big rig's picture made within a tablet's memory.
+pub const CLIP_PICTURE_FRAMES: u64 = 32 << 20;
 
 /// A picture made: which, the version it was asked for at, and the picture (none: nothing shows).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -73,6 +88,14 @@ impl Pictures {
         }
     }
 
+    /// Whether pictures of the Library's (`clips`) or the timeline's are asked for, being made or
+    /// made and not yet taken.
+    fn pending(&self, clips: bool) -> bool {
+        self.wanted.iter().any(|(k, _)| k.is_clip() == clips)
+            || self.making.is_some_and(|(k, _)| k.is_clip() == clips)
+            || self.made.iter().any(|m| m.key.is_clip() == clips)
+    }
+
     fn done(&mut self, made: MadePicture) {
         self.making = None;
         self.count += 1;
@@ -89,6 +112,8 @@ impl Pictures {
 enum Source {
     Drawing(Drawing, u32),
     Group(Box<Clip>, usize, u32),
+    /// The project's symbol clips (shared, not copied), clip `id` and the size to fill.
+    Clip(Box<Project>, u64, (u32, u32)),
 }
 
 impl Source {
@@ -96,6 +121,12 @@ impl Source {
         let (width, height, pixels) = match self {
             Source::Drawing(d, frame) => tooncraft_engine::thumbnail::drawing_picture(d, *frame)?,
             Source::Group(clip, row, frame) => tooncraft_engine::thumbnail::group_picture(clip, *row, *frame)?,
+            Source::Clip(project, id, (w, h)) => {
+                let (w, h) = ((*w).clamp(1, 2048), (*h).clamp(1, 2048));
+                let (sw, sh, rgba) =
+                    tooncraft_engine::projfile::symbol_thumbnail_within(project, *id, CLIP_PICTURE_FRAMES)?;
+                (w, h, crate::library::cover(sw, sh, &rgba, w, h))
+            }
         };
         Some(Thumbnail { width, height, pixels })
     }
@@ -137,6 +168,11 @@ fn work(shared: &Weak<Shared>) {
                 PictureKey::Group { row, frame } => {
                     clip.map(|c| Source::Group(Box::new(c.clone()), row as usize, frame))
                 }
+                // (no scene copied: the symbol clips are shared with the project)
+                PictureKey::Clip { clip, width, height } => {
+                    let p = &st.editor.project;
+                    p.symbol(clip).map(|_| Source::Clip(Box::new(p.frame_copy(usize::MAX)), clip, (width, height)))
+                }
             }
         };
         drop(sh);
@@ -167,15 +203,31 @@ impl Session {
         self.shared.pictures_wake.notify_one();
     }
 
-    /// The pictures made since the last call, to keep.
+    /// The timeline's pictures made since the last call, to keep.
     pub fn take_pictures(&self) -> Vec<MadePicture> {
-        std::mem::take(&mut self.shared.pictures.lock().made)
+        let mut q = self.shared.pictures.lock();
+        let (clips, others) = std::mem::take(&mut q.made).into_iter().partition(|m| m.key.is_clip());
+        q.made = clips;
+        others
     }
 
-    /// Whether pictures are asked for or made and not yet taken (the interface looks again soon).
+    /// The Library's pictures made since the last call (see [`PictureKey::Clip`]), to keep.
+    pub fn take_clip_pictures(&self) -> Vec<MadePicture> {
+        let mut q = self.shared.pictures.lock();
+        let (clips, others) = std::mem::take(&mut q.made).into_iter().partition(|m| m.key.is_clip());
+        q.made = others;
+        clips
+    }
+
+    /// Whether the timeline's pictures are asked for or made and not yet taken (the interface
+    /// looks again soon).
     pub fn pictures_pending(&self) -> bool {
-        let q = self.shared.pictures.lock();
-        !q.wanted.is_empty() || q.making.is_some() || !q.made.is_empty()
+        self.shared.pictures.lock().pending(false)
+    }
+
+    /// As [`Session::pictures_pending`], for the Library's pictures.
+    pub fn clip_pictures_pending(&self) -> bool {
+        self.shared.pictures.lock().pending(true)
     }
 }
 
@@ -270,6 +322,57 @@ mod tests {
         assert!(s.pictures_pending());
         s.play_pause();
         assert_eq!(take(&s, 1).len(), 1, "made once playback stops");
+    }
+
+    /// A clip's picture for the Library is made away from the caller (the ask returns at once), the
+    /// same picture the Library drew itself, and handed over apart from the timeline's: neither
+    /// takes the other's. A stroke in the scene leaves its version; a change to a symbol clip
+    /// moves it on.
+    #[test]
+    fn the_librarys_pictures_are_made_away_and_taken_apart_from_the_timelines() {
+        let s = Session::with_canvas(400, 300, 24);
+        s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        pen(&s, Phase::Down, 100.0, 100.0);
+        pen(&s, Phase::Move, 150.0, 120.0);
+        pen(&s, Phase::Up, 200.0, 100.0);
+        let id = s.with(|st| {
+            let e = &mut st.editor;
+            let d = e.current_drawing_id().unwrap();
+            assert!(e.create_symbol_from_drawing(0, d));
+            e.project.symbols[0].clip.id
+        });
+        s.open_clip_library();
+        let item = s.clip_library().items.into_iter().find(|i| i.id == id).unwrap();
+        let key = PictureKey::Clip { clip: id, width: 90, height: 60 };
+        let cell = s.timeline().rows[0].cells[0].clone();
+        let timeline_key = PictureKey::Drawing { row: 0, drawing: cell.id, frame: 0 };
+        let t = Instant::now();
+        s.want_picture(key, item.version);
+        s.want_picture(timeline_key, cell.version);
+        let asked = t.elapsed();
+        assert!(s.clip_pictures_pending());
+        let started = Instant::now();
+        let (mut clips, mut timeline) = (Vec::new(), Vec::new());
+        while (clips.is_empty() || timeline.is_empty()) && started.elapsed() < Duration::from_secs(10) {
+            timeline.extend(s.take_pictures());
+            clips.extend(s.take_clip_pictures());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(asked < Duration::from_millis(20), "{asked:?}");
+        assert_eq!(clips.len(), 1);
+        assert!(timeline.iter().all(|m| !m.key.is_clip()));
+        assert_eq!((clips[0].key, clips[0].version), (key, item.version));
+        assert_eq!(clips[0].picture, s.clip_thumbnail(id, 90, 60));
+        assert!(clips[0].picture.as_ref().is_some_and(|p| p.pixels.iter().any(|v| *v < 255)));
+        assert!(!s.clip_pictures_pending());
+        // a stroke in the scene: the same version; a change inside the clip: another
+        pen(&s, Phase::Down, 120.0, 140.0);
+        pen(&s, Phase::Up, 160.0, 150.0);
+        let after = s.clip_library().items.into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(after.version, item.version);
+        s.with(|st| st.editor.project.symbols[0].clip.name = "Walk".into());
+        let renamed = s.clip_library().items.into_iter().find(|i| i.id == id).unwrap();
+        assert_ne!(renamed.version, item.version);
     }
 
     #[test]

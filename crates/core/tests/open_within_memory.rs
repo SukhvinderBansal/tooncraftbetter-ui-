@@ -371,4 +371,129 @@ mod open_within_memory {
         println!("refused: {}", too_big.unwrap_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The project file `TC_LIBRARY_PACK` (else `TC_BIG_PROJECT`) names (a tester's own, kept
+    /// outside the repository) imported into the Library of a new project, as the tester's tablet would, the interface
+    /// asking for what is done every 16 ms as it does: none of its asks waits long (the file is
+    /// read on the import's thread), the Library lists its clips at once, and the pictures of the
+    /// first screenful of cells (asked for at once, made away from the interface's thread) come
+    /// within the tablet's memory. `TC_LIBRARY_PACK=… cargo test -p tooncraft-core --test
+    /// open_within_memory -- --ignored --nocapture into_the_library`.
+    #[test]
+    #[ignore]
+    fn the_named_project_goes_into_the_library_without_holding_up_the_interface() {
+        use tooncraft_core::pictures::PictureKey;
+        use tooncraft_core::{ImportFor, ImportPath, LibraryItemKind};
+        let Ok(path) = std::env::var("TC_LIBRARY_PACK").or_else(|_| std::env::var("TC_BIG_PROJECT")) else { return };
+        let s = Session::new();
+        s.set_memory(TOTAL, FREE, APP);
+        s.set_viewport(1280.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        // before: the file was read on the interface's thread when the import ended
+        let bytes = std::fs::read(&path).unwrap();
+        let reading = Instant::now();
+        let read = projfile::read(&bytes).unwrap();
+        let read_took = reading.elapsed();
+        drop((read, bytes));
+        println!("reading the file (what the interface's thread waited for before): {} ms", read_took.as_millis());
+        let base = peak_from_here();
+        let started = Instant::now();
+        assert!(s.start_import(ImportFor::Library, vec![ImportPath { name: "big.tsproj".into(), path }]));
+        // the interface's thread: asks each frame, each ask timed
+        let (mut longest, mut report) = (Duration::ZERO, None);
+        while report.is_none() && started.elapsed() < Duration::from_secs(600) {
+            let asked = Instant::now();
+            report = s.import_done();
+            longest = longest.max(asked.elapsed());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let report = report.expect("the import ended");
+        let took = started.elapsed();
+        let imported_peak = PEAK.load(Ordering::Relaxed);
+        println!(
+            "imported in {:.1} s: {} clips, {} videos, {} sounds; the longest ask of the interface's thread {} ms; \
+             memory {:.0} MB more at most",
+            took.as_secs_f64(),
+            report.clips,
+            report.videos,
+            report.sounds,
+            longest.as_millis(),
+            mb(imported_peak.saturating_sub(base))
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        // the canvas drawn a few times after: the session held as briefly as before the import
+        if let Ok(gpu) = tooncraft_gpu::Gpu::headless() {
+            let format = tooncraft_gpu::wgpu::TextureFormat::Rgba8Unorm;
+            let target = gpu.device.create_texture(&tooncraft_gpu::wgpu::TextureDescriptor {
+                label: Some("screen"),
+                size: tooncraft_gpu::wgpu::Extent3d { width: 1280, height: 800, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: tooncraft_gpu::wgpu::TextureDimension::D2,
+                format,
+                usage: tooncraft_gpu::wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = target.create_view(&tooncraft_gpu::wgpu::TextureViewDescriptor::default());
+            let mut r = tooncraft_gpu::Renderer::new(&gpu.device, format);
+            let mut held: Vec<f64> = (0..10)
+                .map(|i| {
+                    s.move_view(640.0, 400.0, 3.0 * i as f32, 0.0, 1.0, 0.0);
+                    let commands = s.render(&mut r, &gpu.device, &gpu.queue, &view, (1280, 800));
+                    gpu.queue.submit([commands]);
+                    s.last_frame_times().held.as_secs_f64() * 1000.0
+                })
+                .collect();
+            held.sort_by(f64::total_cmp);
+            println!(
+                "after the import, the canvas drawn 10 times: the session held {:.1} ms (median), {:.1} ms at most",
+                held[5], held[9]
+            );
+        }
+        // the Library: listed at once
+        s.open_clip_library();
+        let listed = Instant::now();
+        let view = s.clip_library();
+        let list_took = listed.elapsed();
+        let clips: Vec<_> = view.items.iter().filter(|i| i.kind == LibraryItemKind::Clip).collect();
+        // its first screenful's pictures asked for, the asks timed
+        let peak_before = peak_from_here();
+        let asked = Instant::now();
+        let first: Vec<_> = clips.iter().take(24).collect();
+        for item in &first {
+            s.want_picture(PictureKey::Clip { clip: item.id, width: 200, height: 120 }, item.version);
+        }
+        let ask_took = asked.elapsed();
+        let mut got = 0;
+        let made = Instant::now();
+        while got < first.len() && made.elapsed() < Duration::from_secs(600) {
+            got += s.take_clip_pictures().len();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pictures_peak = PEAK.load(Ordering::Relaxed);
+        println!(
+            "the Library listed {} items ({} clips) in {} ms; {} pictures asked for in {} µs, made in {:.1} s away \
+             from the caller, memory {:.0} MB more at most while made (now {:.0} MB held)",
+            view.items.len(),
+            clips.len(),
+            list_took.as_millis(),
+            first.len(),
+            ask_took.as_micros(),
+            made.elapsed().as_secs_f64(),
+            mb(pictures_peak.saturating_sub(peak_before)),
+            mb(HELD.load(Ordering::Relaxed))
+        );
+        assert_eq!(got, first.len());
+        // before: each cell's picture drawn on the interface's thread as the Library drew it
+        let drawing = Instant::now();
+        for item in first.iter().skip(12) {
+            let _ = s.clip_thumbnail(item.id, 200, 120);
+        }
+        println!(
+            "before: 12 of those pictures drawn on the interface's thread in {:.1} s",
+            drawing.elapsed().as_secs_f64()
+        );
+        assert!(longest < Duration::from_millis(500), "the interface waited {longest:?}");
+        assert!(list_took < Duration::from_millis(500), "{list_took:?}");
+        assert!(ask_took < Duration::from_millis(50), "{ask_took:?}");
+    }
 }

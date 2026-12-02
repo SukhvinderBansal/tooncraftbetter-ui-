@@ -152,7 +152,9 @@ pub(crate) enum Taken {
     Brushes(String, Vec<u8>),
     Palette(Vec<u8>),
     Psd(String, Vec<u8>),
-    Project(String, Vec<u8>),
+    /// A project file, read on the import's thread (a big one takes seconds): only taken in on
+    /// the interface's.
+    Project(Box<tooncraft_engine::project::Project>),
     /// An SVG file (its shapes go in as path layers).
     Svg(String, Vec<u8>),
 }
@@ -253,8 +255,16 @@ fn take(
     }
     if target == ImportFor::Library && end == crate::library_import::PROJECT_ENDING {
         nested(IMPORTING_PROJECT);
-        let bytes = read_file(job, &f.path, base, share)?;
-        return Ok(Taken::Project(f.name.clone(), bytes));
+        let bytes = read_file(job, &f.path, base, share * 0.5)?;
+        // read here, away from the interface's thread, which then only takes it in
+        let opened = tooncraft_engine::projfile::read(&bytes)
+            .map_err(|_| crate::library_import::UNREADABLE_PROJECT.to_owned())?;
+        drop(bytes);
+        if job.cancelled() {
+            return Err(String::new());
+        }
+        job.set_progress(base + share);
+        return Ok(Taken::Project(Box::new(opened.project)));
     }
     if matches!(target, ImportFor::Library | ImportFor::ImageSequence)
         && crate::editor::svg_import::SVG_ENDINGS.contains(&end.as_str())
@@ -345,15 +355,13 @@ impl Session {
                     Err(e) => report.failed.push(e.to_string()),
                 },
                 // into the open project whole, each one an undo step
-                Taken::Project(name, bytes) => match self.edit(|e| e.import_project_file(&bytes)) {
-                    Ok(m) => {
-                        projects += 1;
-                        report.clips += u32::try_from(m.scenes + m.clips).unwrap_or(u32::MAX);
-                        report.videos += u32::try_from(m.videos).unwrap_or(u32::MAX);
-                        report.sounds += u32::try_from(m.sounds).unwrap_or(u32::MAX);
-                    }
-                    Err(why) => report.failed.push(format!("{name}: {why}")),
-                },
+                Taken::Project(project) => {
+                    let m = self.edit(|e| e.import_project(*project));
+                    projects += 1;
+                    report.clips += u32::try_from(m.scenes + m.clips).unwrap_or(u32::MAX);
+                    report.videos += u32::try_from(m.videos).unwrap_or(u32::MAX);
+                    report.sounds += u32::try_from(m.sounds).unwrap_or(u32::MAX);
+                }
                 // into the open clip, each one an undo step
                 Taken::Psd(name, bytes) => {
                     let options = self.psd_options();

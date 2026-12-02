@@ -784,7 +784,14 @@ pub fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
 /// A project's symbol clips: shared between copies of the project (a frame drawn away from it,
 /// an undo step) until one of them changes them, which then takes a list of its own.
 #[derive(Clone, Debug, Default)]
-pub struct Symbols(std::sync::Arc<Vec<Symbol>>);
+pub struct Symbols(std::sync::Arc<Vec<Symbol>>, u64);
+
+/// The stamps symbol lists take as they are made or reached to be changed (see [`Symbols::stamp`]).
+static SYMBOLS_STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_symbols_stamp() -> u64 {
+    SYMBOLS_STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 impl std::ops::Deref for Symbols {
     type Target = Vec<Symbol>;
@@ -796,6 +803,7 @@ impl std::ops::Deref for Symbols {
 
 impl std::ops::DerefMut for Symbols {
     fn deref_mut(&mut self) -> &mut Vec<Symbol> {
+        self.1 = next_symbols_stamp();
         std::sync::Arc::make_mut(&mut self.0)
     }
 }
@@ -808,7 +816,7 @@ impl PartialEq for Symbols {
 
 impl From<Vec<Symbol>> for Symbols {
     fn from(list: Vec<Symbol>) -> Symbols {
-        Symbols(std::sync::Arc::new(list))
+        Symbols(std::sync::Arc::new(list), next_symbols_stamp())
     }
 }
 
@@ -840,6 +848,12 @@ impl Symbols {
     /// Whether `other` is the same list, shared (neither changed since one was copied).
     pub fn shares(&self, other: &Symbols) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// A number for the list as it is: another whenever it is reached to be changed, the same for
+    /// copies of it neither has changed since.
+    pub fn stamp(&self) -> u64 {
+        self.1
     }
 }
 

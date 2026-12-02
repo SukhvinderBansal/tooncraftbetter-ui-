@@ -159,10 +159,12 @@ pub(crate) fn run(
         let progress: Option<Progress<'_>> = if psd { Some(&layers) } else { None };
         match library.import_told(session, &name, bytes, picked, progress) {
             Ok(made) => {
+                let ms = started.elapsed().as_millis();
+                let what = taken_as(&made);
                 crate::applog::work::told(
                     "import",
                     false,
-                    &format!("a {kind} file ({kb} KB) taken in as a project in {} ms", started.elapsed().as_millis()),
+                    &format!("a {kind} file ({kb} KB) taken in {what} in {ms} ms"),
                 );
                 report.taken += 1;
                 match made {
@@ -269,6 +271,16 @@ impl ProjectLibrary {
         let report = slot.as_ref()?.done.lock().take()?;
         *slot = None;
         Some(report)
+    }
+}
+
+/// What a file taken in became, for the log ("as a project", "as brushes"...).
+fn taken_as(made: &ProjectImport) -> &'static str {
+    match made {
+        ProjectImport::Project { .. } | ProjectImport::Psd { .. } => "as a project",
+        ProjectImport::Brushes => "as brushes",
+        ProjectImport::Fonts => "as fonts",
+        ProjectImport::Palette => "as a palette",
     }
 }
 

@@ -79,7 +79,7 @@ pub struct DeviceFacts {
 /// named), the chip, the memory and the screen.
 pub fn device_lines(f: &DeviceFacts) -> Vec<String> {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
-    let mut lines = vec![format!("ToonCraft {} ({}), core {}", f.version, f.build, env!("CARGO_PKG_VERSION"))];
+    let mut lines = vec![format!("ToonCraft {} ({}), core {}", f.version, f.build, env!("TOONCRAFT_VERSION"))];
     let mut system = format!("system: {}", f.system);
     if !f.abis.is_empty() {
         system.push_str(&format!("; instruction sets {}", f.abis));
@@ -271,7 +271,7 @@ pub(crate) fn record_text(stage: GpuStart, backend: &str, name: &str) -> String 
         GpuStart::Made => format!("{backend} made ({name})"),
         GpuStart::Drew => format!("{backend} drew ({name})"),
     };
-    format!("{stage}\nToonCraft {}\n", env!("CARGO_PKG_VERSION"))
+    format!("{stage}\nToonCraft {}\n", env!("TOONCRAFT_VERSION"))
 }
 
 /// The window's GPU got to `stage` (with `gpu`, once its device is made): kept in the GPU start
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn the_devices_summary_tells_the_app_system_device_chip_memory_and_screen_in_that_order() {
-        let core = env!("CARGO_PKG_VERSION");
+        let core = env!("TOONCRAFT_VERSION");
         assert_eq!(
             device_lines(&tablet()),
             [
@@ -553,7 +553,7 @@ mod tests {
         std::fs::write(dir.join(crate::applog::PREVIOUS_LOG_FILE), format!("09:00:00.000 INFO runs: {CLOSED}\n"))
             .unwrap();
         std::fs::write(dir.join(GPU_START_RECORD), record_text(GpuStart::Made, "Vulkan", "Adreno 750")).unwrap();
-        let version = env!("CARGO_PKG_VERSION");
+        let version = env!("TOONCRAFT_VERSION");
         assert_eq!(
             run_before_lines(&dir),
             [

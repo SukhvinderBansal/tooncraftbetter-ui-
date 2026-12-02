@@ -240,7 +240,7 @@ pub fn set_log_folder(dir: String) -> bool {
     match LogFile::open(&dir, LOG_FILE_MOST) {
         Ok(mut f) => {
             let now = crate::unix_now_ms();
-            f.line(&format!("ToonCraft {} log, {} {} UTC", env!("CARGO_PKG_VERSION"), date(now), clock(now)));
+            f.line(&format!("ToonCraft {} log, {} {} UTC", env!("TOONCRAFT_VERSION"), date(now), clock(now)));
             *file = Some((dir.clone(), f));
             // (the file's lock let go first: these lines go into it)
             drop(file);

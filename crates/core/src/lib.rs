@@ -2898,10 +2898,11 @@ impl Session {
     }
 }
 
-/// The core's version, as both apps show it.
+/// The app's version, as both apps show it: the one a release is tagged with (tooncraft.version in
+/// android/gradle.properties, read by build.rs), the Android app's version name and the desktop's.
 #[uniffi::export]
 pub fn core_version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
+    env!("TOONCRAFT_VERSION").to_owned()
 }
 
 #[cfg(test)]
@@ -2912,6 +2913,25 @@ mod playback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Help card and the log say the version a release is tagged with, the Android app's version
+    /// name and the desktop's, not the crates' own; and it is a version the release workflow takes.
+    #[test]
+    fn the_version_shown_is_the_one_a_release_is_tagged_with() {
+        let properties =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../android/gradle.properties")).unwrap();
+        let listed = properties.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=")).unwrap().trim();
+        assert_eq!(core_version(), listed);
+        // 1.2.3, or 1.2.3-beta, 1.2.3-beta.4 and the like
+        let (numbers, suffix) = listed.split_once('-').unwrap_or((listed, "none"));
+        let parts: Vec<&str> = numbers.split('.').collect();
+        assert_eq!(parts.len(), 3, "{listed}");
+        assert!(parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())), "{listed}");
+        assert!(
+            suffix.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+            "{listed}"
+        );
+    }
 
     /// A full disk or a folder gone: the user hears of it once, not at every 30-second save, and
     /// again only after a save has worked in between.

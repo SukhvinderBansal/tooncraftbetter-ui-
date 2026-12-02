@@ -2,26 +2,29 @@
 //! the project into files: a movie, an animated GIF, a picture, a sequence of pictures (of the
 //! frames, or of each row's drawings), or the project file.
 //!
-//! A job works on its own copy of the project, a frame at a time, so the interface can show its
-//! progress and call it off. An H.264 movie's frames go out to the system's encoder (the
+//! A job works on its own copy of the project, a step at a time, so the interface can show its
+//! progress and call it off; its frames are drawn ahead of the steps, several at once (see
+//! `export_frames`). An H.264 movie's frames go out to the system's encoder (the
 //! interface's part), and its encoded pictures come back here to be put in the file; a movie that
 //! keeps its transparency is ProRes 4444, encoded here.
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tooncraft_engine::audio::{self, Pcm};
 use tooncraft_engine::export::frames::{self, At, Range};
 use tooncraft_engine::export::gif::{GifOptions, GifWriter};
-use tooncraft_engine::export::image::{self, ImageFormat};
+use tooncraft_engine::export::image::ImageFormat;
 use tooncraft_engine::export::movie::{Container, MovieWriter, VideoCodec};
 use tooncraft_engine::export::psd_frame::{self, PsdSettings, PsdSource};
 use tooncraft_engine::export::render::{self, Antialiasing, Resampling};
-use tooncraft_engine::export::{prores, yuv};
-use tooncraft_engine::project::{Drawing, Project};
+use tooncraft_engine::project::{Clip, Drawing, Project};
 use tooncraft_engine::projfile::ProjectExport;
+
+use crate::export_frames::{self, Ahead, Got, Make, Source, Stopper};
 
 /// The size effects are worked on within for exports: the high render quality's (whether an
 /// export follows Settings' quality is to check on the reference).
@@ -713,7 +716,7 @@ enum Output {
 
 /// An export under way.
 pub struct ExportJob {
-    project: Project,
+    project: Arc<Project>,
     steps: Vec<Step>,
     done: usize,
     width: u32,
@@ -734,6 +737,8 @@ pub struct ExportJob {
     audio: Option<Pcm>,
     /// A ProRes movie: its frames encoded here, a step each.
     prores: bool,
+    /// The frames made ahead of the steps asking for them (none for a job of one frame or none).
+    ahead: Option<Ahead>,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -753,6 +758,9 @@ pub struct JobSettings<'a> {
     pub project_file: Vec<u8>,
     /// The codecs keeping transparency to be had.
     pub codecs: AlphaCodecs,
+    /// The memory free and all there is, where the system says (bytes): how many frames are
+    /// drawn at once is kept within a share of it.
+    pub memory: (Option<u64>, Option<u64>),
 }
 
 /// A movie's least side: below it the system encoders refuse the size (Windows' software H.264
@@ -812,7 +820,7 @@ pub fn draw(project: &Project, at: At, width: u32, height: u32, resampling: Resa
 }
 
 /// A drawing on its own (its layers at their opacities, the row's left out), over clear.
-fn draw_drawing(
+pub(crate) fn draw_drawing(
     project: &Project,
     d: &Drawing,
     width: u32,
@@ -820,7 +828,14 @@ fn draw_drawing(
     resampling: Resampling,
     aa: Antialiasing,
 ) -> Vec<u8> {
-    let mut clip = tooncraft_engine::project::Clip {
+    let clip = project.with_symbols_at(&drawing_clip(d), 1, (project.width, project.height));
+    let canvas = (project.width, project.height);
+    render::frame_smoothed(&clip, &project.file, 1, canvas, width, height, resampling, EFFECT_CAP, aa)
+}
+
+/// A clip of drawing `d` alone, from frame 1, on a row of its own (shown whole, normally).
+fn drawing_clip(d: &Drawing) -> Clip {
+    let mut clip = Clip {
         id: 0,
         name: String::new(),
         fps: 24,
@@ -862,9 +877,7 @@ fn draw_drawing(
         transform_layer: None,
         followed: None,
     });
-    let clip = project.with_symbols_at(&clip, 1, (project.width, project.height));
-    let canvas = (project.width, project.height);
-    render::frame_smoothed(&clip, &project.file, 1, canvas, width, height, resampling, EFFECT_CAP, aa)
+    clip
 }
 
 /// `name` made unique among `taken` ("Name", "Name 2", ...), and taken.
@@ -1074,6 +1087,17 @@ impl ExportJob {
         if let (Some(_), Output::Movie(Some(m))) = (&audio, &mut output) {
             m.audio(audio::RATE, 2, &[]);
         }
+        let project = Arc::new(s.project.clone());
+        let aa = p.antialiasing();
+        let ahead = (steps.len() > 1).then(|| {
+            let drawn = export_frames::Drawn { width, height, resampling: p.resampling, aa, cap: EFFECT_CAP };
+            let (order, sources): (Vec<usize>, Vec<Source>) =
+                steps.iter().enumerate().filter_map(|(i, step)| Some((i, frame_source(&project, step)?))).unzip();
+            let budget = export_frames::memory_budget(s.memory.0, s.memory.1);
+            let cores = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+            let workers = export_frames::workers(cores, width, height, aa.passes > 1, budget);
+            Ahead::new(Arc::clone(&project), order, sources, drawn, workers)
+        });
         let info = ExportJobInfo {
             kind: if tab == ExportTab::Video && !prores { ExportJobKind::Video } else { ExportJobKind::Files },
             steps: u32::try_from(steps.len()).unwrap_or(u32::MAX),
@@ -1084,14 +1108,14 @@ impl ExportJob {
             bit_rate: bit_rate(width, height, fps),
         };
         let job = ExportJob {
-            project: s.project.clone(),
+            project,
             steps,
             done: 0,
             width,
             height,
             fps,
             resampling: p.resampling,
-            aa: p.antialiasing(),
+            aa,
             format: p.image_file,
             quality: p.jpeg_quality,
             output,
@@ -1105,8 +1129,48 @@ impl ExportJob {
             result,
             audio,
             prores,
+            ahead,
         };
         Ok((job, info))
+    }
+
+    /// Stops the frames made ahead from anywhere (an export called off while a step waits for one).
+    pub(crate) fn stopper(&self) -> Option<Stopper> {
+        self.ahead.as_ref().map(Ahead::stopper)
+    }
+
+    /// How many frames are drawn at once (one where none are made ahead).
+    pub fn frames_at_once(&self) -> usize {
+        self.ahead.as_ref().map_or(1, Ahead::worker_count)
+    }
+
+    /// Frame step `index` made as `make`: taken from the frames made ahead, else drawn here.
+    fn made(&mut self, index: usize, make: Make) -> Result<Vec<u8>, ExportError> {
+        let failed = || match make {
+            Make::Picture { .. } => ExportError::Write { reason: "the picture couldn't be encoded".into() },
+            _ => ExportError::Video { reason: "a frame couldn't be made".into() },
+        };
+        if let Some(ahead) = self.ahead.as_mut() {
+            match ahead.take(index, make) {
+                Got::Made(bytes) => return Ok(bytes),
+                Got::Failed => return Err(failed()),
+                Got::Stopped => return Err(ExportError::Cancelled),
+                Got::Missing => {}
+            }
+        }
+        let (w, h) = (self.width, self.height);
+        let px = match self.steps.get(index) {
+            Some(Step::Frame(at) | Step::SequenceFrame { at, .. }) => {
+                draw(&self.project, *at, w, h, self.resampling, self.aa)
+            }
+            Some(Step::Drawing { scene, row, drawing, .. }) => {
+                let d = self.project.scenes.get(*scene).and_then(|c| c.layers.get(*row)?.drawings.get(*drawing));
+                let Some(d) = d else { return Err(ExportError::Nothing) };
+                draw_drawing(&self.project, d, w, h, self.resampling, self.aa)
+            }
+            _ => return Err(ExportError::Nothing),
+        };
+        export_frames::finish(px, w, h, make).ok_or_else(failed)
     }
 
     pub fn progress(&self) -> ExportProgress {
@@ -1116,48 +1180,49 @@ impl ExportJob {
         }
     }
 
-    fn picture(&self, rgba: &[u8], path: &Path) -> Result<(), ExportError> {
-        let bytes = image::encode(self.format, self.width, self.height, rgba, self.quality)
-            .ok_or_else(|| ExportError::Write { reason: "the picture couldn't be encoded".into() })?;
-        crate::write_whole(path, &bytes)?;
-        Ok(())
+    /// A picture file's frame, as the export's format and quality make it.
+    fn picture_make(&self) -> Make {
+        Make::Picture { format: self.format, quality: self.quality }
     }
 
     /// Does the next step of a job making its own files; its progress after.
     pub fn step(&mut self) -> Result<ExportProgress, ExportError> {
-        let Some(step) = self.steps.get(self.done) else { return Ok(self.progress()) };
-        let (w, h) = (self.width, self.height);
+        let index = self.done;
+        let Some(step) = self.steps.get(index) else { return Ok(self.progress()) };
         match step {
-            Step::Frame(at) => {
-                let rgba = draw(&self.project, *at, w, h, self.resampling, self.aa);
+            Step::Frame(_) => {
                 let seconds = 1.0 / f64::from(self.fps.max(1));
-                if let Output::Gif(Some(gif)) = &mut self.output {
-                    gif.frame(&rgba, seconds)?;
-                } else if let (Output::Movie(Some(movie)), true) = (&mut self.output, self.prores) {
-                    let pts_us = self.done as i64 * 1_000_000 / i64::from(self.fps.max(1));
-                    movie.frame(&prores::encode(&rgba, w, h), pts_us)?;
+                if matches!(self.output, Output::Gif(_)) {
+                    let rgba = self.made(index, Make::Pixels)?;
+                    if let Output::Gif(Some(gif)) = &mut self.output {
+                        gif.frame(&rgba, seconds)?;
+                    }
+                } else if matches!(self.output, Output::Movie(_)) && self.prores {
+                    let frame = self.made(index, Make::ProRes)?;
+                    let pts_us = index as i64 * 1_000_000 / i64::from(self.fps.max(1));
+                    if let Output::Movie(Some(movie)) = &mut self.output {
+                        movie.frame(&frame, pts_us)?;
+                    }
                 } else if matches!(self.output, Output::Picture) {
-                    self.picture(&rgba, Path::new(&self.result.path))?;
+                    let bytes = self.made(index, self.picture_make())?;
+                    crate::write_whole(Path::new(&self.result.path), &bytes)?;
                 }
             }
-            Step::SequenceFrame { at, n, count } => {
-                let rgba = draw(&self.project, *at, w, h, self.resampling, self.aa);
+            Step::SequenceFrame { n, count, .. } => {
                 let stem = file_name(&self.result.file_name);
                 let name = numbered_name(&stem, *n, *count, self.format.extension());
-                self.picture(&rgba, &Path::new(&self.result.path).join(name))?;
+                let path = Path::new(&self.result.path).join(name);
+                let bytes = self.made(index, self.picture_make())?;
+                write_frame_file(&path, &bytes)?;
             }
             Step::Drawing { scene, row, drawing, folder, stem, n, count } => {
-                let d = self
-                    .project
-                    .scenes
-                    .get(*scene)
-                    .and_then(|c| c.layers.get(*row))
-                    .and_then(|r| r.drawings.get(*drawing));
-                if let Some(d) = d {
-                    let rgba = draw_drawing(&self.project, d, w, h, self.resampling, self.aa);
-                    std::fs::create_dir_all(folder)?;
+                let there = self.project.scenes.get(*scene).and_then(|c| c.layers.get(*row)?.drawings.get(*drawing));
+                if there.is_some() {
                     let path = folder.join(numbered_name(stem, *n, *count, self.format.extension()));
-                    self.picture(&rgba, &path)?;
+                    let folder = folder.clone();
+                    let bytes = self.made(index, self.picture_make())?;
+                    std::fs::create_dir_all(&folder)?;
+                    write_frame_file(&path, &bytes)?;
                 }
             }
             Step::ProjectFile => crate::write_whole(Path::new(&self.result.path), &self.project_file)?,
@@ -1179,15 +1244,11 @@ impl ExportJob {
         Ok(self.progress())
     }
 
-    /// A movie's frame `index` for the encoder: I420 (or NV12 with `interleaved`).
-    pub fn video_frame(&self, index: usize, interleaved: bool) -> Option<Vec<u8>> {
-        let Some(Step::Frame(at)) = self.steps.get(index) else { return None };
-        let rgba = draw(&self.project, *at, self.width, self.height, self.resampling, self.aa);
-        Some(if interleaved {
-            yuv::nv12(&rgba, self.width, self.height)
-        } else {
-            yuv::i420(&rgba, self.width, self.height)
-        })
+    /// A movie's frame `index` for the encoder: I420 (or NV12 with `interleaved`); none when it
+    /// couldn't be made or the job was called off meanwhile.
+    pub fn video_frame(&mut self, index: usize, interleaved: bool) -> Option<Vec<u8>> {
+        let Some(Step::Frame(_)) = self.steps.get(index) else { return None };
+        self.made(index, Make::Planes { interleaved }).ok()
     }
 
     /// The encoder's parameter sets (a byte stream).
@@ -1294,6 +1355,26 @@ impl ExportJob {
         let path = PathBuf::from(&self.result.path);
         drop(self.output);
         let _ = if self.result.folder { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+    }
+}
+
+/// A sequence's picture file written into the job's folder as it is: the folder is the job's own
+/// and handed out only once every file is in it (a job cut short leaves nothing anyone takes), so
+/// unlike the user's files each isn't written beside and flushed to the disk first.
+fn write_frame_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)
+}
+
+/// What step `step` of a job draws, when it is a frame drawn whole (a movie's, a GIF's, a
+/// sequence's, a drawing's on its own).
+fn frame_source(project: &Project, step: &Step) -> Option<Source> {
+    match step {
+        Step::Frame(at) | Step::SequenceFrame { at, .. } => Some(Source::Frame(*at)),
+        Step::Drawing { scene, row, drawing, .. } => {
+            let d = project.scenes.get(*scene)?.layers.get(*row)?.drawings.get(*drawing)?;
+            Some(Source::Drawing(Box::new(drawing_clip(d))))
+        }
+        _ => None,
     }
 }
 

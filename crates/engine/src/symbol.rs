@@ -1499,6 +1499,16 @@ impl Project {
         }
         out
     }
+
+    /// [`Project::show_symbols`] for an export, on `clip`: a copy of one of the project's scenes
+    /// kept by the caller and given each frame in turn (as the project's own would be), with
+    /// `pictures` kept alongside it, so a symbol's frames drawn for one frame serve the next;
+    /// videos' pictures decoded at once where they aren't ready (an export shows everything).
+    pub fn show_symbols_for_export(&self, clip: &mut Clip, frame: u32, pictures: &mut SymbolPictures) {
+        self.prepare_pass(pictures);
+        pictures.wait = true;
+        show_symbols(&self.symbols, clip, frame, (self.width, self.height), pictures);
+    }
 }
 
 /// The clips the symbol layers of `clip` show.

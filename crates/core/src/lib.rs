@@ -32,6 +32,7 @@ pub mod editor;
 mod effects_api;
 pub mod export;
 mod export_api;
+mod export_frames;
 mod fonts_api;
 mod gesture_api;
 mod gradient_api;
@@ -841,7 +842,7 @@ pub(crate) struct MemoryFacts {
 
 impl MemoryFacts {
     /// As the system says them itself, where it does (Android and Linux).
-    fn read() -> MemoryFacts {
+    pub(crate) fn read() -> MemoryFacts {
         MemoryFacts { total: editor::memory_total(), available: editor::memory_available(), app: None }
     }
 

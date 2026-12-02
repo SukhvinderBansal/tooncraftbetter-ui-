@@ -350,6 +350,8 @@ pub(crate) struct ExportState {
     pub(crate) job: Option<ExportJob>,
     /// Set when a job is called off while a step runs.
     pub(crate) cancelled: bool,
+    /// Stops the job's frames made ahead (a step waiting for one is let go at once).
+    pub(crate) stopper: Option<crate::export_frames::Stopper>,
     /// The codecs keeping transparency to be had.
     pub(crate) codecs: AlphaCodecs,
     /// When the job under way started (for the log).
@@ -1026,6 +1028,11 @@ impl Session {
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
+            // a job out on a step is called off as it comes back
+            if let Some(stopper) = st.export.stopper.take() {
+                stopper.stop();
+                st.export.cancelled = true;
+            }
         });
     }
 
@@ -1137,9 +1144,14 @@ impl Session {
     /// Starts exporting into `folder` (an empty folder of the app's own; the result is made
     /// there), with the sheet's settings.
     pub fn export_start(&self, folder: String) -> Result<ExportJobInfo, ExportError> {
-        let (sheet, prefs, export, project, scene, codecs) = self.with(|st| {
+        // what is free now where the system says (else what it last said)
+        let now = crate::MemoryFacts::read();
+        let (sheet, prefs, export, project, scene, codecs, memory) = self.with(|st| {
             if let Some(job) = st.export.job.take() {
                 job.cancel();
+            }
+            if let Some(stopper) = st.export.stopper.take() {
+                stopper.stop();
             }
             st.export.cancelled = false;
             let frames = st.export_total();
@@ -1162,7 +1174,8 @@ impl Session {
                 let (project, scene) = st.export_source(sheet.range);
                 (project.into_owned(), scene)
             };
-            (sheet, st.export_prefs, export, project, scene, codecs)
+            let memory = (now.available.or(st.memory.available), now.total.or(st.memory.total));
+            (sheet, st.export_prefs, export, project, scene, codecs, memory)
         });
         let project_file = if prefs.tab == ExportTab::Project {
             let part = self.with(|st| st.export.subset.is_some());
@@ -1190,10 +1203,13 @@ impl Session {
             export: &export,
             project_file,
             codecs,
+            memory,
         };
         let (job, info) = ExportJob::start(settings, Path::new(&folder))
             .inspect_err(|e| crate::applog::work::told("export", true, &format!("the export couldn't start: {e}")))?;
+        let at_once = job.frames_at_once();
         self.with(|st| {
+            st.export.stopper = job.stopper();
             st.export.job = Some(job);
             st.export.started = Some(std::time::Instant::now());
         });
@@ -1201,7 +1217,7 @@ impl Session {
             "export",
             false,
             &format!(
-                "export started from the {:?} tab: {:?}, {}\u{d7}{} at {} fps, {} steps{}",
+                "export started from the {:?} tab: {:?}, {}\u{d7}{} at {} fps, {} steps, {at_once} drawn at once{}",
                 prefs.tab,
                 info.kind,
                 info.width,
@@ -1232,7 +1248,7 @@ impl Session {
 
     /// A movie's frame `index` for the encoder: I420 planes, or NV12 with `interleaved`.
     pub fn export_video_frame(&self, index: u32, interleaved: bool) -> Option<Vec<u8>> {
-        let job = self.with(|st| st.export.job.take())?;
+        let mut job = self.with(|st| st.export.job.take())?;
         let frame = job.video_frame(index as usize, interleaved);
         self.with(|st| {
             if st.export.cancelled {
@@ -1315,7 +1331,11 @@ impl Session {
 
     /// Finishes the job; what it made.
     pub fn export_finish(&self) -> Result<ExportResult, ExportError> {
-        let job = self.with(|st| st.export.job.take()).ok_or(ExportError::Nothing)?;
+        let job = self.with(|st| {
+            st.export.stopper = None;
+            st.export.job.take()
+        });
+        let job = job.ok_or(ExportError::Nothing)?;
         let made = self.export_failed("its end", job.finish());
         if let Ok(made) = &made {
             let took = self.export_took();
@@ -1335,6 +1355,9 @@ impl Session {
         let took = self.export_took();
         let started = self.with(|st| {
             st.export.cancelled = true;
+            if let Some(stopper) = st.export.stopper.take() {
+                stopper.stop();
+            }
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }

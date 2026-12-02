@@ -344,6 +344,187 @@ impl Writer {
 mod tests {
     use tooncraft_core::{ExportJobKind, ExportTab, Session};
 
+    /// The peak signal-to-noise ratio of `a`'s colours against `b`'s (RGBA, alpha left out), dB.
+    fn psnr(a: &[u8], b: &[u8]) -> f64 {
+        let (mut sum, mut n) = (0.0f64, 0u64);
+        for (p, q) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+            for c in 0..3 {
+                let d = f64::from(p[c]) - f64::from(q[c]);
+                sum += d * d;
+                n += 1;
+            }
+        }
+        if sum == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 / (sum / n as f64)).log10() }
+    }
+
+    /// A movie made through the system's encoder: what was made, its size and frames, and the time
+    /// spent waiting for the frames and in the encoder (ms).
+    type Encoded = (tooncraft_core::ExportResult, (u32, u32, u32), f64, f64);
+
+    /// The open export's movie through the system's encoder as the export runs it, frame by frame;
+    /// none where there is no encoder.
+    fn encoded(s: &Session, dir: &std::path::Path) -> Option<Encoded> {
+        use std::time::Instant;
+        let _ = std::fs::remove_dir_all(dir);
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        let temp = dir.join("encoded.mp4");
+        let mut w = match super::Writer::new(&temp, info.width, info.height, info.fps, info.bit_rate, None) {
+            Ok(w) => w,
+            Err(e) if e == super::NO_FFMPEG => return None,
+            Err(e) => panic!("{e}"),
+        };
+        let (mut frames, mut encoder) = (0.0, 0.0);
+        for i in 0..info.steps {
+            let t = Instant::now();
+            let frame = s.export_video_frame(i, true).unwrap();
+            frames += t.elapsed().as_secs_f64() * 1000.0;
+            let t = Instant::now();
+            w.frame(&frame).unwrap();
+            encoder += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        let t = Instant::now();
+        w.finish().unwrap();
+        encoder += t.elapsed().as_secs_f64() * 1000.0;
+        s.export_video_rewrap(temp.to_string_lossy().into_owned()).unwrap();
+        let made = s.export_finish().unwrap();
+        Some((made, (info.width, info.height, info.steps), frames, encoder))
+    }
+
+    #[test]
+    fn a_movies_frames_come_back_from_the_encoder_as_they_were_drawn() {
+        use tooncraft_core::VideoDecoder;
+        use tooncraft_engine::export::frames::At;
+        use tooncraft_engine::export::render::{Antialiasing, Resampling};
+        // the demo, its ball bouncing, at 480 × 270: each frame decoded is its own frame drawn
+        // within the encoder's loss, and nearer it than the frames either side of it
+        let bytes = tooncraft_engine::projfile::write(
+            &tooncraft_core::demo::project(),
+            &tooncraft_engine::projfile::EditState::default(),
+            0,
+        )
+        .unwrap();
+        let s = Session::new();
+        s.open_project_file(bytes.clone()).unwrap();
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        s.export_text(tooncraft_core::ExportControl::Width, "480".into());
+        let dir = std::env::temp_dir().join(format!("tooncraft-video-back-{}", std::process::id()));
+        let Some((made, (w, h, steps), _, _)) = encoded(&s, &dir) else { return };
+        assert_eq!((w, h, steps), (480, 270, 24));
+        let p = tooncraft_engine::projfile::read(&bytes).unwrap().project;
+        let aa = Antialiasing { passes: 17, always: false };
+        let drawn: Vec<Vec<u8>> = (1..=steps)
+            .map(|frame| tooncraft_core::export::draw(&p, At { scene: 0, frame }, w, h, Resampling::Standard, aa))
+            .collect();
+        let decoder = crate::video_decode::Decoder::default();
+        for (i, want) in drawn.iter().enumerate() {
+            let back = decoder.picture(made.path.clone(), (i as f64 + 0.5) / 24.0).unwrap();
+            let own = psnr(&back.pixels, want);
+            assert!(own > 32.0, "frame {}: {own:.1} dB", i + 1);
+            // (each pose lasts two frames: the next other one is two away)
+            for j in [i.checked_sub(2), Some(i + 2)].into_iter().flatten() {
+                if let Some(other) = drawn.get(j) {
+                    let theirs = psnr(&back.pixels, other);
+                    assert!(
+                        theirs < own,
+                        "frame {} nearer frame {} ({theirs:.1} dB) than its own ({own:.1})",
+                        i + 1,
+                        j + 1
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How near each frame of the movie `EXPORT_CHECK_MOVIE` names (made on another device, say)
+    /// is to its frame of the project `EXPORT_SPEED_PROJECT` names drawn here (1920 × 1080 or as
+    /// the movie is, 24 a second, the first `EXPORT_SPEED_FRAMES`): the worst and the median, dB.
+    #[test]
+    #[ignore]
+    fn movie_check() {
+        use tooncraft_core::VideoDecoder;
+        use tooncraft_engine::export::frames::At;
+        use tooncraft_engine::export::render::{Antialiasing, Resampling};
+        let (Some(movie), Some(path)) =
+            (std::env::var_os("EXPORT_CHECK_MOVIE"), std::env::var_os("EXPORT_SPEED_PROJECT"))
+        else {
+            return;
+        };
+        let last: u32 = std::env::var("EXPORT_SPEED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+        let movie = movie.to_string_lossy().into_owned();
+        let facts = crate::video_decode::Decoder::default().probe(movie.clone()).unwrap();
+        let p = tooncraft_engine::projfile::read_path(std::path::Path::new(&path)).unwrap().project;
+        let aa = Antialiasing { passes: 17, always: false };
+        let decoder = crate::video_decode::Decoder::default();
+        let mut each: Vec<f64> = (1..=last)
+            .map(|frame| {
+                let want = tooncraft_core::export::draw(
+                    &p,
+                    At { scene: 0, frame },
+                    facts.width,
+                    facts.height,
+                    Resampling::Standard,
+                    aa,
+                );
+                let back = decoder.picture(movie.clone(), (f64::from(frame) - 0.5) / 24.0).unwrap();
+                psnr(&back.pixels, &want)
+            })
+            .collect();
+        each.sort_by(f64::total_cmp);
+        println!(
+            "{movie}: {}×{}, frames 1–{last} against those drawn here: worst {:.1} dB, median {:.1} dB",
+            facts.width,
+            facts.height,
+            each[0],
+            each[each.len() / 2]
+        );
+    }
+
+    /// The movie of the project file `EXPORT_SPEED_PROJECT` names (its first `EXPORT_SPEED_FRAMES`
+    /// frames, 24) through the system's encoder as the export runs it: the time a frame, waiting
+    /// for frames and in the encoder, and how near each frame decoded is to its frame drawn.
+    /// `EXPORT_SPEED_PROJECT=… cargo test --release -p tooncraft-desktop -- --ignored --nocapture
+    /// movie_speed`.
+    #[test]
+    #[ignore]
+    fn movie_speed() {
+        use tooncraft_core::VideoDecoder;
+        use tooncraft_engine::export::frames::At;
+        use tooncraft_engine::export::render::{Antialiasing, Resampling};
+        let Some(path) = std::env::var_os("EXPORT_SPEED_PROJECT") else { return };
+        let last: u32 = std::env::var("EXPORT_SPEED_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        s.export_text(tooncraft_core::ExportControl::FirstFrame, "1".into());
+        s.export_text(tooncraft_core::ExportControl::LastFrame, last.to_string());
+        let dir = std::env::temp_dir().join(format!("tooncraft-movie-speed-{}", std::process::id()));
+        let t = std::time::Instant::now();
+        let Some((made, (w, h, steps), frames, encoder)) = encoded(&s, &dir) else { return };
+        let all = t.elapsed().as_secs_f64() * 1000.0;
+        let n = f64::from(steps.max(1));
+        println!(
+            "MP4 through the system's encoder, {w}×{h}, {steps} frames: {:.2} s, {:.0} ms a frame (waiting for frames {:.0} ms, the encoder {:.0} ms a frame)",
+            all / 1000.0,
+            all / n,
+            frames / n,
+            encoder / n
+        );
+        let p = tooncraft_engine::projfile::read_path(std::path::Path::new(&path)).unwrap().project;
+        let aa = Antialiasing { passes: 17, always: false };
+        let decoder = crate::video_decode::Decoder::default();
+        let mut worst = f64::MAX;
+        for frame in [1, steps / 2, steps].into_iter().filter(|f| *f >= 1) {
+            let want = tooncraft_core::export::draw(&p, At { scene: 0, frame }, w, h, Resampling::Standard, aa);
+            let back = decoder.picture(made.path.clone(), (f64::from(frame) - 0.5) / 24.0).unwrap();
+            worst = worst.min(psnr(&back.pixels, &want));
+        }
+        println!("  frames decoded against drawn: {worst:.1} dB at worst");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_movie_goes_through_the_system_encoder_and_back() {
         let s = Session::with_canvas(96, 64, 12);

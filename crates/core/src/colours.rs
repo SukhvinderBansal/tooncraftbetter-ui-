@@ -43,6 +43,17 @@ pub fn colour_popover_side(anchor_x: f32, screen_width: f32) -> PopoverSide {
     }
 }
 pub const POPOVER_HEIGHT: f32 = 718.0;
+
+/// How large the colour popover is drawn on a screen `height` tall: whole (1) while it fits with 10
+/// above and below; on a shorter screen (a phone on its side) smaller, so that its pages, tabs and
+/// palettes all stay in reach; at the least half.
+#[uniffi::export]
+pub fn colour_popover_fit(height: f32) -> f32 {
+    if !height.is_finite() {
+        return 1.0;
+    }
+    ((height - 2.0 * POPOVER_MARGIN) / POPOVER_HEIGHT).clamp(0.5, 1.0)
+}
 pub const TAB_BAR: f32 = 50.0;
 pub const TAB_WIDTH: f32 = 80.0;
 /// The tab's icon (a 30 box centred this far below the bar's top), its label's middle and size;
@@ -662,6 +673,20 @@ pub fn track_knob_x(position: f32, width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_colour_popover_is_drawn_smaller_to_fit_a_short_screen() {
+        // the measured screen on its side (744) and taller: whole
+        assert_eq!(colour_popover_fit(744.0), 1.0);
+        assert_eq!(colour_popover_fit(738.0), 1.0);
+        // a phone on its side (411 dp at 72 %: 571 across the short way): 551 of 718, so its tab bar
+        // and palettes show
+        assert!((colour_popover_fit(571.0) * POPOVER_HEIGHT - (571.0 - 2.0 * POPOVER_MARGIN)).abs() < 1e-3);
+        assert!(colour_popover_fit(571.0) < 0.77);
+        // never under half; a number that isn't one draws it whole
+        assert_eq!(colour_popover_fit(100.0), 0.5);
+        assert_eq!(colour_popover_fit(f32::NAN), 1.0);
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01

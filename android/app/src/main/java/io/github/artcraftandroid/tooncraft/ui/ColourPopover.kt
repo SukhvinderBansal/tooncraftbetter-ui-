@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -42,6 +43,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,6 +62,7 @@ import androidx.core.content.FileProvider
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import androidx.compose.runtime.DisposableEffect
 import io.github.artcraftandroid.tooncraft.core.ColourKind
+import io.github.artcraftandroid.tooncraft.core.colourPopoverFit
 import io.github.artcraftandroid.tooncraft.core.colourPopoverSide
 import io.github.artcraftandroid.tooncraft.core.ColourPickerView
 import io.github.artcraftandroid.tooncraft.core.valuesShift
@@ -144,7 +148,13 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     // left of the button, or right of it when there's no room (left-handed)
     val side = colourPopoverSide(anchorX, w)
     val left = side.left
-    val top = (anchorY - 15.5f).coerceIn(10f, (h - ph - 10f).coerceAtLeast(10f))
+    // on a screen shorter than the card (a phone on its side) the card is drawn smaller, whole,
+    // about its corner by the button (the arrow stays at the button)
+    val fit = colourPopoverFit(h)
+    val pivotX = if (side.arrowRight) left + pw else left
+    val top = (anchorY - 15.5f).coerceIn(10f, (h - ph * fit - 10f).coerceAtLeast(10f))
+    // a point on the screen where it lies in the card's own (unscaled) places
+    val inCard = { at: Offset -> Offset(pivotX + (at.x - pivotX) / fit, top + (at.y - top) / fit) }
     var menu by remember { mutableStateOf<Pair<UInt, Offset>?>(null) }
     var slotMenu by remember { mutableStateOf<Triple<UInt, UInt, Offset>?>(null) }
     var renaming by remember { mutableStateOf<UInt?>(null) }
@@ -175,9 +185,8 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
             vm.changed()
         }
     }
-    Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to at }, onClose = onClose))
+    Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to inCard(at) }, onClose = onClose))
     GradientGizmoLayer(s, vm)
-    Box(Modifier.offset(left.dp, top.dp).size(pw.dp, ph.dp).popoverCard().blockTouches())
     At(if (side.arrowRight) left + pw - 1f else left - 12f, anchorY - 13f, 13f, 26f) {
         Canvas(Modifier.fillMaxSize()) {
             drawPath(Path().apply {
@@ -194,59 +203,69 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
             }, rgb(t.background3))
         }
     }
-    // the grabber
-    Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(Look.theme.outline), RoundedCornerShape(3.dp)))
-    Swatches(s, vm, state, left, top)
-    // a path layer's stroke or fill: the Solid / Linear / Radial buttons; a gradient's slider over
-    // the page, which gives up room for it
-    val fill = remember(vm.version) { s.colourFill() }
-    if (fill != null) GradientKindButtons(s, vm, fill.kind, left, top, pw)
-    val gradient = fill?.takeIf { it.kind != ColourKind.SOLID && view.tab != ColourTab.PALETTES }
-    val shift = if (gradient != null) z.gradientShift else 0f
-    if (gradient != null) GradientSlider(s, vm, gradient, left, top) { i, at -> stopMenu = i to at }
-    when (view.tab) {
-        ColourTab.WHEEL -> {
-            Wheel(s, vm, left, top, shift)
-            Recent(s, vm, state, left, top)
-            CurrentPalette(s, vm, view, left, top, onHold)
-        }
-        ColourTab.VALUES -> {
-            Values(s, vm, view, left, top, shift)
-            CurrentPalette(s, vm, view, left, top, onHold)
-        }
-        ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
-        else -> {
-            Classic(s, vm, state, left, top, shift)
-            Recent(s, vm, state, left, top)
-            CurrentPalette(s, vm, view, left, top, onHold)
-        }
-    }
-    TabBar(s, vm, view.tab, left, top, onClose)
-    menu?.let { (palette, more) ->
-        PaletteMenu(s, vm, palette, more, h, onClose = { menu = null }) { action ->
-            menu = null
-            when (action) {
-                PaletteAction.SET_AS_CURRENT -> s.selectPalette(palette)
-                PaletteAction.RENAME -> renaming = palette
-                PaletteAction.SHARE -> sharePalette(s, palette, context)
-                PaletteAction.IMPORT -> importer.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
-                PaletteAction.DELETE -> confirmDelete = palette
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            scaleX = fit
+            scaleY = fit
+            transformOrigin = TransformOrigin(pivotX.dp.toPx() / size.width.coerceAtLeast(1f), top.dp.toPx() / size.height.coerceAtLeast(1f))
+        },
+    ) {
+        // (its whole height even where the screen is shorter: drawn smaller, it fits)
+        Box(Modifier.offset(left.dp, top.dp).wrapContentSize(Alignment.TopStart, unbounded = true).size(pw.dp, ph.dp).popoverCard().blockTouches())
+        // the grabber
+        Box(Modifier.offset((left + 180f).dp, (top + 6.5f).dp).size(40.dp, 6.dp).background(rgb(Look.theme.outline), RoundedCornerShape(3.dp)))
+        Swatches(s, vm, state, left, top)
+        // a path layer's stroke or fill: the Solid / Linear / Radial buttons; a gradient's slider over
+        // the page, which gives up room for it
+        val fill = remember(vm.version) { s.colourFill() }
+        if (fill != null) GradientKindButtons(s, vm, fill.kind, left, top, pw)
+        val gradient = fill?.takeIf { it.kind != ColourKind.SOLID && view.tab != ColourTab.PALETTES }
+        val shift = if (gradient != null) z.gradientShift else 0f
+        if (gradient != null) GradientSlider(s, vm, gradient, left, top) { i, at -> stopMenu = i to at }
+        when (view.tab) {
+            ColourTab.WHEEL -> {
+                Wheel(s, vm, left, top, shift)
+                Recent(s, vm, state, left, top)
+                CurrentPalette(s, vm, view, left, top, onHold)
             }
-            vm.changed()
+            ColourTab.VALUES -> {
+                Values(s, vm, view, left, top, shift)
+                CurrentPalette(s, vm, view, left, top, onHold)
+            }
+            ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
+            else -> {
+                Classic(s, vm, state, left, top, shift)
+                Recent(s, vm, state, left, top)
+                CurrentPalette(s, vm, view, left, top, onHold)
+            }
         }
-    }
-    stopMenu?.let { (stop, at) ->
-        SlotMenu(w, at, onClose = { stopMenu = null }) {
-            stopMenu = null
-            s.deleteGradientStop(stop)
-            vm.changed()
+        TabBar(s, vm, view.tab, left, top, onClose)
+        menu?.let { (palette, more) ->
+            PaletteMenu(s, vm, palette, more, h, onClose = { menu = null }) { action ->
+                menu = null
+                when (action) {
+                    PaletteAction.SET_AS_CURRENT -> s.selectPalette(palette)
+                    PaletteAction.RENAME -> renaming = palette
+                    PaletteAction.SHARE -> sharePalette(s, palette, context)
+                    PaletteAction.IMPORT -> importer.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                    PaletteAction.DELETE -> confirmDelete = palette
+                }
+                vm.changed()
+            }
         }
-    }
-    slotMenu?.let { (palette, slot, at) ->
-        SlotMenu(w, at, onClose = { slotMenu = null }) {
-            slotMenu = null
-            s.clearPaletteSlot(palette, slot)
-            vm.changed()
+        stopMenu?.let { (stop, at) ->
+            SlotMenu(w, at, onClose = { stopMenu = null }) {
+                stopMenu = null
+                s.deleteGradientStop(stop)
+                vm.changed()
+            }
+        }
+        slotMenu?.let { (palette, slot, at) ->
+            SlotMenu(w, at, onClose = { slotMenu = null }) {
+                slotMenu = null
+                s.clearPaletteSlot(palette, slot)
+                vm.changed()
+            }
         }
     }
     confirmDelete?.let { palette ->
@@ -588,7 +607,7 @@ private fun Palettes(
     val content = first + z.palettePitch * (list.size - 1).coerceAtLeast(0) + z.paletteCellHeight
     // the list's top on the screen as scrolled
     val listTop = clipTop - scroll.value / density
-    Box(Modifier.offset(left.dp, clipTop.dp).size(z.popoverWidth.dp, clipHeight.dp).clipToBounds().verticalScroll(scroll)) {
+    Box(Modifier.offset(left.dp, clipTop.dp).wrapContentSize(Alignment.TopStart, unbounded = true).size(z.popoverWidth.dp, clipHeight.dp).clipToBounds().verticalScroll(scroll)) {
         Box(Modifier.size(z.popoverWidth.dp, content.dp)) {
             list.forEachIndexed { i, palette ->
                 val y = first + z.palettePitch * i

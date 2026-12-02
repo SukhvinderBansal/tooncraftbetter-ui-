@@ -2648,18 +2648,19 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
             // last tab, which then takes a click
             open(&mut state, SettingsTab::General);
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-            let tabs_most = (8.0 * 50.0 + 10.0 - (screen.1 - tabs_top)).max(0.0);
+            let count = tooncraft_core::settings_tabs().len() as f32;
+            let tabs_most = (count * 50.0 + 10.0 - (screen.1 - tabs_top)).max(0.0);
             feed_at(&ctx, screen, wheel_at(egui::pos2(100.0, screen.1 - 30.0), -10_000.0), |ui| {
                 ui::editor(ui, &session, &mut state)
             });
             frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
             let (_, tabs, _) = state.settings.scrolled();
             assert!((tabs - tabs_most).abs() < 0.5, "{label}: tabs {tabs} of {tabs_most}");
-            let info = egui::pos2(100.0, tabs_top + 7.0 * 50.0 + 25.0 - tabs);
-            assert!(info.y < screen.1, "{label}: {info:?}");
-            feed_at(&ctx, screen, click_at(info), |ui| ui::editor(ui, &session, &mut state));
+            let last = egui::pos2(100.0, tabs_top + (count - 1.0) * 50.0 + 25.0 - tabs);
+            assert!(last.y < screen.1, "{label}: {last:?}");
+            feed_at(&ctx, screen, click_at(last), |ui| ui::editor(ui, &session, &mut state));
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-            assert_eq!(session.settings_tab(), SettingsTab::Info, "{label}");
+            assert_eq!(session.settings_tab(), SettingsTab::Plugins, "{label}");
             // the Interface Size list (its nine sizes): scrolled to its last, which takes a click
             open(&mut state, SettingsTab::Appearance);
             state.settings.show_choices(interface);

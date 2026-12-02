@@ -115,7 +115,7 @@ impl Editor {
         let Some(mask) = self.sel.mask.as_ref() else {
             return Some(vec![255; w as usize * h as usize]);
         };
-        Some(mask.read_rect_any(rect).chunks_exact(4).map(|p| p.get(3).copied().unwrap_or(0)).collect())
+        Some(mask.read_rect_any(rect).as_chunks::<4>().0.iter().map(|p| p[3]).collect())
     }
 
     /// The selection set from bytes: not offered here (a selection is made of shapes; a plugin sets

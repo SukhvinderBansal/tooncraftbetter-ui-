@@ -3,6 +3,7 @@
 
 pub mod boolean;
 pub mod cut;
+pub mod fit;
 pub mod gradient;
 pub mod outline;
 pub mod overlaps;

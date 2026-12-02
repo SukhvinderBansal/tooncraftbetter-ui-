@@ -10,6 +10,7 @@ use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
 use crate::raster::Raster;
 use crate::vector::boolean::{self, Pieces};
+use crate::vector::fit;
 use crate::vector::path::{PathPoint, Subpath, signed_area};
 use crate::vector::scan::{self, FillRule};
 use crate::vector::{Paint, VectorArt, VectorShape, even_odd_inside};
@@ -88,25 +89,20 @@ pub fn simplify_closed(pts: &[Vec2], tolerance: f32) -> Vec<Vec2> {
     a
 }
 
-/// A smooth open path through `pts` simplified by `tolerance`: each kept point's handles lie
-/// along the line between its neighbours.
+/// A smooth open path through `pts` fitted within `tolerance` (see [`fit::fit_line`]).
 pub fn fit_line(pts: &[Vec2], tolerance: f32) -> Vec<PathPoint> {
-    let kept = simplify(pts, tolerance);
-    let n = kept.len();
-    (0..n)
-        .filter_map(|i| {
-            let p = *kept.get(i)?;
-            let before = kept.get(i.wrapping_sub(1)).copied().unwrap_or(p);
-            let after = kept.get(i + 1).copied().unwrap_or(p);
-            let along = (after - before) * (1.0 / 6.0);
-            let handle = |h: Vec2| (h != Vec2::ZERO).then_some(h);
-            Some(PathPoint {
-                at: p,
-                inward: if i == 0 { None } else { handle(along * -1.0).map(|d| p + d) },
-                outward: if i + 1 == n { None } else { handle(along).map(|d| p + d) },
-            })
-        })
-        .collect()
+    fit::fit_line(pts, tolerance)
+}
+
+/// A vector brush's line through its stamps: fitted as a smooth curve (within the tolerance its
+/// vector smoothing gives) when it smooths its lines or lays its stamps closer than half its size
+/// apart; else through the stamps as they came.
+pub fn line_points(pts: &[Vec2], smoothing: f32, spacing: f32) -> Vec<PathPoint> {
+    if smoothing > 0.0 || spacing < 0.5 {
+        fit::fit_line(pts, line_tolerance(smoothing))
+    } else {
+        pts.iter().map(|p| PathPoint::corner(p.x, p.y)).collect()
+    }
 }
 
 /// The outlines of where `picture`'s alpha reaches `threshold` (between pixel centres, so edges
@@ -144,6 +140,9 @@ pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
         Vec2::new(x0 as f32 + fx + 0.5, y0 as f32 + fy + 0.5)
     };
     let mut next: std::collections::HashMap<Edge, Edge> = std::collections::HashMap::new();
+    // the edges in the order found (top to bottom), each outline walked from the first of its
+    // found, so the same picture always traces the same
+    let mut found: Vec<Edge> = Vec::new();
     for j in 0..h - 1 {
         for i in 0..w - 1 {
             // corners clockwise from the top left, and the edges after each
@@ -157,6 +156,7 @@ pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
             match (leaving.as_slice(), entering.as_slice()) {
                 ([a], [b]) => {
                     next.insert(edge(*a), edge(*b));
+                    found.push(edge(*a));
                 }
                 ([a0, a1], [b0, b1]) => {
                     // a saddle: the middle decides whether the insides meet
@@ -169,13 +169,17 @@ pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
                     };
                     next.insert(edge(*a0), edge(pair(*a0)));
                     next.insert(edge(*a1), edge(pair(*a1)));
+                    found.extend([edge(*a0), edge(*a1)]);
                 }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    while let Some((&start, _)) = next.iter().next() {
+    for start in found {
+        if !next.contains_key(&start) {
+            continue;
+        }
         let mut run = Vec::new();
         let mut e = start;
         while let Some(n) = next.remove(&e) {
@@ -192,18 +196,54 @@ pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
     out
 }
 
-/// A stamped stroke as the filled shape it traces to, in `colour`; none when nothing is left.
+/// A stamped stroke as the filled shape it traces to, in `colour`: each outline cut at its corners
+/// and fitted with curves within the tolerance the vector smoothing gives; none when nothing is
+/// left.
 pub fn traced_shape(picture: &Raster, colour: Rgba, smoothing: f32) -> Option<VectorShape> {
     let tolerance = outline_tolerance(smoothing);
-    let runs: Vec<Vec<Vec2>> = trace(picture, TRACE_THRESHOLD)
+    let subpaths: Vec<Subpath> = trace(picture, TRACE_THRESHOLD)
         .iter()
-        .map(|r| simplify_closed(r, tolerance))
-        .filter(|r| r.len() >= 3)
+        .map(|r| fit::fit_outline(r, tolerance))
+        .filter(|s| s.points.len() >= 2)
         .collect();
-    if runs.is_empty() {
+    if subpaths.is_empty() {
         return None;
     }
-    Some(VectorShape::filled(&runs, colour))
+    Some(VectorShape { subpaths, fill: Paint::Colour(colour), ..VectorShape::default() })
+}
+
+/// The fewest points (a pixel apart) a shape's outline needs to be fitted with curves again after
+/// it was merged or cut; smaller ones stay straight pieces.
+const FEWEST_TO_REFIT: usize = 12;
+
+/// Pieces of a merge or a cut as closed runs, fitted with curves again (taken a pixel apart, cut at
+/// their corners) within `tolerance`.
+fn refit(pieces: &Pieces, tolerance: f32) -> Vec<Subpath> {
+    pieces
+        .iter()
+        .flatten()
+        .filter(|c| c.len() >= 3)
+        .map(|c| {
+            let even = fit::resample(c, 1.0);
+            if even.len() < FEWEST_TO_REFIT { Subpath::polygon(c) } else { fit::fit_outline(&even, tolerance) }
+        })
+        .collect()
+}
+
+/// An open run cut out of a line, fitted with curves again (taken a pixel apart) within
+/// `tolerance`; a short one kept as it is.
+fn refit_line(run: &[Vec2], tolerance: f32) -> Vec<PathPoint> {
+    let mut even = Vec::with_capacity(run.len());
+    for w in run.windows(2) {
+        let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { continue };
+        let parts = (a.distance(b).round() as usize).clamp(1, 100_000);
+        even.extend((0..parts).map(|k| a.lerp(b, k as f32 / parts as f32)));
+    }
+    even.extend(run.last());
+    if even.len() < FEWEST_TO_REFIT {
+        return run.iter().map(|p| PathPoint::corner(p.x, p.y)).collect();
+    }
+    fit::fit_line(&even, tolerance)
 }
 
 /// Whether two paints are the same colour.
@@ -216,8 +256,9 @@ fn same_paint(a: &Paint, b: &Paint) -> bool {
 
 /// Puts a new brush shape on the layer: on top (or at the bottom when drawn behind), merged into
 /// the shape it lands on when `merge` is on, that shape has no stroke, the same fill and they
-/// overlap. Returns the shape's index.
-pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool) -> usize {
+/// overlap (the merged outline fitted with curves again within `tolerance`). Returns the shape's
+/// index.
+pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool, tolerance: f32) -> usize {
     let candidate = if behind { 0 } else { art.shapes.len().saturating_sub(1) };
     if merge
         && !shape.has_stroke()
@@ -229,7 +270,7 @@ pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool)
         let (a, b) = (under.fill_outlines(), shape.fill_outlines());
         if !boolean::intersection(&clean(&a), &clean(&b)).is_empty() {
             let joined = boolean::union(&[clean(&a), clean(&b)].concat(), FillRule::NonZero);
-            under.subpaths = polygons(&joined);
+            under.subpaths = refit(&joined, tolerance);
             return candidate;
         }
     }
@@ -247,15 +288,10 @@ fn clean(outlines: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
     boolean::outlines(&boolean::union(outlines, FillRule::EvenOdd))
 }
 
-/// Pieces as closed straight runs.
-fn polygons(pieces: &Pieces) -> Vec<Subpath> {
-    pieces.iter().flatten().filter(|c| c.len() >= 3).map(|c| Subpath::polygon(c)).collect()
-}
-
 /// Cuts the area `cut` (outlines filled by non-zero) out of the layer: filled shapes lose it, lines
 /// are cut where they cross it (the pieces outside keep their width), and shapes left with nothing
-/// go. Returns whether anything changed.
-pub fn erase(art: &mut VectorArt, cut: &[Vec<Vec2>]) -> bool {
+/// go; what is left fitted with curves again within `tolerance`. Returns whether anything changed.
+pub fn erase(art: &mut VectorArt, cut: &[Vec<Vec2>], tolerance: f32) -> bool {
     let reach = scan::bounds(cut);
     if reach.is_empty() {
         return false;
@@ -293,7 +329,10 @@ pub fn erase(art: &mut VectorArt, cut: &[Vec<Vec2>]) -> bool {
             shape.subpaths = outside
                 .into_iter()
                 .filter(|r| r.len() >= 2)
-                .map(|r| Subpath { points: r.iter().map(|[x, y]| PathPoint::corner(*x, *y)).collect(), closed: false })
+                .map(|r| {
+                    let run: Vec<Vec2> = r.iter().map(|[x, y]| Vec2::new(*x, *y)).collect();
+                    Subpath { points: refit_line(&run, tolerance), closed: false }
+                })
                 .collect();
         } else {
             let fill = shape.fill_outlines();
@@ -302,7 +341,7 @@ pub fn erase(art: &mut VectorArt, cut: &[Vec<Vec2>]) -> bool {
                 continue;
             }
             changed = true;
-            shape.subpaths = polygons(&boolean::difference(&fill, FillRule::EvenOdd, cut));
+            shape.subpaths = refit(&boolean::difference(&fill, FillRule::EvenOdd, cut), tolerance);
         }
         if !shape.subpaths.is_empty() {
             kept.push(shape);
@@ -490,19 +529,22 @@ mod tests {
     fn strokes_merge_into_the_shape_below_when_they_overlap_in_its_colour() {
         let mut art = VectorArt::default();
         let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
-        place(&mut art, VectorShape::filled(&[square(0.0, 0.0, 10.0, 10.0)], red), false, true);
+        place(&mut art, VectorShape::filled(&[square(0.0, 0.0, 10.0, 10.0)], red), false, true, 0.2);
         // overlapping, same colour: one shape
-        place(&mut art, VectorShape::filled(&[square(5.0, 5.0, 15.0, 15.0)], red), false, true);
+        place(&mut art, VectorShape::filled(&[square(5.0, 5.0, 15.0, 15.0)], red), false, true, 0.2);
         assert_eq!(art.shapes.len(), 1);
         // apart, or another colour, or merging off: a shape of its own
-        place(&mut art, VectorShape::filled(&[square(50.0, 50.0, 60.0, 60.0)], red), false, true);
+        place(&mut art, VectorShape::filled(&[square(50.0, 50.0, 60.0, 60.0)], red), false, true, 0.2);
         assert_eq!(art.shapes.len(), 2);
-        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, true);
+        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, true, 0.2);
         assert_eq!(art.shapes.len(), 3);
-        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, false);
+        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, false, 0.2);
         assert_eq!(art.shapes.len(), 4);
         // behind goes to the bottom
-        assert_eq!(place(&mut art, VectorShape::filled(&[square(0.0, 90.0, 5.0, 95.0)], Rgba::WHITE), true, true), 0);
+        assert_eq!(
+            place(&mut art, VectorShape::filled(&[square(0.0, 90.0, 5.0, 95.0)], Rgba::WHITE), true, true, 0.2),
+            0
+        );
     }
 
     #[test]
@@ -521,7 +563,7 @@ mod tests {
             ],
         };
         let cut = square(10.0, -5.0, 20.0, 60.0);
-        assert!(erase(&mut art, &[cut]));
+        assert!(erase(&mut art, &[cut], 0.2));
         // the fill is two pieces now, the line two pieces of the same width, the far shape untouched
         assert_eq!(art.shapes.len(), 3);
         let r = art.render(100, 100);
@@ -532,11 +574,11 @@ mod tests {
         assert_eq!(art.shapes[1].subpaths.len(), 2);
         assert_eq!(art.shapes[1].stroke_width, 4.0);
         // erasing all of a shape removes it; erasing nothing changes nothing
-        assert!(erase(&mut art, &[square(70.0, 70.0, 100.0, 100.0)]));
+        assert!(erase(&mut art, &[square(70.0, 70.0, 100.0, 100.0)], 0.2));
         assert_eq!(art.shapes.len(), 2);
-        assert!(!erase(&mut art, &[square(200.0, 200.0, 210.0, 210.0)]));
+        assert!(!erase(&mut art, &[square(200.0, 200.0, 210.0, 210.0)], 0.2));
         let blob = outline(&[Knot::new(0.0, 0.0, 60.0)], LineCap::Round, LineJoin::Round);
-        assert!(erase(&mut art, &[blob]));
+        assert!(erase(&mut art, &[blob], 0.2));
         assert!(art.shapes.iter().all(|s| !s.subpaths.is_empty()));
     }
 

@@ -130,14 +130,14 @@ impl VectorStroke {
                     return false;
                 }
                 let mut shape = self.line(&[]);
-                let fitted = tools::fit_line(&self.points, tools::line_tolerance(self.brush.vector_smoothing));
+                let fitted = tools::line_points(&self.points, self.brush.vector_smoothing, self.brush.spacing);
                 shape.subpaths = vec![Subpath { points: fitted, closed: false }];
-                tools::place(art, shape, self.behind, false);
+                tools::place(art, shape, self.behind, false, tools::outline_tolerance(self.brush.vector_smoothing));
                 true
             }
             VectorKind::Shape => match tools::traced_shape(&self.stamp, self.colour, self.brush.vector_smoothing) {
                 Some(shape) => {
-                    tools::place(art, shape, self.behind, merge);
+                    tools::place(art, shape, self.behind, merge, tools::outline_tolerance(self.brush.vector_smoothing));
                     true
                 }
                 None => false,
@@ -149,7 +149,7 @@ impl VectorStroke {
                     .map(|r| tools::simplify_closed(r, tolerance))
                     .filter(|r| r.len() >= 3)
                     .collect();
-                tools::erase(art, &cut)
+                tools::erase(art, &cut, tolerance)
             }
         }
     }

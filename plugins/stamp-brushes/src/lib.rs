@@ -8,11 +8,11 @@
 //! paints). Everything here is drawn by this code.
 
 use tooncraft_plugin::serde_json::{Value, json};
-use tooncraft_plugin::{Plugin, Result, brushes, commands, events, storage, ui};
+use tooncraft_plugin::{Plugin, Result, brushes, commands, document, events, storage, ui};
 
 /// A stamp's picture's side, pixels, and how many samples a pixel takes each way.
 const SIDE: usize = 128;
-const SAMPLES: usize = 3;
+const SAMPLES: usize = 2;
 /// What is kept once the collection went in.
 const IMPORTED: &str = "imported";
 
@@ -247,7 +247,9 @@ impl Plugin for Stamps {
     fn start(&mut self) -> Result<()> {
         commands::register("add", "Add the Stamp Brushes")?;
         ui::menu_item("add", "Add the Stamp Brushes Again", "add", ui::Place::Card)?;
-        if storage::get(IMPORTED)?.is_none() && !self.add() {
+        // (drawn only with a project open: the library is the open session's)
+        let open = document::info().map(|d| d.open).unwrap_or(false);
+        if storage::get(IMPORTED)?.is_none() && !(open && self.add()) {
             // no project open yet: added as one opens
             events::subscribe(&[events::DOCUMENT_OPEN])?;
         }

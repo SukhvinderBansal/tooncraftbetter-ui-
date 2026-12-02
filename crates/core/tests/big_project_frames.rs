@@ -179,7 +179,12 @@ fn the_named_project_draws_in_time() {
             held.push(s.last_frame_times().held.as_secs_f64() * 1000.0);
             hashes.push(screen_hash());
             memory.push(s.symbol_frames_memory());
-            gpu_bytes.push(renderer.texture_bytes());
+            // (the most each kind took at once since the last frame: the first draw's in the first)
+            gpu_bytes.push((
+                renderer.texture_bytes(),
+                renderer.take_peak_layer_bytes(),
+                renderer.take_peak_nested_bytes(),
+            ));
             took
         })
         .collect();
@@ -193,9 +198,9 @@ fn the_named_project_draws_in_time() {
     let peak = memory.iter().map(|m| m.peak).max().unwrap_or(0);
     let laid = memory.iter().map(|m| m.laid).max().unwrap_or(0);
     let laid_bytes = memory.iter().map(|m| m.laid_bytes).max().unwrap_or(0);
-    let layers_gpu = gpu_bytes.iter().map(|b| b.layers).max().unwrap_or(0);
-    let nested_gpu = gpu_bytes.iter().map(|b| b.nested).max().unwrap_or(0);
-    let composite_gpu = gpu_bytes.iter().map(|b| b.composite).max().unwrap_or(0);
+    let layers_gpu = gpu_bytes.iter().map(|b| b.1).max().unwrap_or(0);
+    let nested_gpu = gpu_bytes.iter().map(|b| b.2).max().unwrap_or(0);
+    let composite_gpu = gpu_bytes.iter().map(|b| b.0.composite).max().unwrap_or(0);
     println!(
         "  symbols laid out for the GPU: {laid} clip frames at most, {:.0} MB of pictures made for them alone; GPU          textures at most: pictures {:.0} MB, symbol frames {:.0} MB, composite {:.0} MB",
         mb(laid_bytes),

@@ -33,7 +33,10 @@
 //! passes do the processor's sums (each picture placed and rounded to bytes, laid over and rounded
 //! again; a group's colour rounded before it is laid), so what they make is what the processor's
 //! drawing of the symbol would hold, within a level. A frame laid out the same is composited once
-//! and kept (within [`NESTED_BUDGET`]) for the composites after.
+//! and kept (within [`NESTED_BUDGET`]) for the composites after. The passes stay within the
+//! budgets as they go: each one's pictures are sent just before it, those of the passes before
+//! letting go past the layer budget, and frames already laid in all their holders past the frames'
+//! budget.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -841,21 +844,14 @@ impl PassTextures {
     }
 }
 
-/// A symbol frame's pass (see [`Renderer::compose_nested`]): the frame's number, its items as
-/// planned, the slot of its paper if it shows, and its texture's size.
-struct NestedPass {
-    key: u64,
-    planned: Vec<Planned>,
-    paper: Option<usize>,
-    size: (u32, u32),
-}
-
 /// A symbol frame's composite (see [`FrameLayer::nested`]): its texture, covering the frame's
 /// area, and the render that last drew it.
 struct NestedTex {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     used: u64,
+    /// Its pass's place among those of the render that made it.
+    made: usize,
 }
 
 impl NestedTex {
@@ -1222,6 +1218,11 @@ pub struct Renderer {
     /// since last asked.
     budget: u64,
     peak: u64,
+    /// The most bytes of symbol frames' composites kept at once since last asked.
+    nested_peak: u64,
+    /// The most bytes of symbol frames' composites kept beyond those still to be laid (see
+    /// [`NESTED_BUDGET`]).
+    nested_budget: u64,
     /// The picture of the items under the one changing (laid in turns), and the items' numbers
     /// as last composited.
     below: Option<Below>,
@@ -1510,6 +1511,8 @@ impl Renderer {
             writes: 0,
             budget: LAYER_BUDGET,
             peak: 0,
+            nested_peak: 0,
+            nested_budget: NESTED_BUDGET,
             below: None,
             last_sigs: Vec::new(),
             turns: 0,
@@ -1529,6 +1532,12 @@ impl Renderer {
     /// The most bytes of layer textures it keeps from now on (see [`LAYER_BUDGET`]).
     pub fn set_layer_budget(&mut self, bytes: u64) {
         self.budget = bytes.max(1);
+    }
+
+    /// The most bytes of symbol frames' composites it keeps beyond those a render still lays or
+    /// shows, from now on (see [`NESTED_BUDGET`]).
+    pub fn set_nested_budget(&mut self, bytes: u64) {
+        self.nested_budget = bytes;
     }
 
     /// The most bytes of layer textures it keeps.
@@ -1652,7 +1661,8 @@ impl Renderer {
                 self.sync_layer(device, queue, sel.id, sel.pixels, place);
             }
             self.note_peak();
-            self.evict();
+            let keep: HashSet<u64> = placements.keys().copied().chain(frame.selection.map(|s| s.id)).collect();
+            self.evict(&keep);
             if uploaded || made || self.composed != Some(frame.revision) {
                 let corners = Corners { layers: &corners, nested: &nested_corners };
                 self.compose(device, queue, &mut encoder, frame, &corners);
@@ -1669,8 +1679,9 @@ impl Renderer {
 
     /// Composites the symbol frames `frame`'s layers show (see [`FrameLayer::nested`]) not kept
     /// from before, each in a texture of its own over its area, those inside a frame before it,
-    /// with the processor's sums (see [`Exact`]); the others are kept while they fit
-    /// [`NESTED_BUDGET`] beyond those this render shows. Where each texture shown starts in its
+    /// with the processor's sums (see [`Exact`]), within the budgets (see the module); the others
+    /// are kept while they fit the frames' budget beyond those this render shows. Where each
+    /// texture shown starts in its
     /// frame's pixels, by the frame's number (a frame larger than the device's textures isn't
     /// made: its layer shows its picture), and whether any was made.
     fn compose_nested(
@@ -1701,10 +1712,37 @@ impl Renderer {
                 None => todo.push(n),
             }
         }
-        // each pass planned, its pictures sent
+        if todo.is_empty() {
+            self.evict_nested();
+            return (corners, false);
+        }
+        // what the canvas lays itself: its pictures (kept while the frames are made) and the frames
+        // it shows (kept to the end)
+        let leaves = frame.leaves();
+        let canvas_ids: HashSet<u64> = leaves.iter().map(|l| l.id).collect();
+        let shown: HashSet<u64> = leaves.iter().filter_map(|l| l.nested.map(|n| n.key)).collect();
+        // the last pass to lay each frame made and each picture
+        let (mut last_frame, mut last_picture) = (HashMap::new(), HashMap::new());
+        for (i, n) in todo.iter().enumerate() {
+            for part in n.items.iter().flat_map(Layered::leaves) {
+                match part.nested.as_deref().filter(|inner| corners.contains_key(&inner.key)) {
+                    Some(inner) => last_frame.insert(inner.key, i),
+                    None => last_picture.insert(part.id, i),
+                };
+            }
+        }
+        // room for every pass's parameters at once
+        let count: u64 = todo.iter().map(|n| (usize::from(n.paper.is_some()) + param_count(&n.items)) as u64).sum();
+        if count > self.nested_capacity {
+            self.nested_capacity = count.next_power_of_two();
+            self.nested_params = params_buffer(device, self.nested_capacity);
+        }
         let mut params: Vec<LayerParams> = Vec::new();
-        let mut passes: Vec<NestedPass> = Vec::new();
-        for n in &todo {
+        // drawn in order (a frame's own frames before it), each pass's pictures sent just before it:
+        // past the layer budget the pictures of the passes before go first, past the frames' budget
+        // the frames laid in all their holders (what is drawn so far sent to the GPU first, so that
+        // what goes is let go)
+        for (i, n) in todo.iter().enumerate() {
             let items: Vec<FrameItem<'_>> = n
                 .items
                 .iter()
@@ -1721,17 +1759,32 @@ impl Renderer {
                     })
                 })
                 .collect();
-            let mut textures = HashMap::new();
-            for item in &items {
-                for l in item.leaves() {
-                    if l.nested.is_some_and(|inner| corners.contains_key(&inner.key)) {
-                        continue;
-                    }
-                    let place = self.placement(l.id, l.pixels);
-                    self.sync_layer(device, queue, l.id, l.pixels, place);
-                    textures.insert(l.id, place.origin_px());
+            let mut places: Vec<(u64, &Raster, Placement)> = Vec::new();
+            for l in items.iter().flat_map(Layered::leaves) {
+                if l.nested.is_some_and(|inner| corners.contains_key(&inner.key)) || places.iter().any(|p| p.0 == l.id)
+                {
+                    continue;
                 }
+                places.push((l.id, l.pixels, self.placement(l.id, l.pixels)));
             }
+            let need: u64 = places
+                .iter()
+                .filter(|(id, _, place)| self.layers.get(id).is_none_or(|t| t.placement != *place))
+                .map(|(_, _, place)| place.bytes())
+                .sum();
+            if self.layer_bytes() + need > self.budget {
+                submit_so_far(device, queue, encoder);
+                let keep: HashSet<u64> = places.iter().map(|p| p.0).chain(canvas_ids.iter().copied()).collect();
+                let later = |id: &u64| last_picture.get(id).is_some_and(|&last| last > i);
+                self.let_layers_go(need, &keep, later);
+            }
+            let mut textures = HashMap::new();
+            for (id, pixels, place) in &places {
+                self.sync_layer(device, queue, *id, pixels, *place);
+                textures.insert(*id, place.origin_px());
+            }
+            self.note_peak();
+            let first = params.len();
             let area = [n.area.x0 as f32, n.area.y0 as f32, n.size.0 as f32, n.size.1 as f32];
             let paper = n.paper.map(|[r, g, b, _]| {
                 let (back, back_move) = back_params(UNMOVED, false);
@@ -1740,35 +1793,12 @@ impl Renderer {
                 params.push(LayerParams { tint, opacity, back, back_move, area, mode: [0.0; 4], clip: NO_CLIP });
                 params.len() - 1
             });
-            let corners = Corners { layers: &textures, nested: &corners };
-            let planned = plan(&items, 0, area, &mut params, &corners, Exact::Yes);
-            passes.push(NestedPass {
-                key: n.key,
-                planned,
-                paper,
-                size: (n.area.width().max(1), n.area.height().max(1)),
-            });
-        }
-        self.note_peak();
-        if passes.is_empty() {
-            self.evict_nested();
-            return (corners, false);
-        }
-        // the parameters of every pass written once
-        let count = params.len() as u64;
-        if count > self.nested_capacity {
-            self.nested_capacity = count.next_power_of_two();
-            self.nested_params = params_buffer(device, self.nested_capacity);
-        }
-        let mut bytes = vec![0u8; (PARAMS_STRIDE * count) as usize];
-        for (slot, p) in params.iter().enumerate() {
-            let at = slot * PARAMS_STRIDE as usize;
-            if let Some(s) = bytes.get_mut(at..at + size_of::<LayerParams>()) {
-                s.copy_from_slice(bytemuck::bytes_of(p));
-            }
-        }
-        queue.write_buffer(&self.nested_params, 0, &bytes);
-        for NestedPass { key, planned, size, .. } in &passes {
+            let planned = {
+                let corners = Corners { layers: &textures, nested: &corners };
+                plan(&items, 0, area, &mut params, &corners, Exact::Yes)
+            };
+            write_params(queue, &self.nested_params, first, params.get(first..).unwrap_or_default());
+            let size = (n.area.width().max(1), n.area.height().max(1));
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("symbol frame"),
                 size: extent(size.0, size.1),
@@ -1782,20 +1812,71 @@ impl Renderer {
                 view_formats: &[],
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.nested.insert(*key, NestedTex { texture, view, used: renders });
-            let pass = self.nested_pass.entry(*size).or_default();
-            pass.ready(device, planned, *size);
+            self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i });
+            let pass = self.nested_pass.entry(size).or_default();
+            pass.ready(device, &planned, size);
             pass.used = renders;
+            if let (Some(tex), Some(pass)) = (self.nested.get(&n.key), self.nested_pass.get(&size)) {
+                let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
+                let target = Target { texture: &tex.texture, view: &tex.view };
+                self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+            }
+            self.note_nested_peak();
+            // frames no pass after this lays and the canvas doesn't show, kept within the budget
+            let spare = |key: &u64| !shown.contains(key) && last_frame.get(key).is_none_or(|&last| last <= i);
+            let spare_bytes: u64 = self.nested.iter().filter(|(k, _)| spare(k)).map(|(_, t)| t.bytes()).sum();
+            if spare_bytes > self.nested_budget {
+                submit_so_far(device, queue, encoder);
+                self.let_frames_go(spare_bytes, spare);
+            }
         }
-        // drawn in order: a frame's own frames are made before it
-        for NestedPass { key, planned, paper, size } in &passes {
-            let (Some(tex), Some(pass)) = (self.nested.get(key), self.nested_pass.get(size)) else { continue };
-            let binds = self.binds_for(device, planned, count, *paper, &self.nested_params, pass);
-            let target = Target { texture: &tex.texture, view: &tex.view };
-            self.draw_list(encoder, planned, &binds, target, true, *paper, pass);
-        }
+        debug_assert_eq!(params.len() as u64, count);
         self.evict_nested();
         (corners, true)
+    }
+
+    /// The bytes the pictures' textures take now.
+    fn layer_bytes(&self) -> u64 {
+        self.layers.values().map(|t| t.placement.bytes()).sum()
+    }
+
+    /// Lets go of pictures' textures not in `keep` until those left and `need` more fit the budget:
+    /// first those no pass still to come lays (`later` says which do), the least recently drawn
+    /// first.
+    fn let_layers_go(&mut self, need: u64, keep: &HashSet<u64>, later: impl Fn(&u64) -> bool) {
+        let mut total = self.layer_bytes();
+        while total + need > self.budget {
+            let next =
+                self.layers.iter().filter(|(id, _)| !keep.contains(*id)).min_by_key(|(id, t)| (later(id), t.used));
+            let Some((&id, t)) = next else { break };
+            total -= t.placement.bytes();
+            self.layers.remove(&id);
+        }
+    }
+
+    /// Lets go of the symbol frames' composites `spare` takes (`bytes` of them), those drawn
+    /// longest ago first, until they fit the frames' budget (see [`NESTED_BUDGET`]).
+    fn let_frames_go(&mut self, bytes: u64, spare: impl Fn(&u64) -> bool) {
+        let mut total = bytes;
+        while total > self.nested_budget {
+            let next = self.nested.iter().filter(|(k, _)| spare(k)).min_by_key(|(_, t)| (t.used, t.made));
+            let Some((&key, t)) = next else { break };
+            total -= t.bytes();
+            self.nested.remove(&key);
+        }
+    }
+
+    /// Notes the most the symbol frames' composites and their passes' textures took at once.
+    fn note_nested_peak(&mut self) {
+        let now = self.texture_bytes().nested;
+        self.nested_peak = self.nested_peak.max(now);
+    }
+
+    /// The most bytes of symbol frames' composites and their passes' textures kept at once since
+    /// it was last asked.
+    pub fn take_peak_nested_bytes(&mut self) -> u64 {
+        let now = self.texture_bytes().nested;
+        std::mem::replace(&mut self.nested_peak, now)
     }
 
     /// Lets go of the symbol frames' composites this render didn't draw past [`NESTED_BUDGET`] (the
@@ -1803,7 +1884,7 @@ impl Renderer {
     fn evict_nested(&mut self) {
         let renders = self.renders;
         let mut total: u64 = self.nested.values().filter(|t| t.used < renders).map(NestedTex::bytes).sum();
-        while total > NESTED_BUDGET {
+        while total > self.nested_budget {
             let oldest = self.nested.iter().filter(|(_, t)| t.used < renders).min_by_key(|(_, t)| t.used);
             let Some((&key, t)) = oldest else { break };
             total -= t.bytes();
@@ -1953,7 +2034,7 @@ impl Renderer {
 
     /// Lets go of the least recently drawn layer textures past [`UNSHOWN_BUDGET`] (never this
     /// render's).
-    fn evict(&mut self) {
+    fn evict(&mut self, keep: &HashSet<u64>) {
         let mut total: u64 = self.layers.values().map(|t| t.placement.bytes()).sum();
         while total > UNSHOWN_BUDGET.min(self.budget) {
             let oldest = self.layers.iter().filter(|(_, t)| t.used < self.renders).min_by_key(|(_, t)| t.used);
@@ -1961,6 +2042,8 @@ impl Renderer {
             total -= t.placement.bytes();
             self.layers.remove(&id);
         }
+        // (and past the budget, pictures only symbol frames laid: their frames are kept)
+        self.let_layers_go(0, keep, |_| false);
     }
 
     /// Writes the parameters of `frame`'s slots (the paper in slot 0, then each layer and group in
@@ -2543,6 +2626,40 @@ fn texture_size(area: Area, page: (u32, u32), max_side: u32) -> (u32, u32) {
     }
     let up = |v: u32| v.div_ceil(256).saturating_mul(256).min(max_side.max(v));
     (up(area.width), up(area.height))
+}
+
+/// How many parameter slots planning `items` takes (see [`plan`]): one for each picture and group.
+fn param_count<T>(items: &[Layered<T>]) -> usize {
+    items
+        .iter()
+        .map(|item| match item {
+            Layered::One(_) => 1,
+            Layered::Masked { base, members, .. } => 1 + param_count(base) + param_count(members),
+            Layered::Group { items, .. } => 1 + param_count(items),
+        })
+        .sum()
+}
+
+/// Writes `params` into `buffer` from slot `first` on.
+fn write_params(queue: &wgpu::Queue, buffer: &wgpu::Buffer, first: usize, params: &[LayerParams]) {
+    if params.is_empty() {
+        return;
+    }
+    let mut bytes = vec![0u8; PARAMS_STRIDE as usize * params.len()];
+    for (k, p) in params.iter().enumerate() {
+        let at = k * PARAMS_STRIDE as usize;
+        if let Some(s) = bytes.get_mut(at..at + size_of::<LayerParams>()) {
+            s.copy_from_slice(bytemuck::bytes_of(p));
+        }
+    }
+    queue.write_buffer(buffer, first as u64 * PARAMS_STRIDE, &bytes);
+}
+
+/// Sends what `encoder` holds to the GPU now and goes on in a new one, so that the textures it
+/// used can be let go once it is done.
+fn submit_so_far(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder) {
+    let fresh = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
+    queue.submit([std::mem::replace(encoder, fresh).finish()]);
 }
 
 fn params_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {

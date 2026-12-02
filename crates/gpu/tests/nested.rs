@@ -121,6 +121,12 @@ fn symbol(p: &mut Project, name: &str, size: (u32, u32), layers: Vec<DrawingLaye
 /// The scene's canvas composited at frame 1 (as the canvas does: its symbol layers laid out for
 /// the GPU with `gpu`, else showing their pictures drawn on the processor), read back.
 fn composite(gpu: &Gpu, p: &Project, on_gpu: bool) -> Vec<u8> {
+    composite_within(gpu, p, on_gpu, None).0
+}
+
+/// As [`composite`], the renderer keeping its layer textures and its symbol frames' composites
+/// within `budgets` if given; with the most each took at once.
+fn composite_within(gpu: &Gpu, p: &Project, on_gpu: bool, budgets: Option<(u64, u64)>) -> (Vec<u8>, u64, u64) {
     let mut p = p.clone();
     let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
     p.show_symbols(0, None, 1, &mut pictures);
@@ -156,9 +162,14 @@ fn composite(gpu: &Gpu, p: &Project, on_gpu: bool) -> Vec<u8> {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    if let Some((layers, frames)) = budgets {
+        r.set_layer_budget(layers);
+        r.set_nested_budget(frames);
+    }
     let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0; 4]);
     gpu.queue.submit([commands]);
-    r.read_canvas(gpu).unwrap()
+    let (layers, frames) = (r.take_peak_layer_bytes(), r.take_peak_nested_bytes());
+    (r.read_canvas(gpu).unwrap(), layers, frames)
 }
 
 /// The largest difference of any channel between `a` and `b`, and how many channels differ.
@@ -260,4 +271,53 @@ fn symbols_eight_deep_stay_within_a_level_of_the_processors_drawing() {
     assert!(cpu.iter().any(|v| *v > 0), "something is drawn");
     assert!(most <= 1, "{most} at most");
     assert!(count * 1000 < cpu.len(), "{count} differ");
+}
+
+/// Twelve symbols in the scene, each holding three of its own, each of those a turned picture of
+/// its own: laid with budgets far under what they all take, the passes let go of the pictures and
+/// frames already laid as they go (at most what one symbol's frames and pictures take past the
+/// budgets at once, under half what they take kept whole) and the canvas is the same.
+#[test]
+fn symbol_frames_keep_within_their_budgets_and_show_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let mut p = Project::new("many", 512, 512, 24);
+    let mut outers = Vec::new();
+    for k in 0..12u32 {
+        let mut inners = Vec::new();
+        for j in 0..3u32 {
+            let seed = 100 + k * 3 + j;
+            let pic = layer(
+                &mut p,
+                painted(256, 256, seed),
+                moved((128.0, 128.0), (128.5, 128.25), 0.1 * j as f32 + 0.05, (0.9, 0.9)),
+            );
+            let inner = symbol(&mut p, &format!("In {k} {j}"), (256, 256), vec![pic]);
+            let mut use_inner = p.new_symbol_layer("In", inner, Vec2::new(128.0, 128.0));
+            use_inner.transform = moved((128.0, 128.0), (100.0 + 30.0 * j as f32, 128.0), -0.07, (0.7, 0.7));
+            inners.push(use_inner);
+        }
+        let outer = symbol(&mut p, &format!("Out {k}"), (256, 256), inners);
+        let mut use_outer = p.new_symbol_layer("Out", outer, Vec2::new(128.0, 128.0));
+        let (x, y) = (60.0 + 40.0 * (k % 4) as f32, 80.0 + 60.0 * (k / 4) as f32);
+        use_outer.transform = moved((128.0, 128.0), (x + 0.3, y + 0.6), 0.02 * k as f32, (1.1, 1.1));
+        use_outer.opacity = 0.8;
+        outers.push(use_outer);
+    }
+    let mut d = p.new_drawing(1, 1);
+    d.layers = outers;
+    p.scenes[0].layers[0].drawings = vec![d];
+    let cpu = composite(&gpu, &p, false);
+    let (whole, layers_whole, frames_whole) = composite_within(&gpu, &p, true, None);
+    let (layers_budget, frames_budget) = (1 << 20, 1 << 20);
+    let (within, layers_most, frames_most) = composite_within(&gpu, &p, true, Some((layers_budget, frames_budget)));
+    let (most, count) = differences(&cpu, &within);
+    println!(
+        "kept whole: pictures {layers_whole} B, frames {frames_whole} B; within 1 MB budgets: pictures {layers_most} B,          frames {frames_most} B; against the processor {most} at most, {count} of {} channels differ",
+        cpu.len()
+    );
+    assert!(cpu.iter().any(|v| *v > 0), "something is drawn");
+    assert_eq!(within, whole, "the budgets change nothing shown");
+    assert!(most <= 1 && count * 1000 < cpu.len(), "{most} at most, {count} differ");
+    assert!(frames_most * 2 < frames_whole, "frames: {frames_most} of {frames_whole}");
+    assert!(layers_most * 2 < layers_whole, "pictures: {layers_most} of {layers_whole}");
 }

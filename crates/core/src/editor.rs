@@ -393,8 +393,10 @@ struct Stroke {
     turn: f32,
     /// The symmetry guide's copies of each stamp, in the layer's own pixels (none without it).
     copies: Vec<Affine>,
-    /// The pixels the line's reach to the pen (shown, not laid) covers now.
+    /// The pixels the line's reach to the pen (shown, not laid) covers now, and the pen's time
+    /// when it was shown.
     tail: tooncraft_engine::geom::IRect,
+    tail_at: Option<f64>,
     /// A wet stroke's (or a smudge's) stamps waiting to go down with the rest of their frame's
     /// (see [`WET_FRAME`]), and that frame (counted from the stroke's first sample's time).
     wet_frame: Option<(i64, f64)>,
@@ -405,6 +407,10 @@ struct Stroke {
 /// this long (seconds, a frame at 60 Hz), counted from the stroke's first sample, mix the picture
 /// together, as the reference lays a display frame's stamps in one pass.
 pub const WET_FRAME: f64 = 1.0 / 60.0;
+
+/// A pixel stroke's reach to the pen (see `Editor::show_tail`) is shown again at most this often
+/// (seconds of the pen's time): once a screen's frame.
+pub const TAIL_EVERY: f64 = 1.0 / 60.0;
 
 /// How long the fill tool's press must last before a drag along changes the threshold (seconds).
 pub const FILL_HOLD: f64 = 0.5;
@@ -2843,6 +2849,7 @@ impl Editor {
             turn: world.rotation(),
             copies,
             tail: tooncraft_engine::geom::IRect::EMPTY,
+            tail_at: None,
             wet_frame: None,
             wet_pending: Vec::new(),
         });
@@ -3011,6 +3018,17 @@ impl Editor {
             return;
         }
         let Painter::Paint(p) = &mut stroke.paint else { return };
+        // shown again once a screen's frame at most (pens send samples faster: a big brush's
+        // reach ahead is costly to lay)
+        let now = self.pen_time;
+        if again
+            && let (Some(now), Some(at)) = (now, stroke.tail_at)
+            && now >= at
+            && now - at < TAIL_EVERY
+        {
+            return;
+        }
+        stroke.tail_at = now;
         let old = std::mem::replace(&mut stroke.tail, tooncraft_engine::geom::IRect::EMPTY);
         let dabs = if again && !p.is_wet() { stroke.builder.tail() } else { Vec::new() };
         if dabs.is_empty() && old.is_empty() {
@@ -3024,10 +3042,7 @@ impl Editor {
             .and_then(|d| d.layers.iter_mut().find(|l| l.id == target))
             .map(|l| &mut l.pixels);
         if let Some(raster) = raster {
-            if !old.is_empty() {
-                p.apply(raster, old);
-            }
-            stroke.tail = p.show(&dabs, raster);
+            stroke.tail = p.show_instead(&dabs, raster, old);
         }
         self.changed();
     }
@@ -3059,10 +3074,10 @@ impl Editor {
                 .map(|l| &mut l.pixels);
             if let Some(raster) = raster {
                 v.add(dabs, raster);
-                if let Painter::Paint(p) = &stroke.paint
+                if let Painter::Paint(p) = &mut stroke.paint
                     && !rect.is_empty()
                 {
-                    p.apply(raster, rect);
+                    p.apply_changed(raster, rect);
                 }
             }
             self.changed();
@@ -3091,7 +3106,7 @@ impl Editor {
             .map(|l| &mut l.pixels);
         if let Some(raster) = raster {
             match &mut stroke.paint {
-                Painter::Paint(p) => p.apply(raster, rect),
+                Painter::Paint(p) => p.apply_changed(raster, rect),
                 Painter::Smudge(s) => {
                     let touched = s.add_dabs(raster, dabs);
                     if let Some((mask, before)) = &stroke.held {
@@ -5312,6 +5327,9 @@ fn ghost_layers<'a>(
         });
     }
 }
+
+#[cfg(test)]
+mod brush_size_tests;
 
 #[cfg(test)]
 mod tests {

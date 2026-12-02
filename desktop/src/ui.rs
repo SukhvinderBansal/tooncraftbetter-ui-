@@ -1708,6 +1708,9 @@ fn close_top_menu(state: &mut UiState) {
     state.popover = None;
 }
 
+/// The mouse's number among the pointers (touches carry the system's own).
+const MOUSE_POINTER: u64 = u64::MAX;
+
 /// How long a hovering pen may go unheard of before its hover ends (seconds; our choice: the
 /// system doesn't say when a pen leaves its hover range).
 const HOVER_LOST: f64 = 1.0;
@@ -1749,8 +1752,37 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             session.pointer(mouse_event(Phase::Up, (x, y), frame_time));
         }
     };
-    for event in events {
+    // a frame's moves within its budget: past it, a pointer's moves queued behind are taken as
+    // one (the drawing never falls seconds behind a mouse scrubbing a big brush)
+    let mut down = state.mouse_down;
+    let mut touching = state.touches.clone();
+    let keys: Vec<Option<(u64, bool)>> = events
+        .iter()
+        .map(|e| match e {
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => {
+                down = *pressed;
+                Some((MOUSE_POINTER, false))
+            }
+            egui::Event::PointerMoved(_) if down && touching.is_empty() => Some((MOUSE_POINTER, true)),
+            egui::Event::Touch { id, phase, force, .. } => match phase {
+                egui::TouchPhase::Start => {
+                    touching.push(id.0);
+                    Some((id.0, false))
+                }
+                egui::TouchPhase::Move if force.is_some() || touching.contains(&id.0) => Some((id.0, true)),
+                _ => {
+                    touching.retain(|t| *t != id.0);
+                    Some((id.0, false))
+                }
+            },
+            _ => None,
+        })
+        .collect();
+    let later = tooncraft_core::input_budget::later_moves(&keys);
+    let budget = tooncraft_core::input_budget::FrameInput::new(tooncraft_core::input_budget::MOVE_BUDGET);
+    for (event, later) in events.into_iter().zip(later) {
         let now = state.pointer_time(&event, frame_time);
+        let skip = budget.skips(later);
         match event {
             egui::Event::WindowFocused(false) => lift(state),
             // a pen moving over the canvas before it touches (the system reports a hovering pen
@@ -1781,7 +1813,12 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                         state.touches.push(key);
                         Phase::Down
                     }
-                    egui::TouchPhase::Move if state.touches.contains(&key) => Phase::Move,
+                    egui::TouchPhase::Move if state.touches.contains(&key) => {
+                        if skip {
+                            continue;
+                        }
+                        Phase::Move
+                    }
                     egui::TouchPhase::End if state.touches.contains(&key) => {
                         state.touches.retain(|t| *t != key);
                         Phase::Up
@@ -1834,7 +1871,9 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
             egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
                 let (x, y) = px(pos);
                 state.mouse_at = (x, y);
-                session.pointer(mouse_event(Phase::Move, (x, y), now));
+                if !skip {
+                    session.pointer(mouse_event(Phase::Move, (x, y), now));
+                }
             }
             // the wheel over the canvas itself: not over a panel or menu on it (whose lists it scrolls)
             egui::Event::MouseWheel { delta, modifiers, unit, .. }

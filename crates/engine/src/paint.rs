@@ -250,6 +250,13 @@ pub struct StrokePaint {
     keep_alpha: bool,
     /// A wet brush's stroke: the picture as it paints it, and its wet mix.
     wet: Option<Box<(Raster, WetMix)>>,
+    /// Each stamp works out every pixel it reaches, those at its cap too (a test's yardstick:
+    /// they come out the same).
+    every_pixel: bool,
+    /// The tiles whose coverage changed since they were last worked out on the layer, and those
+    /// where the layer shows stamps laid for showing only (see [`StrokePaint::show_instead`]).
+    changed_tiles: Vec<bool>,
+    shown_tiles: Vec<usize>,
 }
 
 impl StrokePaint {
@@ -287,7 +294,18 @@ impl StrokePaint {
             clip: None,
             keep_alpha: false,
             wet,
+            every_pixel: false,
+            changed_tiles: vec![false; tiles],
+            shown_tiles: Vec::new(),
         }
+    }
+
+    /// The stroke with every stamp working out every pixel it reaches (see
+    /// [`StrokePaint::every_pixel`]).
+    #[cfg(test)]
+    fn working_out_every_pixel(mut self) -> StrokePaint {
+        self.every_pixel = true;
+        self
     }
 
     /// Whether the stroke paints through the wet mix.
@@ -366,6 +384,7 @@ impl StrokePaint {
         let bounds = self.before.bounds();
         let (cols, _) = self.before.grid();
         let base = [self.colour.r, self.colour.g, self.colour.b];
+        let every_pixel = self.every_pixel;
         let mut changed = IRect::EMPTY;
         for dab in dabs {
             if !(dab.x.is_finite()
@@ -387,7 +406,6 @@ impl StrokePaint {
             }
             // the stamp's own colour
             let colour = dab.colour.map_or(base, |c| [c.r, c.g, c.b]);
-            changed = changed.union(area);
             let (sin, cos) = dab.angle.sin_cos();
             let grain = look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0);
             let cell = look.cell(dab);
@@ -409,11 +427,18 @@ impl StrokePaint {
                 };
                 let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
                 let part = area.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
+                // (the pixels this stamp changes: a big brush's stamps mostly fall where the stroke
+                // is at their cap already, which they leave as it is)
+                let mut laid = IRect::EMPTY;
                 for y in part.y0..part.y1 {
                     let py = y as f32 + 0.5;
                     let dy = py - dab.y;
                     let row = ((y - oy) as u32 * TILE) as usize;
                     for x in part.x0..part.x1 {
+                        // at the cap already: nothing this stamp adds changes it
+                        if !every_pixel && mask.get(row + (x - ox) as usize).is_some_and(|m| *m >= cap) {
+                            continue;
+                        }
                         let px = x as f32 + 0.5;
                         let dx = px - dab.x;
                         let mut c = look.coverage(dab, cell.as_deref(), cos, sin, dx, dy);
@@ -438,6 +463,7 @@ impl StrokePaint {
                             continue;
                         }
                         *m = now;
+                        laid = laid.union(IRect::new(x, y, x + 1, y + 1));
                         if let Some(cs) = colours.as_mut().and_then(|t| t.get_mut(i)) {
                             let k = (*m - was) / m.max(1e-6);
                             for (o, n) in cs.iter_mut().zip(colour) {
@@ -446,6 +472,12 @@ impl StrokePaint {
                         }
                     }
                 }
+                if !laid.is_empty()
+                    && let Some(c) = self.changed_tiles.get_mut(index)
+                {
+                    *c = true;
+                }
+                changed = changed.union(laid);
             }
         }
         self.touched = self.touched.union(changed);
@@ -456,7 +488,15 @@ impl StrokePaint {
     /// left as it was, so working the returned pixels out again ([`StrokePaint::apply`]) takes
     /// them away. A wet stroke shows none.
     pub fn show(&mut self, dabs: &[Dab], target: &mut Raster) -> IRect {
+        self.show_instead(dabs, target, IRect::EMPTY)
+    }
+
+    /// As [`StrokePaint::show`], what was shown before (`shown`, the pixels it returned) taken
+    /// away in the same pass: the pixels worked out once (a big brush's reach ahead is shown again
+    /// at every pen sample). The returned pixels are what shows now.
+    pub fn show_instead(&mut self, dabs: &[Dab], target: &mut Raster, shown: IRect) -> IRect {
         if self.wet.is_some() || dabs.is_empty() {
+            self.take_shown_away(target, shown);
             return IRect::EMPTY;
         }
         // the tiles the stamps can reach, kept as they are
@@ -470,6 +510,7 @@ impl StrokePaint {
             reach = reach.union(IRect::around(Vec2::new(d.x, d.y), look.reach(d.radius).max(0.5)).intersect(bounds));
         }
         if reach.is_empty() {
+            self.take_shown_away(target, shown);
             return IRect::EMPTY;
         }
         let (cols, _) = self.before.grid();
@@ -481,7 +522,17 @@ impl StrokePaint {
             self.colours.as_ref().map(|c| tiles.iter().map(|&i| c.get(i).cloned().flatten()).collect::<Vec<_>>());
         let touched = self.touched;
         let changed = self.add_dabs(dabs);
-        self.apply(target, changed);
+        // worked out once: the tiles these stamps changed, and those the last showing changed
+        let was_shown = std::mem::take(&mut self.shown_tiles);
+        let now_shown: Vec<usize> =
+            self.changed_tiles.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
+        let mut work = now_shown.clone();
+        work.extend(was_shown.iter().copied().filter(|i| !now_shown.contains(i)));
+        if was_shown.is_empty() && !shown.is_empty() {
+            work.extend(self.before.tiles_in(shown).map(|(tx, ty)| (ty * cols + tx) as usize));
+        }
+        self.apply_tiles(target, work.into_iter().map(|i| (i as u32 % cols, i as u32 / cols)));
+        self.shown_tiles = now_shown;
         // the stroke as it was
         let put = |m: &mut Mask, kept: Vec<Option<Box<[f32]>>>| {
             for (&i, t) in tiles.iter().zip(kept) {
@@ -573,16 +624,67 @@ impl StrokePaint {
 
     /// Works `target` (the layer being painted) out again inside `rect` from the picture before
     /// the stroke and the masks (a wet stroke: from its own picture, held to the selection).
-    pub fn apply(&self, target: &mut Raster, rect: IRect) {
+    pub fn apply(&mut self, target: &mut Raster, rect: IRect) {
         if let Some((work, _)) = self.wet.as_deref() {
             self.apply_wet(work, target, rect);
+            return;
+        }
+        let tiles: Vec<(u32, u32)> = self.before.tiles_in(rect).collect();
+        self.apply_tiles(target, tiles.into_iter());
+    }
+
+    /// As [`StrokePaint::apply`], only the tiles in `rect` whose coverage changed since they were
+    /// last worked out (a big brush's stamps change their rims and leave the middles at their cap):
+    /// the same pixels, fewer worked out.
+    pub fn apply_changed(&mut self, target: &mut Raster, rect: IRect) {
+        if self.wet.is_some() {
+            self.apply(target, rect);
+            return;
+        }
+        let (cols, _) = self.before.grid();
+        let tiles: Vec<(u32, u32)> = self
+            .before
+            .tiles_in(rect)
+            .filter(|&(tx, ty)| self.changed_tiles.get((ty * cols + tx) as usize).copied().unwrap_or(true))
+            .collect();
+        self.apply_tiles(target, tiles.into_iter());
+    }
+
+    /// What the last showing laid on `target` taken away (`shown`: the pixels it returned, worked
+    /// out again where its tiles weren't kept).
+    fn take_shown_away(&mut self, target: &mut Raster, shown: IRect) {
+        let (cols, _) = self.before.grid();
+        let was = std::mem::take(&mut self.shown_tiles);
+        if !was.is_empty() {
+            self.apply_tiles(target, was.into_iter().map(|i| (i as u32 % cols, i as u32 / cols)));
+        } else if !shown.is_empty() {
+            self.apply(target, shown);
+        }
+    }
+
+    /// Works out `tiles` of `target` from the picture before the stroke and its coverage (their
+    /// coverage as worked out from then on).
+    fn apply_tiles(&mut self, target: &mut Raster, tiles: impl Iterator<Item = (u32, u32)>) {
+        if let Some((work, _)) = self.wet.as_deref() {
+            for (tx, ty) in tiles {
+                let r = IRect::new(
+                    (tx * TILE) as i32,
+                    (ty * TILE) as i32,
+                    ((tx + 1) * TILE) as i32,
+                    ((ty + 1) * TILE) as i32,
+                );
+                self.apply_wet(work, target, r);
+            }
             return;
         }
         let (cols, _) = self.before.grid();
         let stroke = [self.colour.r, self.colour.g, self.colour.b];
         let alpha = self.colour.a;
         let grain = self.look.grain.filter(|_| self.look.grain_per_stroke && self.look.depth > 0.0);
-        for (tx, ty) in self.before.tiles_in(rect) {
+        for (tx, ty) in tiles {
+            if let Some(c) = self.changed_tiles.get_mut((ty * cols + tx) as usize) {
+                *c = false;
+            }
             let index = (ty * cols + tx) as usize;
             let Some(mask) = self.mask.get(index).and_then(Option::as_ref) else {
                 target.set_tile(tx, ty, self.before.tile(tx, ty));
@@ -796,6 +898,45 @@ mod tests {
         Dab::round(x, y, radius)
     }
 
+    /// A big brush's stamps leave the pixels the stroke has at their cap alone and work out only
+    /// where they add, and only the tiles they changed are worked out on the layer: the same
+    /// picture as when every stamp works out every pixel it reaches and every tile it touches, at
+    /// full and part flow and opacity; and its reach ahead shown, then shown again further on in
+    /// one pass, leaves the layer as the stroke and the new reach alone make it.
+    #[test]
+    fn stamps_leave_what_is_at_their_cap_and_paint_the_same() {
+        for (flow, opacity) in [(1.0, 1.0), (0.3, 1.0), (1.0, 0.6), (0.5, 0.5)] {
+            let brush = BrushSettings::new_brush();
+            let colour = Rgba::from_rgb_hex(0x3080F0);
+            let mut quick = StrokePaint::new(&Raster::new(1400, 800), colour, 0.8, &brush, PaintMode::Paint);
+            let mut slow = quick.clone().working_out_every_pixel();
+            let (mut a, mut b) = (Raster::new(1400, 800), Raster::new(1400, 800));
+            let mut shown = IRect::EMPTY;
+            let stamp = |t: f32| Dab { flow, opacity, ..dab(250.0 + 10.0 * t, 300.0 + 2.5 * t, 125.0) };
+            // stamps 250 across, 25 apart (a tenth of their size), three a pen event, the reach
+            // ahead (two stamps on) shown again each event over the last
+            for k in 0..30 {
+                let dabs: Vec<Dab> = (0..3).map(|j| stamp((k * 3 + j) as f32)).collect();
+                let r = quick.add_dabs(&dabs);
+                quick.apply_changed(&mut a, r);
+                let ahead = [stamp((k * 3 + 4) as f32), stamp((k * 3 + 5) as f32)];
+                shown = quick.show_instead(&ahead, &mut a, shown);
+                let all = slow.add_dabs(&dabs);
+                slow.apply(&mut b, all);
+            }
+            // the reach as it shows now, laid on the stroke for showing alone
+            let mut c = b.clone();
+            let mut with = slow.clone();
+            let last = [stamp(91.0), stamp(92.0)];
+            let r = with.add_dabs(&last);
+            with.apply(&mut c, r);
+            assert_eq!(a.read_rect(a.bounds()), c.read_rect(c.bounds()), "flow {flow}, opacity {opacity}");
+            // taken away: the stroke alone
+            quick.apply(&mut a, shown);
+            assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "flow {flow}, opacity {opacity}");
+        }
+    }
+
     #[test]
     fn a_stroke_paints_its_colour_at_its_strength() {
         let mut layer = Raster::new(200, 200);
@@ -816,10 +957,11 @@ mod tests {
         s.apply(&mut layer, r);
         let laid = layer.clone();
         let touched = s.touched();
-        // shown over what is laid and past it
+        // shown over what is laid and past it (what it changes: not where the stroke is at the
+        // stamps' cap already)
         let shown = s.show(&[dab(58.0, 100.0, 10.0), dab(150.0, 100.0, 10.0)], &mut layer);
         assert_eq!(layer.pixel(150, 100), [255, 0, 0, 255]);
-        assert!(shown.x0 <= 48 && shown.x1 >= 160);
+        assert!(shown.x0 <= 61 && shown.x1 >= 160, "{shown:?}");
         assert_eq!(s.touched(), touched, "the stroke is as it was");
         // worked out again: as laid, every pixel
         s.apply(&mut layer, shown);

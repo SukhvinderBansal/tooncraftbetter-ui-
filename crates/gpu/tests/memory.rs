@@ -66,6 +66,7 @@ fn frame<'a>(side: u32, layers: &'a [Raster], revision: u64) -> Frame<'a> {
             .enumerate()
             .map(|(i, pixels)| {
                 Layered::One(FrameLayer {
+                    nested: None,
                     id: i as u64 + 1,
                     pixels,
                     opacity: 0.9,

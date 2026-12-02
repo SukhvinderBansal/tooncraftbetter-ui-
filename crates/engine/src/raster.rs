@@ -224,6 +224,9 @@ pub struct Packed {
     size: (u32, u32),
     /// Whether its pixels reach past the canvas (known without unpacking it).
     reaches_past: bool,
+    /// Drawn only when its pixels are read for themselves (a symbol's frame: see
+    /// [`Raster::drawn_when_read`]), never to be compared or looked over.
+    aside: bool,
 }
 
 static UNPACKED: AtomicU64 = AtomicU64::new(0);
@@ -301,6 +304,7 @@ impl Packed {
             source,
             size,
             reaches_past,
+            aside: false,
         }
     }
 
@@ -507,6 +511,11 @@ impl PartialEq for Raster {
         {
             return self.width == other.width && self.height == other.height;
         }
+        // one drawn only when read isn't drawn to be compared (a symbol's frame can take seconds):
+        // two pictures hold the same pixels when they share a stamp (copies do)
+        if self.is_undrawn() || other.is_undrawn() {
+            return self.width == other.width && self.height == other.height && self.stamp == other.stamp;
+        }
         self.width == other.width
             && self.height == other.height
             && self.tiles().iter().zip(other.tiles().iter()).all(|(a, b)| match (a, b) {
@@ -557,6 +566,19 @@ impl Raster {
         let mut r = Raster::new(width, height);
         let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height));
         p.reaches_past = reaches_past;
+        r.packed = Some(Arc::new(p));
+        r.stamp = next_version();
+        r.clear = Arc::new(OnceLock::from(false));
+        r
+    }
+
+    /// As [`Raster::drawn`], a picture costly to draw (a symbol's frame) drawn only when its pixels
+    /// are read for themselves: not drawn to be compared (see [`PartialEq`]), counted or unpacked
+    /// ahead, and told apart while it isn't drawn (see [`Raster::is_undrawn`]).
+    pub fn drawn_when_read(width: u32, height: u32, draw: Draw) -> Raster {
+        let mut r = Raster::new(width, height);
+        let mut p = Packed::new(Source::Drawn(draw), (r.width, r.height));
+        p.aside = true;
         r.packed = Some(Arc::new(p));
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
@@ -801,6 +823,38 @@ impl Raster {
         self.packed.clone()
     }
 
+    /// The number of the packed picture it still is (none once it is its own): a packed picture
+    /// never changes, so a copy sent once under that number needs no looking at again.
+    pub fn packed_id(&self) -> Option<u64> {
+        self.packed.as_ref().map(|p| p.id)
+    }
+
+    /// Whether it is drawn only when read and hasn't been (see [`Raster::drawn_when_read`]): reading
+    /// it now would draw it.
+    pub fn is_undrawn(&self) -> bool {
+        self.packed.as_ref().is_some_and(|p| p.aside && !p.is_unpacked())
+    }
+
+    /// Where its pixels may lie, told without unpacking it: a file's picture the rectangle it
+    /// was cropped to, one drawn when wanted its canvas (or its reach), else the tiles painted
+    /// (see [`Raster::content_tile_bounds`]).
+    pub fn known_bounds(&self) -> IRect {
+        match self.packed.as_ref().filter(|p| !p.is_unpacked()) {
+            Some(p) => match &p.source {
+                Source::File(s) => {
+                    let (x, y) = (i64::from(s.at.0), i64::from(s.at.1));
+                    let clamp = |v: i64| v.clamp(-(1 << 24), 1 << 24) as i32;
+                    let r =
+                        IRect::new(clamp(x), clamp(y), clamp(x + i64::from(s.area.0)), clamp(y + i64::from(s.area.1)));
+                    r.intersect(if p.reaches_past { self.reach() } else { self.bounds() })
+                }
+                Source::Drawn(_) if p.reaches_past => self.reach(),
+                Source::Drawn(_) => self.bounds(),
+            },
+            None => self.content_tile_bounds(),
+        }
+    }
+
     /// It is drawn in the frame shown now: kept unpacked until another frame is drawn (see
     /// [`crate::unpack::next_frame`]).
     pub fn mark_drawn(&self) {
@@ -907,6 +961,14 @@ impl Raster {
     pub fn bytes_beyond(&self, later: &Raster) -> u64 {
         if self.shares_all(later) {
             return 0;
+        }
+        // still packed (or never drawn): no tiles of its own to keep; and a later picture still
+        // packed shares none of its tiles (neither is unpacked to be counted)
+        if !self.is_unpacked() {
+            return 0;
+        }
+        if !later.is_unpacked() {
+            return self.painted_bytes();
         }
         let mut held = 0;
         if (self.cols, self.rows) == (later.cols, later.rows) {

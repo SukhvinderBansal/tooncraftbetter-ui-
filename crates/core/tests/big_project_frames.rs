@@ -131,15 +131,15 @@ fn the_named_project_draws_in_time() {
         readback.unmap();
         hash
     };
-    let mut draw = || {
+    let draw = |renderer: &mut Renderer| {
         let started = Instant::now();
-        let commands = s.render(&mut renderer, &gpu.device, &gpu.queue, &view, SCREEN);
+        let commands = s.render(renderer, &gpu.device, &gpu.queue, &view, SCREEN);
         gpu.queue.submit([commands]);
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         started.elapsed().as_secs_f64() * 1000.0
     };
-    let first = draw();
-    let again = draw();
+    let first = draw(&mut renderer);
+    let again = draw(&mut renderer);
     println!("the first draw: {first:.1} ms; the same again: {again:.1} ms");
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
     let report = |what: &str, times: &[f64]| {
@@ -149,35 +149,37 @@ fn the_named_project_draws_in_time() {
     let moved: Vec<f64> = (0..60)
         .map(|_| {
             s.move_view(cx, cy, 9.0, 4.0, 1.0, 0.0);
-            draw()
+            draw(&mut renderer)
         })
         .collect();
     report("moved 10 pixels a draw", &moved);
     let zoomed: Vec<f64> = (0..60)
         .map(|i| {
             s.move_view(cx, cy, 0.0, 0.0, if i < 30 { 1.03 } else { 1.0 / 1.03 }, 0.0);
-            draw()
+            draw(&mut renderer)
         })
         .collect();
     report("zoomed 3 % a draw", &zoomed);
     let turned: Vec<f64> = (0..60)
         .map(|_| {
             s.move_view(cx, cy, 0.0, 0.0, 1.0, 0.02);
-            draw()
+            draw(&mut renderer)
         })
         .collect();
     report("turned 1.1° a draw", &turned);
     let mut held = Vec::new();
     let mut hashes = Vec::new();
     let mut memory = Vec::new();
+    let mut gpu_bytes = Vec::new();
     let frames: Vec<f64> = (2..=49)
         .map(|frame| {
             s.go_to_frame(frame);
             assert!(wait_for_frame(&s), "frame {frame}");
-            let took = draw();
+            let took = draw(&mut renderer);
             held.push(s.last_frame_times().held.as_secs_f64() * 1000.0);
             hashes.push(screen_hash());
             memory.push(s.symbol_frames_memory());
+            gpu_bytes.push(renderer.texture_bytes());
             took
         })
         .collect();
@@ -189,6 +191,18 @@ fn the_named_project_draws_in_time() {
     println!("  the screens' hash, frames 2 to 49: {all:016x}");
     let mb = |b: u64| b as f64 / MB as f64;
     let peak = memory.iter().map(|m| m.peak).max().unwrap_or(0);
+    let laid = memory.iter().map(|m| m.laid).max().unwrap_or(0);
+    let laid_bytes = memory.iter().map(|m| m.laid_bytes).max().unwrap_or(0);
+    let layers_gpu = gpu_bytes.iter().map(|b| b.layers).max().unwrap_or(0);
+    let nested_gpu = gpu_bytes.iter().map(|b| b.nested).max().unwrap_or(0);
+    let composite_gpu = gpu_bytes.iter().map(|b| b.composite).max().unwrap_or(0);
+    println!(
+        "  symbols laid out for the GPU: {laid} clip frames at most, {:.0} MB of pictures made for them alone; GPU          textures at most: pictures {:.0} MB, symbol frames {:.0} MB, composite {:.0} MB",
+        mb(laid_bytes),
+        mb(layers_gpu),
+        mb(nested_gpu),
+        mb(composite_gpu)
+    );
     let steady: Vec<f64> = memory.iter().map(|m| mb(m.bytes)).collect();
     let once: Vec<f64> = memory.iter().map(|m| mb(m.once)).collect();
     let (lo, hi) = (steady.iter().copied().fold(f64::MAX, f64::min), steady.iter().copied().fold(0.0, f64::max));
@@ -229,4 +243,115 @@ fn the_named_projects_frames_are_drawn_alike() {
     println!(
         "frames 1 to 49 drawn on the processor: median {median:.0} ms, slowest {slowest:.0} ms, {sum:.0} ms in all; hash {all:016x}"
     );
+}
+
+/// One screen drawn by a session: its renderer, target and a buffer to read it back in.
+struct Screen {
+    renderer: Renderer,
+    target: wgpu::Texture,
+    readback: wgpu::Buffer,
+}
+
+impl Screen {
+    fn new(gpu: &Gpu) -> Screen {
+        let (w, h) = SCREEN;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screen"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(w) * u64::from(h) * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Screen { renderer: Renderer::new(&gpu.device, format), target, readback }
+    }
+
+    /// `s`'s canvas drawn, waited for and read back (the rows 256-byte aligned: 1920 × 4 is).
+    fn draw(&mut self, gpu: &Gpu, s: &Session) -> Vec<u8> {
+        let (w, h) = SCREEN;
+        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+        let commands = s.render(&mut self.renderer, &gpu.device, &gpu.queue, &view, SCREEN);
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            self.target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit([commands, enc.finish()]);
+        let slice = self.readback.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let out = slice.get_mapped_range().unwrap().to_vec();
+        self.readback.unmap();
+        out
+    }
+}
+
+/// The named project opened twice as the tester's tablet would, one session compositing its
+/// symbols' frames on the GPU (the canvas's way) and one drawing them on the processor (as before,
+/// and as an export draws them), both drawn at its first frame and then at frames 2 to 49 and read
+/// back: every channel of every screen within a level of the other's, and how many differ.
+/// `TC_BIG_PROJECT=… cargo test -p tooncraft-core --test big_project_frames -- --ignored
+/// --nocapture screens_match`.
+#[test]
+#[ignore]
+fn the_named_projects_screens_match_the_processors_drawing() {
+    let Ok(path) = std::env::var("TC_BIG_PROJECT") else { return };
+    let gpu = match Gpu::headless() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    let open = |on_gpu: bool| {
+        let s = Session::new();
+        s.set_memory(TOTAL, FREE, APP);
+        let (w, h) = SCREEN;
+        s.set_viewport(w as f32, h as f32, 2.0, 100.0, 100.0, 100.0, 120.0);
+        s.set_gpu_symbols(on_gpu);
+        s.open_project(path.clone()).unwrap();
+        assert!(wait_for_frame(&s));
+        s
+    };
+    let (on_gpu, on_cpu) = (open(true), open(false));
+    let (mut a, mut b) = (Screen::new(&gpu), Screen::new(&gpu));
+    let (mut most, mut differ, mut channels, mut worst) = (0u8, 0usize, 0usize, (0u32, 0usize));
+    for frame in 1..=49 {
+        for s in [&on_gpu, &on_cpu] {
+            s.go_to_frame(frame);
+            assert!(wait_for_frame(s), "frame {frame}");
+        }
+        let (x, y) = (a.draw(&gpu, &on_gpu), b.draw(&gpu, &on_cpu));
+        let (m, n) =
+            x.iter().zip(&y).fold((0u8, 0usize), |(m, n), (p, q)| (m.max(p.abs_diff(*q)), n + usize::from(p != q)));
+        if n > worst.1 {
+            worst = (frame, n);
+        }
+        most = most.max(m);
+        differ += n;
+        channels += x.len();
+        print!("{frame}:{m}/{n} ");
+    }
+    println!();
+    println!(
+        "frames 1 to 49 on the GPU against the processor: {most} at most; {differ} of {channels} channels differ \
+         ({:.4} %), the most in frame {} ({})",
+        differ as f64 * 100.0 / channels as f64,
+        worst.0,
+        worst.1
+    );
+    assert!(most <= 1, "{most} at most");
 }

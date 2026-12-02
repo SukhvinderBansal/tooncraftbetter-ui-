@@ -1,0 +1,257 @@
+//! A symbol layer's frame laid out for the screen's GPU: what its clip's frame shows, as pictures
+//! with their places, opacities and modes in their groups and masks, each symbol in it laid out
+//! the same way in turn.
+//!
+//! The GPU lays each such frame in a picture of its own (the clip's canvas, or its camera's frame,
+//! cut to its holder's canvas; only over the part its pictures reach), and its holder lays that
+//! picture as it would lay the frame drawn on the processor (see `symbol`). The sums are the
+//! processor's: each picture placed (blended between its four nearest pixels; a move alone by
+//! whole pixels) and rounded to bytes, then laid over what is under it and rounded again; so the
+//! screen shows what the processor would draw, within a level where the two round a sum on
+//! either side of a half. Nothing is drawn on the processor for it but what the frame itself
+//! makes (effects, keyed paths and text, moved vector layers drawn again in place).
+
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use crate::brush::BlendMode;
+use crate::geom::{Affine, IRect, Vec2};
+use crate::layered::{Layered, colour_over};
+use crate::project::DrawingLayer;
+use crate::raster::{Packed, Raster};
+use crate::transform::{back_map, mapped_bounds, pixel_under};
+
+/// A symbol's frame laid out (see the module).
+#[derive(Clone, Debug)]
+pub struct Nested {
+    /// The same number, the same picture: its clip, frame and size and everything it lays.
+    pub key: u64,
+    /// Its picture's size in pixels.
+    pub size: (u32, u32),
+    /// The part of it its pictures (or its paper) may cover, within its size; empty for none.
+    pub area: IRect,
+    /// Its clip's paper filling it (premultiplied), when that shows.
+    pub paper: Option<[u8; 4]>,
+    /// Back to front.
+    pub items: Vec<Layered<NestedPart>>,
+    /// The bytes of the pictures made for it alone (its effects', vector layers drawn again in
+    /// place, a page's paper through a camera): the rest it shares with the project's layers.
+    pub made: u64,
+}
+
+/// One picture of a laid-out frame: its texture's number, its pixels or the symbol frame it shows,
+/// its opacity and mode, and the map from its pixels to the frame's (a move alone by whole pixels).
+#[derive(Clone, Debug)]
+pub struct NestedPart {
+    pub id: u64,
+    pub pixels: Raster,
+    pub nested: Option<Arc<Nested>>,
+    pub opacity: f32,
+    pub blend: BlendMode,
+    pub matrix: Affine,
+}
+
+/// The numbers of the textures of a laid-out frame's pictures carry this bit (and never the two
+/// above it): apart from those of the canvas's own layers.
+pub const NESTED_BIT: u64 = 1 << 61;
+
+/// The texture number of picture `pixels` (drawn from what `source` names, as `kind` says): the
+/// same for every copy of the same pixels, another for any other.
+pub fn picture_id(source: u64, kind: u8, pixels: &Raster) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (source, kind, pixels.stamp(), pixels.packed_id(), pixels.width(), pixels.height()).hash(&mut h);
+    NESTED_BIT | (h.finish() & (NESTED_BIT - 1))
+}
+
+impl NestedPart {
+    /// Where it may cover the frame it is laid in (its pixels' painted part, or its symbol frame's
+    /// area, mapped), told without unpacking its pixels.
+    pub fn reach(&self) -> IRect {
+        let own = match &self.nested {
+            Some(n) => n.area,
+            None => self.pixels.known_bounds(),
+        };
+        mapped_bounds(self.matrix, own)
+    }
+}
+
+/// `r` grown out to whole tiles.
+pub fn tile_aligned(r: IRect) -> IRect {
+    if r.is_empty() {
+        return r;
+    }
+    let t = crate::raster::TILE as i32;
+    let down = |v: i32| v.div_euclid(t) * t;
+    let up = |v: i32| v.saturating_add(t - 1).div_euclid(t) * t;
+    IRect::new(down(r.x0), down(r.y0), up(r.x1), up(r.y1))
+}
+
+/// All of the plane a frame could hold.
+const EVERYWHERE: IRect = IRect { x0: -(1 << 24), y0: -(1 << 24), x1: 1 << 24, y1: 1 << 24 };
+
+/// Where `items` may cover their frame.
+fn items_reach(items: &[Layered<NestedPart>]) -> IRect {
+    items.iter().fold(IRect::EMPTY, |acc, item| {
+        let r = match item {
+            Layered::One(p) => p.reach(),
+            // (kept where the base covers: within its reach; where it doesn't, within the run's,
+            // but a shown base is opaque everywhere)
+            Layered::Masked { base, inverted: false, .. } => items_reach(base),
+            Layered::Masked { show_base: true, .. } => EVERYWHERE,
+            Layered::Masked { members, .. } => items_reach(members),
+            Layered::Group { items, .. } => items_reach(items),
+        };
+        acc.union(r)
+    })
+}
+
+impl Nested {
+    /// A frame of `size` laying `items` over `paper`, for clip `clip`'s frame `frame`, `made`
+    /// bytes of its pictures made for it alone: its area and its number worked out.
+    pub fn new(
+        clip: u64,
+        frame: u32,
+        size: (u32, u32),
+        paper: Option<[u8; 4]>,
+        items: Vec<Layered<NestedPart>>,
+        made: u64,
+    ) -> Nested {
+        let whole = IRect::new(0, 0, size.0 as i32, size.1 as i32);
+        // what lies wholly past its size lays nothing there (whatever its mode: laying nothing
+        // leaves what is under it), so it is left out, its pictures never unpacked for it
+        let mut items = items;
+        items.retain(|item| !items_reach(std::slice::from_ref(item)).intersect(whole).is_empty());
+        // (in whole tiles, as placing on the processor lays every pixel of the tiles it reaches:
+        // a picture scaled up spreads a little past where its corners land)
+        let area = if paper.is_some() { whole } else { tile_aligned(items_reach(&items)).intersect(whole) };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (clip, frame, size, paper).hash(&mut h);
+        for item in &items {
+            hash_item(item, &mut h);
+        }
+        Nested { key: h.finish(), size, area, paper, items, made }
+    }
+
+    /// Every frame laid out in it, in turn (each once), those inside another before it, then
+    /// itself last.
+    pub fn in_order(self: &Arc<Nested>) -> Vec<Arc<Nested>> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        collect(self, &mut out, &mut seen);
+        out
+    }
+
+    /// The packed pictures it lays (and the frames in it lay) that aren't unpacked yet, each once,
+    /// into `out`; each marked as drawn in the frame shown now (kept unpacked until the next).
+    pub fn packed(&self, out: &mut Vec<Arc<Packed>>, seen: &mut HashSet<u64>) {
+        if !seen.insert(self.key) {
+            return;
+        }
+        for item in &self.items {
+            for part in item.leaves() {
+                match &part.nested {
+                    Some(n) => n.packed(out, seen),
+                    None => {
+                        part.pixels.mark_drawn();
+                        if let Some(p) = part.pixels.packed_part().filter(|p| !p.is_unpacked())
+                            && !out.iter().any(|q| Arc::ptr_eq(q, &p))
+                        {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The colour it shows at point `(x, y)` of its pixels (premultiplied, 0..1), clear past its
+    /// size: each picture's pixel under the point (not blended between pixels), laid as its groups
+    /// and masks lay them, over its paper. Quick for a point, to look things up in (a thumbnail, the
+    /// pipette) without drawing the frame.
+    pub fn colour_at(&self, x: f32, y: f32) -> [f32; 4] {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        if !(x >= 0.0 && y >= 0.0 && x < w && y < h) {
+            return [0.0; 4];
+        }
+        let under = self.paper.map_or([0.0; 4], |p| p.map(|v| f32::from(v) / 255.0));
+        colour_over(under, &self.items, &|p: &NestedPart| {
+            let back = back_map(p.matrix);
+            let c = match &p.nested {
+                Some(n) => {
+                    let q = back.map_or(Vec2::new(x, y), |m| m.apply(Vec2::new(x, y)));
+                    n.colour_at(q.x, q.y)
+                }
+                None => pixel_under(&p.pixels, back, x, y).map(|v| f32::from(v) / 255.0),
+            };
+            (c.map(|v| v * p.opacity.clamp(0.0, 1.0)), p.blend)
+        })
+    }
+
+    /// How many pictures it lays, those of the frames in it counted where each is laid.
+    pub fn picture_count(&self) -> usize {
+        self.items.iter().flat_map(Layered::leaves).map(|p| p.nested.as_ref().map_or(1, |n| n.picture_count())).sum()
+    }
+}
+
+fn collect(n: &Arc<Nested>, out: &mut Vec<Arc<Nested>>, seen: &mut HashSet<u64>) {
+    if !seen.insert(n.key) {
+        return;
+    }
+    for item in &n.items {
+        for part in item.leaves() {
+            if let Some(inner) = &part.nested {
+                collect(inner, out, seen);
+            }
+        }
+    }
+    out.push(Arc::clone(n));
+}
+
+fn hash_item(item: &Layered<NestedPart>, h: &mut impl Hasher) {
+    match item {
+        Layered::One(p) => {
+            (1u8, p.id, p.nested.as_ref().map(|n| n.key), p.opacity.to_bits(), p.blend.raw()).hash(h);
+            [p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.e, p.matrix.f].map(f32::to_bits).hash(h);
+        }
+        Layered::Masked { base, show_base, inverted, members, blend } => {
+            (2u8, *show_base, *inverted, blend.raw()).hash(h);
+            base.iter().for_each(|i| hash_item(i, h));
+            3u8.hash(h);
+            members.iter().for_each(|i| hash_item(i, h));
+            4u8.hash(h);
+        }
+        Layered::Group { items, opacity, blend, tint } => {
+            (5u8, opacity.to_bits(), blend.raw(), tint.map(|t| t.map(f32::to_bits))).hash(h);
+            items.iter().for_each(|i| hash_item(i, h));
+            6u8.hash(h);
+        }
+    }
+}
+
+/// The colour picture `pixels` shows at point `(x, y)` of the space `back` maps back into it (none:
+/// its own), premultiplied, 0..1: a symbol's picture not drawn yet (see `symbol`) read from its
+/// frame laid out (`nested`) instead, so that looking it up never draws it.
+pub fn colour_under(pixels: &Raster, nested: Option<&Nested>, back: Option<Affine>, x: f32, y: f32) -> [f32; 4] {
+    match nested.filter(|_| pixels.is_undrawn()) {
+        Some(n) => {
+            let q = back.map_or(Vec2::new(x, y), |m| m.apply(Vec2::new(x, y)));
+            n.colour_at(q.x, q.y)
+        }
+        None => pixel_under(pixels, back, x, y).map(|v| f32::from(v) / 255.0),
+    }
+}
+
+/// The box round what layer `l` shows (see [`DrawingLayer::content_bounds`]), a symbol's picture not
+/// drawn yet taking its frame's laid-out area instead (so that it isn't drawn for it).
+pub fn shown_bounds(l: &DrawingLayer) -> IRect {
+    match l.symbol.as_ref().and_then(|u| u.nested.as_ref()).filter(|_| l.pixels.is_undrawn()) {
+        Some(n) if l.symbol.as_ref().is_some_and(|u| u.framed.is_none()) => n.area,
+        _ => l.content_bounds(),
+    }
+}
+
+/// The frame laid out for symbol layer `l`, if it has one.
+pub fn of(l: &DrawingLayer) -> Option<&Nested> {
+    l.symbol.as_ref().and_then(|u| u.nested.as_deref())
+}

@@ -49,6 +49,7 @@ fn frame(ink: &Raster) -> Frame<'_> {
         paper: Some([1.0, 1.0, 1.0]),
         paper_infinite: false,
         layers: vec![Layered::One(FrameLayer {
+            nested: None,
             id: 7,
             pixels: ink,
             opacity: 1.0,

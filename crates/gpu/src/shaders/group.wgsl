@@ -12,8 +12,10 @@ struct LayerParams {
     back: vec4<f32>,
     back_move: vec4<f32>,
     area: vec4<f32>,
-    // x: the blend mode's number
+    // x: the blend mode's number; w: 1 for the processor's sums (the group's colour rounded to
+    // bytes before it is laid), 2 for them inside another group
     mode: vec4<f32>,
+    clip: vec4<f32>,
 };
 
 @group(0) @binding(0) var group_tex: texture_2d<f32>;
@@ -38,7 +40,14 @@ fn group_colour(q: vec2<i32>) -> vec4<f32> {
     if (params.tint.a > 0.5) {
         c = vec4<f32>(params.tint.rgb * c.a, c.a);
     }
-    return c * params.opacity.x;
+    c = c * params.opacity.x;
+    if (params.mode.w > 0.5) {
+        c = floor(c * 255.0 + 0.5) / 255.0;
+        if (params.mode.w < 1.5 && c.a <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+    }
+    return c;
 }
 
 @fragment

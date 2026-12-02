@@ -10,7 +10,7 @@ use crate::geom::Affine;
 use crate::groups;
 use crate::layered::{Layered, colour_over, drawing_items};
 use crate::project::{Clip, Drawing, DrawingLayer, Id, Project};
-use crate::transform::{back_map, pixel_under};
+use crate::transform::back_map;
 
 /// Where a layer shows on its drawing's first frame.
 fn first_frame_map(layer: &DrawingLayer) -> crate::geom::Affine {
@@ -41,9 +41,11 @@ pub fn layer_version(layer: &DrawingLayer) -> u64 {
         format!("{:?}{:?}", layer.keyframes, layer.groups).hash(&mut h);
     }
     // its pixels by their stamp: one number, however many tiles (the timeline asks for every
-    // drawing's on each frame played)
+    // drawing's on each frame played); a symbol's picture drawn only when read, by its frame laid
+    // out until it is
     let p = &layer.pixels;
-    (p.width(), p.height(), p.stamp()).hash(&mut h);
+    (p.width(), p.height(), p.stamp(), p.is_undrawn()).hash(&mut h);
+    crate::nested::of(layer).map(|n| n.key).hash(&mut h);
     h.finish()
 }
 
@@ -65,7 +67,7 @@ pub fn render(drawing: &Drawing, width: u32, height: u32) -> Vec<u8> {
 /// clear round it, wherever it lies on the canvas (the Layers panel's thumbnail).
 pub fn render_layer(layer: &DrawingLayer, width: u32, height: u32) -> Vec<u8> {
     let whole = DrawingLayer { opacity: 1.0, ..layer.clone() };
-    let b = whole.content_bounds();
+    let b = crate::nested::shown_bounds(&whole);
     let bounds = (!b.is_empty()).then_some([b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32]);
     render_items(&[Layered::One((&whole, None))], bounds, width, height)
 }
@@ -81,7 +83,8 @@ fn render_items(
     let bounds = bounds.filter(|[x0, y0, x1, y1]| !items.is_empty() && x1 > x0 && y1 > y0);
     covering(bounds.map(|b| fitting(b, width, height)), width, height, |cx, cy| {
         colour_over([0.0; 4], items, &|&(l, back): &(&DrawingLayer, Option<Affine>)| {
-            (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * l.opacity), l.blend.mode())
+            let c = crate::nested::colour_under(&l.pixels, crate::nested::of(l), back, cx, cy);
+            (c.map(|v| v * l.opacity), l.blend.mode())
         })
     })
 }
@@ -165,7 +168,7 @@ fn take_in_layers(b: &mut Option<[f32; 4]>, d: &Drawing, local: i64, map: impl F
         if l.is_group() || l.opacity_at(local) <= 0.0 || groups::hidden_by(&d.layers, i, |l| !l.visible) {
             continue;
         }
-        let painted = l.content_bounds();
+        let painted = crate::nested::shown_bounds(l);
         crate::project::take_in(b, map(l), painted);
     }
 }
@@ -206,7 +209,8 @@ pub fn drawing_picture(d: &Drawing, local: u32) -> Option<(u32, u32, Vec<u8>)> {
     });
     cropped(bounds, |cx, cy| {
         colour_over([0.0; 4], &items, &|&(l, back, strength): &(&DrawingLayer, Option<Affine>, f32)| {
-            (pixel_under(&l.pixels, back, cx, cy).map(|v| f32::from(v) / 255.0 * strength), l.blend.mode())
+            let c = crate::nested::colour_under(&l.pixels, crate::nested::of(l), back, cx, cy);
+            (c.map(|v| v * strength), l.blend.mode())
         })
     })
 }

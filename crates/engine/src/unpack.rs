@@ -255,7 +255,12 @@ fn work() {
                 };
             }
         };
-        Packed::unpack(&next);
+        // (one nothing holds but the queue any more isn't wanted: a symbol's picture of a frame
+        // since left, a project closed)
+        if Arc::strong_count(&next) > 1 {
+            Packed::unpack(&next);
+        }
+        drop(next);
         if let Ok(mut q) = p.queue.lock() {
             q.busy -= 1;
         }

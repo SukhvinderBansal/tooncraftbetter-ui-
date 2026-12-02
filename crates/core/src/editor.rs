@@ -1100,7 +1100,7 @@ impl Editor {
             grid: grid::GridState::default(),
             entered: Vec::new(),
             kept: frame_work::Kept::default(),
-            symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default(),
+            symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default().with_gpu(true),
             let_go: None,
             symbol_context: (true, 0.5),
             context_picture: None,
@@ -4978,6 +4978,7 @@ impl Editor {
             .symbol_context_picture()
             .map(|(pixels, opacity)| {
                 Layered::One(FrameLayer {
+                    nested: None,
                     id: symbols::CONTEXT_ID,
                     pixels,
                     opacity,
@@ -4993,6 +4994,7 @@ impl Editor {
         let effected = |id, opacity, blend| {
             let pixels = self.effects.get(id)?;
             Some(vec![Layered::One(FrameLayer {
+                nested: None,
                 id,
                 pixels,
                 opacity,
@@ -5020,6 +5022,7 @@ impl Editor {
                 }
                 if let Some(shown) = self.effects.get(row.id) {
                     items.push(Layered::One(FrameLayer {
+                        nested: None,
                         id: row.id,
                         pixels: shown,
                         opacity: row.opacity,
@@ -5040,21 +5043,44 @@ impl Editor {
                             let (opacity, blend) = (l.opacity_at(local), l.blend.mode());
                             let transform = [m.a, m.b, m.c, m.d, m.e, m.f];
                             let layer = |id, pixels, transform, nearest| {
-                                Layered::One(FrameLayer { id, pixels, opacity, tint: None, transform, nearest, blend })
+                                Layered::One(FrameLayer {
+                                    nested: None,
+                                    id,
+                                    pixels,
+                                    opacity,
+                                    tint: None,
+                                    transform,
+                                    nearest,
+                                    blend,
+                                })
                             };
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
+                                let effected = self.effects.get(l.id);
+                                // a symbol laid out for the GPU shows its frame composited there (its
+                                // picture, drawn when read, is never read for it)
+                                let nested = l
+                                    .symbol
+                                    .as_ref()
+                                    .and_then(|u| u.nested.as_ref())
+                                    .filter(|_| effected.is_none() && self.liquify_preview(l.id).is_none());
                                 // a layer Liquify works on shows through its map
                                 // (a picture still packed: a clear one in its place until it is unpacked;
                                 // playing, unpacked now: every frame shows whole)
                                 let pixels = self.liquify_preview(l.id).unwrap_or_else(|| {
-                                    if self.playing() {
+                                    if nested.is_some() {
+                                        &l.pixels
+                                    } else if self.playing() {
                                         tooncraft_engine::unpack::ready_now(&l.pixels)
                                     } else {
                                         tooncraft_engine::unpack::ready_or_placeholder(&l.pixels)
                                     }
                                 });
-                                let effected = self.effects.get(l.id);
                                 let shown = effected.unwrap_or(pixels);
+                                let layer = |id, pixels, transform, nearest| match layer(id, pixels, transform, nearest)
+                                {
+                                    Layered::One(f) => Layered::One(FrameLayer { nested, ..f }),
+                                    other => other,
+                                };
                                 // a symbol whose clip's paper fills everything: that paper under it
                                 // (its own effects' picture holds it already)
                                 let fills = l.symbol.as_ref().and_then(|u| u.fills.as_ref());
@@ -5062,6 +5088,7 @@ impl Editor {
                                     let m = tooncraft_engine::symbol::FILL_EVERYWHERE;
                                     let plain = |id, pixels, transform, nearest| {
                                         Layered::One(FrameLayer {
+                                            nested: None,
                                             id,
                                             pixels,
                                             opacity: 1.0,
@@ -5072,7 +5099,10 @@ impl Editor {
                                         })
                                     };
                                     let under = plain(l.id | FILL_BIT, paper, [m.a, m.b, m.c, m.d, m.e, m.f], true);
-                                    let over = plain(l.id, shown, transform, false);
+                                    let over = match plain(l.id, shown, transform, false) {
+                                        Layered::One(f) => Layered::One(FrameLayer { nested, ..f }),
+                                        other => other,
+                                    };
                                     return tooncraft_engine::layered::grouped(l.blend, opacity, vec![under, over]);
                                 }
                                 return vec![layer(l.id, shown, transform, false)];
@@ -5180,6 +5210,7 @@ fn ghost_layers<'a>(
             let m = row.world_of(l, shown, local, fps, false);
             let m = peg.map_or(m, |p| m.then(p));
             vec![Layered::One(FrameLayer {
+                nested: l.symbol.as_ref().and_then(|u| u.nested.as_ref()),
                 id: l.id,
                 pixels: &l.pixels,
                 opacity: l.opacity,

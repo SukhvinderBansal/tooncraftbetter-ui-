@@ -169,9 +169,21 @@ fn session_on(p: Project) -> std::sync::Arc<Session> {
     s
 }
 
-/// The pictures of a gathered frame, in order.
-fn pictures(g: &Gathered) -> Vec<(u64, Raster)> {
-    g.layers.iter().flat_map(Layered::leaves).map(|l| (l.id, l.pixels.clone())).collect()
+/// What a gathered frame shows, in order: each picture (a symbol's frame laid out for the GPU by
+/// its number: its picture is drawn only when read).
+fn pictures(g: &Gathered) -> Vec<(u64, Shown)> {
+    g.layers.iter().flat_map(Layered::leaves).map(|l| (l.id, shown(&l.pixels, l.nested.as_deref()))).collect()
+}
+
+/// A picture, or a symbol's frame laid out by its number.
+#[derive(Debug, PartialEq)]
+enum Shown {
+    Picture(Raster),
+    Laid(u64),
+}
+
+fn shown(pixels: &Raster, nested: Option<&tooncraft_engine::nested::Nested>) -> Shown {
+    nested.map_or_else(|| Shown::Picture(pixels.clone()), |n| Shown::Laid(n.key))
 }
 
 /// The first layer of the open scene's first row's drawing changed (its first tile), as a stroke
@@ -267,7 +279,9 @@ fn a_frame_made_away_from_the_session_shows_what_one_made_holding_it_does() {
     s.with(|st| st.editor.go_to_frame(4));
     let (frame, current) = s.with(|st| {
         let (f, current) = st.editor.frame_after(work);
-        (f.layers.iter().flat_map(Layered::leaves).map(|l| l.pixels.clone()).collect::<Vec<_>>(), current)
+        let seen: Vec<Shown> =
+            f.layers.iter().flat_map(Layered::leaves).map(|l| shown(l.pixels, l.nested.map(|n| &**n))).collect();
+        (seen, current)
     });
     assert!(!current);
     s.with(|st| st.editor.go_to_frame(3));
@@ -356,4 +370,115 @@ fn a_projects_first_frame_drawn_tells_that_its_open_is_over() {
     let g = gather(&mut s.shared.state.lock(), 0.0);
     s.shared.frame_took(&g, Duration::ZERO);
     assert!(s.project_shown());
+}
+
+/// A `side`² picture of soft discs over a gradient band: many different sums when placed between
+/// pixels.
+fn discs(side: u32, seed: u32) -> Raster {
+    let mut r = Raster::new(side, side);
+    let s = side as f32;
+    let centres = [(0.3, 0.35, 0.18), (0.62, 0.4, 0.22), (0.45, 0.7, 0.15)];
+    let (cols, rows) = r.grid();
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let Some(t) = r.tile_mut(tx, ty) else { continue };
+            for (i, px) in t.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = (tx * 64 + i as u32 % 64) as f32;
+                let y = (ty * 64 + i as u32 / 64) as f32;
+                let mut c = [0.0f32; 4];
+                if (y - s / 2.0).abs() < 5.0 {
+                    let v = x / s;
+                    c = [v * 0.7, 0.3, (1.0 - v) * 0.6, 0.75];
+                }
+                for (k, &(cx, cy, radius)) in centres.iter().enumerate() {
+                    let d = ((x - cx * s).powi(2) + (y - cy * s).powi(2)).sqrt();
+                    let a = ((radius * s - d) / 2.5).clamp(0.0, 1.0) * (0.5 + 0.15 * (k as f32 + seed as f32 % 3.0));
+                    let col = [[0.9, 0.2, 0.1], [0.1, 0.6, 0.9], [0.95, 0.85, 0.2]][k];
+                    for ch in 0..3 {
+                        c[ch] = col[ch] * a + c[ch] * (1.0 - a);
+                    }
+                    c[3] = a + c[3] * (1.0 - a);
+                }
+                *px = c.map(|v| (v * 255.0).round() as u8);
+            }
+        }
+    }
+    r.drop_clear_tiles();
+    r
+}
+
+/// A symbol turned, scaled and moved by parts of a pixel in the scene, holding another turned the
+/// other way beside a picture of its own: the canvas composites their frames on the GPU (the
+/// symbol layer's picture never drawn on the processor for it, nor for its thumbnails), within a
+/// level of the canvas showing the pictures drawn on the processor (as before).
+#[test]
+fn the_canvas_composites_symbols_frames_on_the_gpu_within_a_level_of_their_pictures() {
+    use tooncraft_engine::geom::Vec2;
+    let gpu = match Gpu::headless() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    let side = 256;
+    let mut p = Project::new("rig", side, side, 24);
+    let mut inner_row = p.new_animation_layer("Inner");
+    let mut d = p.new_drawing(1, 1);
+    d.layers[0].pixels = discs(side, 1);
+    inner_row.drawings = vec![d];
+    let inner = p.new_symbol("Inner", (side, side), 24, vec![inner_row]);
+    let mut outer_row = p.new_animation_layer("Outer");
+    let mut d = p.new_drawing(1, 1);
+    let mut turned = p.new_symbol_layer("Inner", inner, Vec2::new(128.0, 128.0));
+    turned.transform.rotation = -0.5;
+    turned.transform.scale = Vec2::new(0.8, 1.1);
+    turned.transform.position = Vec2::new(140.3, 118.6);
+    let mut own = p.new_drawing_layer("Own");
+    own.pixels = discs(side, 2);
+    own.opacity = 0.6;
+    d.layers = vec![turned, own];
+    outer_row.drawings = vec![d];
+    let outer = p.new_symbol("Outer", (side, side), 24, vec![outer_row]);
+    let mut shown = p.new_symbol_layer("Outer", outer, Vec2::new(128.0, 128.0));
+    shown.transform.rotation = 0.3;
+    shown.transform.scale = Vec2::new(1.2, 1.2);
+    shown.transform.position = Vec2::new(127.5, 130.25);
+    p.scenes[0].layers[0].drawings[0].layers = vec![shown];
+    let screen = |on_gpu: bool| {
+        let s = session_on(p.clone());
+        s.set_gpu_symbols(on_gpu);
+        s.set_viewport(side as f32, side as f32, 1.0, 0.0, 0.0, 0.0, 0.0);
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, side);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let commands = s.render(&mut r, &gpu.device, &gpu.queue, &view, (side, side));
+        gpu.queue.submit([commands]);
+        let canvas = r.read_canvas(&gpu).unwrap();
+        // the layers panel's and the timeline's pictures of it
+        let thumbs = s.with(|st| {
+            let e = &st.editor;
+            let id = e.current_drawing_id().unwrap();
+            (e.drawing_layer_thumbnail(0, 40, 40).unwrap(), e.drawing_picture(0, id, 0).unwrap().pixels)
+        });
+        let undrawn = s.with(|st| st.editor.project.scenes[0].layers[0].drawings[0].layers[0].pixels.is_undrawn());
+        (canvas, thumbs, undrawn)
+    };
+    let (cpu, cpu_thumbs, _) = screen(false);
+    let (on_gpu, gpu_thumbs, undrawn) = screen(true);
+    let (most, count) =
+        cpu.iter().zip(&on_gpu).fold((0u8, 0usize), |(m, n), (a, b)| (m.max(a.abs_diff(*b)), n + usize::from(a != b)));
+    println!("a rig two deep on the GPU: {most} at most, {count} of {} channels differ", cpu.len());
+    assert!(cpu.iter().any(|v| *v > 0));
+    assert!(most <= 1, "{most}");
+    assert!(count * 100 < cpu.len(), "{count}");
+    assert!(undrawn, "its picture wasn't drawn for the canvas nor for its thumbnails");
+    // the thumbnails, looked up in the layout (framed by its area, a little wider than the drawn
+    // picture's ink): as much shows, never nothing
+    let inked = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
+    for (a, b) in [(&cpu_thumbs.0, &gpu_thumbs.0), (&cpu_thumbs.1, &gpu_thumbs.1)] {
+        let (a, b) = (inked(a), inked(b));
+        println!("a thumbnail: {a} pixels inked from the drawn picture, {b} from the layout");
+        assert!(b > 0 && b * 3 > a && b < a * 3, "{a} {b}");
+    }
 }

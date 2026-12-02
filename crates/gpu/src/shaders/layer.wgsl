@@ -4,7 +4,9 @@
 // four pixels nearest (or takes the one under it when the layer is scaled up a lot). The
 // composite may reach past the page: its pixels are the canvas's from the area's corner on. The
 // paper is drawn the same way, on the page only (or everywhere). A layer with a blend mode is laid by `fs_layer_blend`
-// onto a copy of what is under it (the backdrop), writing the result in place.
+// onto a copy of what is under it (the backdrop), writing the result in place. In a symbol's frame
+// the processor's sums are done: each pixel's colour rounded to bytes before it is laid, laid only
+// where placing the picture reaches.
 
 struct LayerParams {
     // rgb: the tint (the paper's colour for the paper); a: 1 to tint
@@ -17,8 +19,12 @@ struct LayerParams {
     // the composite's corner on the canvas, and the page's width and height
     area: vec4<f32>,
     // x: the blend mode's number; y, z: the layer's texture's corner in its pixels (it covers
-    // only its painted tiles)
+    // only its painted tiles); w: 1 for the processor's sums (a symbol's frame: the four nearest
+    // pixels blended however far it is scaled, the colour rounded to bytes, laid only within
+    // `clip`), 2 for them inside a group
     mode: vec4<f32>,
+    // where it lays anything with the processor's sums: its painted tiles where they are placed
+    clip: vec4<f32>,
 };
 
 @group(0) @binding(0) var layer_tex: texture_2d<f32>;
@@ -61,6 +67,10 @@ fn layer_colour(p: vec4<f32>) -> vec4<f32> {
         let page = at.x >= 0.0 && at.y >= 0.0 && at.x < params.area.z && at.y < params.area.w;
         return select(vec4<f32>(0.0), vec4<f32>(params.tint.rgb, 1.0), page || params.opacity.z > 0.5);
     }
+    let sums = params.mode.w > 0.5;
+    if (sums && (at.x < params.clip.x || at.y < params.clip.y || at.x >= params.clip.z || at.y >= params.clip.w)) {
+        return vec4<f32>(0.0);
+    }
     var c: vec4<f32>;
     if (params.back_move.z < 0.5) {
         c = fetch(vec2<i32>(floor(at)));
@@ -76,6 +86,13 @@ fn layer_colour(p: vec4<f32>) -> vec4<f32> {
             let top = mix(fetch(i), fetch(i + vec2<i32>(1, 0)), t.x);
             let bottom = mix(fetch(i + vec2<i32>(0, 1)), fetch(i + vec2<i32>(1, 1)), t.x);
             c = mix(top, bottom, t.y);
+        }
+    }
+    if (sums) {
+        c = floor(c * 255.0 + 0.5) / 255.0;
+        // (rounded to no coverage: nothing laid on the frame itself, its colour still in a group)
+        if (params.mode.w < 1.5 && c.a <= 0.0) {
+            return vec4<f32>(0.0);
         }
     }
     if (params.tint.a > 0.5) {

@@ -1815,6 +1815,7 @@ impl Reader {
             loop_bounds: (lo.and_then(|l| i64_at(l, "s")), lo.and_then(|l| i64_at(l, "e"))),
             framed: None,
             fills: None,
+            nested: None,
         };
         let l = DrawingLayer {
             id,

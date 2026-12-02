@@ -230,7 +230,7 @@ mod tests {
             frame_stack(&c, f, None, false)
                 .iter()
                 .flat_map(Layered::leaves)
-                .map(|(r, _, back, _)| (*r as *const _, back.map_or(0.0, |b| -b.e)))
+                .map(|(r, _, back, _, _)| (*r as *const _, back.map_or(0.0, |b| -b.e)))
                 .collect()
         };
         let pixels = |id| {

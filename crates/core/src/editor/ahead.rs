@@ -42,6 +42,12 @@ pub fn pictures_budget(total: Option<u64>, available: Option<u64>, app: Option<u
     budget.max(PICTURES_LEAST)
 }
 
+/// Whether layer `l`'s picture is a symbol's, drawn only when something reads it (see
+/// `tooncraft_engine::symbol::SymbolPictures::gpu`): never unpacked ahead.
+fn drawn_when_read(l: &tooncraft_engine::project::DrawingLayer) -> bool {
+    l.symbol.is_some() && l.pixels.is_undrawn()
+}
+
 /// How many frames drawing `d` lies from `frame` (none inside it).
 fn distance(d: &Drawing, frame: u32) -> u32 {
     let end = d.start.saturating_add(d.length.max(1) - 1);
@@ -55,7 +61,8 @@ impl Editor {
         let Some(clip) = self.clip() else { return Vec::new() };
         let mut out: Vec<Arc<Packed>> = Vec::new();
         let shown = clip.layers.iter().flat_map(|r| &r.drawings).filter(|d| distance(d, self.frame) == 0);
-        for pixels in shown.flat_map(|d| &d.layers).map(|l| &l.pixels) {
+        // (a symbol layer's picture laid out for the GPU is drawn only when read: never ahead)
+        for pixels in shown.flat_map(|d| &d.layers).filter(|l| !drawn_when_read(l)).map(|l| &l.pixels) {
             pixels.mark_drawn();
             if let Some(p) = pixels.packed_part()
                 && !p.is_unpacked()
@@ -77,7 +84,9 @@ impl Editor {
         for k in 1..=count.min(length) {
             let frame = (self.frame.saturating_sub(1) + k) % length + 1;
             let shown = clip.layers.iter().flat_map(|r| &r.drawings).filter(|d| distance(d, frame) == 0);
-            for p in shown.flat_map(|d| &d.layers).filter_map(|l| l.pixels.packed_part()) {
+            for p in
+                shown.flat_map(|d| &d.layers).filter(|l| !drawn_when_read(l)).filter_map(|l| l.pixels.packed_part())
+            {
                 if !p.is_unpacked() && !out.iter().any(|q| Arc::ptr_eq(q, &p)) {
                     out.push(p);
                 }
@@ -102,7 +111,12 @@ impl Editor {
         }
         let mut out: Vec<Arc<Packed>> = Vec::new();
         let mut used = 0u64;
-        for p in order.into_iter().flat_map(|d| &d.layers).filter_map(|l| l.pixels.packed_part()) {
+        for p in order
+            .into_iter()
+            .flat_map(|d| &d.layers)
+            .filter(|l| !drawn_when_read(l))
+            .filter_map(|l| l.pixels.packed_part())
+        {
             if p.is_unpacked() || out.iter().any(|q| Arc::ptr_eq(q, &p)) {
                 continue;
             }

@@ -172,6 +172,16 @@ impl Editor {
             || self.project.file != before.file
     }
 
+    /// Whether symbols are laid out for the screen's GPU (else drawn on the processor, as before):
+    /// see `tooncraft_engine::symbol::SymbolPictures::gpu`.
+    pub(crate) fn set_gpu_symbols(&mut self, on: bool) {
+        if self.symbol_pictures.gpu != on {
+            self.symbol_pictures.gpu = on;
+            self.forget_symbol_pictures();
+            self.changed();
+        }
+    }
+
     /// What symbols hold may have changed: their pictures are made again.
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();
@@ -620,13 +630,26 @@ mod tests {
     /// after each stroke beside it); one changing a symbol's clip lets them go.
     #[test]
     fn a_step_in_the_scene_keeps_the_symbols_frames_and_one_in_a_symbol_lets_them_go() {
+        for gpu in [true, false] {
+            a_step_keeps_the_symbols_frames(gpu);
+        }
+    }
+
+    /// The frames kept laid out for the GPU (`gpu`) or drawn on the processor.
+    fn kept(e: &Editor, gpu: bool) -> usize {
+        if gpu { e.symbol_pictures.laid_kept().0 } else { e.symbol_pictures.frames_kept().0 }
+    }
+
+    fn a_step_keeps_the_symbols_frames(gpu: bool) {
         let mut e = editor();
+        e.set_gpu_symbols(gpu);
         assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
         let _ = e.render_frame();
-        assert_eq!(e.symbol_pictures.frames_kept().0, 1);
+        assert_eq!(kept(&e, gpu), 1);
+        assert_eq!(kept(&e, !gpu), 0);
         assert!(e.add_drawing_layer());
         let _ = e.render_frame();
-        assert_eq!(e.symbol_pictures.frames_kept().0, 1, "kept through a step in the scene");
+        assert_eq!(kept(&e, gpu), 1, "kept through a step in the scene");
         // painted inside the symbol: drawn again from what it now holds
         let at = e.current_drawing().unwrap().layers.iter().position(|l| l.symbol.is_some()).unwrap();
         assert!(e.edit_clip(at));
@@ -634,7 +657,7 @@ mod tests {
         assert!(e.stroke_begin(v.apply(Vec2::new(30.0, 15.0)), 1.0));
         e.stroke_to(v.apply(Vec2::new(34.0, 15.0)), 1.0);
         e.stroke_end();
-        assert_eq!(e.symbol_pictures.frames_kept().0, 0, "let go when the symbol changed");
+        assert_eq!(kept(&e, gpu), 0, "let go when the symbol changed");
     }
 
     #[test]

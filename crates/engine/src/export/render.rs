@@ -14,12 +14,15 @@
 //! pixel's middle. Vector layers are drawn again at the export's size (sharp at any size) except
 //! with Nearest, which takes them as they show on the canvas.
 
+use std::sync::Arc;
+
 use crate::blending::blend_pixel;
 use crate::brush::BlendMode;
 use crate::effects::EffectCache;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
 use crate::layered::{Layered, clip_part, drawing_part, group_picture, grouped, lay, row_items};
+use crate::nested::{Nested, NestedPart, picture_id};
 use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE, round_u8};
@@ -37,13 +40,39 @@ pub enum Resampling {
 }
 
 /// One picture of a frame, its opacity and mode, the shapes it was drawn from when it shows a
-/// vector layer as it is, and where it shows on the canvas.
+/// vector layer as it is, and where it shows on the canvas; what it is drawn from (for its
+/// texture's number on the GPU) and, a symbol layer's, its frame laid out for the GPU (see
+/// `nested`).
 struct Part<'a> {
     pixels: &'a Raster,
     vector: Option<&'a VectorArt>,
     opacity: f32,
     blend: BlendMode,
     matrix: Affine,
+    source: (u64, u8),
+    nested: Option<&'a Arc<Nested>>,
+}
+
+/// What a part's picture is (see [`Part::source`]): a layer's own, its effects' (a layer's, a
+/// row's or a group's), a symbol's paper filling everything, a page's paper through a camera, a
+/// vector layer drawn again in place.
+const OWN: u8 = 0;
+const EFFECTS: u8 = 1;
+const FILLS: u8 = 2;
+const SHEET: u8 = 3;
+const REDRAWN: u8 = 4;
+
+/// `pixels` laid unmoved at full strength, normally.
+fn plain(pixels: &Raster, source: (u64, u8)) -> Part<'_> {
+    Part {
+        pixels,
+        vector: None,
+        opacity: 1.0,
+        blend: BlendMode::Normal,
+        matrix: Affine::IDENTITY,
+        source,
+        nested: None,
+    }
 }
 
 /// The pictures frame `frame` of `clip` shows, bottom first, with their masks and groups laid out
@@ -54,7 +83,15 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
     let effected = |id, opacity: f32, blend| {
         fx.get(id).map(|pixels| {
             let opacity = opacity.clamp(0.0, 1.0);
-            vec![Layered::One(Part { pixels, vector: None, opacity, blend, matrix: view })]
+            vec![Layered::One(Part {
+                pixels,
+                vector: None,
+                opacity,
+                blend,
+                matrix: view,
+                source: (id, EFFECTS),
+                nested: None,
+            })]
         })
     };
     let rows = |row: &'a AnimationLayer, time: &RowTime| {
@@ -76,9 +113,25 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
                 .filter(|_| opacity > 0.0 && fx.get(layer.id).is_none());
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
-                Some(pixels) => Some(Part { pixels, vector: None, opacity, blend, matrix }),
+                Some(pixels) => Some(Part {
+                    pixels,
+                    vector: None,
+                    opacity,
+                    blend,
+                    matrix,
+                    source: (layer.id, EFFECTS),
+                    nested: None,
+                }),
                 None if layer.is_clear() && fills.is_none() => None,
-                None => Some(Part { pixels: &layer.pixels, vector: layer.shapes(), opacity, blend, matrix }),
+                None => Some(Part {
+                    pixels: &layer.pixels,
+                    vector: layer.shapes(),
+                    opacity,
+                    blend,
+                    matrix,
+                    source: (layer.id, OWN),
+                    nested: layer.symbol.as_ref().and_then(|u| u.nested.as_ref()),
+                }),
             };
             match (fills, part) {
                 (Some(paper), Some(part)) => {
@@ -88,6 +141,8 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
                         opacity: 1.0,
                         blend: BlendMode::Normal,
                         matrix: FILL_EVERYWHERE,
+                        source: (layer.id, FILLS),
+                        nested: None,
                     };
                     let part = Part { opacity: 1.0, blend: BlendMode::Normal, ..part };
                     grouped(layer.blend, opacity, vec![Layered::One(under), Layered::One(part)])
@@ -230,12 +285,13 @@ fn draw_tiles(
     if paper_page {
         let mut sheet = Raster::new(page.0.max(1), page.1.max(1));
         sheet.paste(0, 0, page.0.max(1), page.1.max(1), &paper.repeat(page.0.max(1) as usize * page.1.max(1) as usize));
-        put(&Part { pixels: &sheet, vector: None, opacity: 1.0, blend: BlendMode::Normal, matrix: view }, &mut out);
+        let sheet = Part { matrix: view, ..plain(&sheet, (0, SHEET)) };
+        put(&sheet, &mut out);
     }
     for item in parts(clip, frame, fx, view) {
         match group_picture(&item, &like, &leaf) {
             Some((together, blend)) => {
-                let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
+                let group = Part { blend, ..plain(&together, (0, OWN)) };
                 put(&group, &mut out);
             }
             None => {
@@ -247,6 +303,84 @@ fn draw_tiles(
     }
     out.drop_clear_tiles();
     Some(out)
+}
+
+/// A frame laid out for the GPU (see [`nested_layout`]): the paper filling it, its pictures, and
+/// the bytes of those made for it alone.
+pub(crate) type Layout = (Option<[u8; 4]>, Vec<Layered<NestedPart>>, u64);
+
+/// What [`frame_picture`] lays for frame `frame` of `clip` (a canvas of `canvas` pixels) drawn
+/// `width` × `height`, laid out for the GPU (see `nested`), `fx` holding its effects' pictures:
+/// the paper filling it when it shows, and its pictures bottom first with their groups and masks,
+/// each placed as placing takes it (a move alone by whole pixels), a moved vector layer drawn
+/// again in place as [`frame_picture`] draws it, a symbol layer showing its frame laid out in turn.
+/// None when the frame isn't drawn at its canvas's size (or its camera's), as [`frame_picture`]
+/// then draws it otherwise. With them, the bytes of the pictures made for it alone.
+pub(crate) fn nested_layout(
+    clip: &Clip,
+    fx: &EffectCache,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+) -> Option<Layout> {
+    let (w, h) = (width.max(1), height.max(1));
+    let page = canvas;
+    let (canvas, view, camera) =
+        match clip.camera_at(frame).and_then(|(c, m)| Some(((c.width, c.height), m.inverse()?))) {
+            Some((size, view)) => (size, view, true),
+            None => (canvas, Affine::IDENTITY, false),
+        };
+    if canvas != (w, h) {
+        return None;
+    }
+    let paper = clip.paper_colour_at(frame).premultiplied_bytes();
+    let paper_page = clip.background_visible && camera && !clip.background_infinite;
+    let fill = (clip.background_visible && !paper_page).then_some(paper);
+    let made = std::cell::Cell::new(0u64);
+    let laid = |p: &Part<'_>| {
+        if p.source.1 != OWN && p.source.1 != FILLS {
+            made.set(made.get() + p.pixels.painted_bytes());
+        }
+        NestedPart {
+            id: picture_id(p.source.0, p.source.1, p.pixels),
+            pixels: p.pixels.clone(),
+            nested: p.nested.cloned(),
+            opacity: p.opacity,
+            blend: p.blend,
+            matrix: snapped(p.matrix),
+        }
+    };
+    let mut items = Vec::new();
+    if paper_page {
+        let (pw, ph) = (page.0.max(1), page.1.max(1));
+        let mut sheet = Raster::new(pw, ph);
+        sheet.paste(0, 0, pw, ph, &paper.repeat(pw as usize * ph as usize));
+        items.push(Layered::One(laid(&Part { matrix: view, ..plain(&sheet, (0, SHEET)) })));
+    }
+    for item in parts(clip, frame, fx, view) {
+        match &item {
+            // laid alone: a moved vector layer drawn again where it shows
+            Layered::One(part) => match part.vector {
+                Some(art) if !is_identity(part.matrix) => {
+                    let drawn = art.mapped(part.matrix).render(w, h);
+                    let source = (part.source.0, REDRAWN);
+                    items.push(Layered::One(laid(&plain(&drawn, source).with(part))));
+                }
+                _ => items.push(Layered::One(laid(part))),
+            },
+            // in a group every picture is placed
+            _ => items.push(item.map(&mut |p| laid(p))),
+        }
+    }
+    Some((fill, items, made.get()))
+}
+
+impl<'a> Part<'a> {
+    /// It, with `from`'s opacity and mode.
+    fn with(self, from: &Part<'_>) -> Part<'a> {
+        Part { opacity: from.opacity, blend: from.blend, ..self }
+    }
 }
 
 /// Every pixel of `out` (within its size; its tiles' parts past it left clear) set to `px`.
@@ -471,14 +605,15 @@ fn draw_once(
     if paper_page {
         let mut sheet = Raster::new(page.0.max(1), page.1.max(1));
         sheet.paste(0, 0, page.0.max(1), page.1.max(1), &paper.repeat(page.0.max(1) as usize * page.1.max(1) as usize));
-        put(&Part { pixels: &sheet, vector: None, opacity: 1.0, blend: BlendMode::Normal, matrix: view }, &mut out);
+        let sheet = Part { matrix: view, ..plain(&sheet, (0, SHEET)) };
+        put(&sheet, &mut out);
     }
     let mut grouped_moved = false;
     for item in parts(clip, frame, fx, view) {
         match group_picture(&item, &like, &leaf) {
             Some((together, blend)) => {
                 grouped_moved |= holds_moved(&item);
-                let group = Part { pixels: &together, vector: None, opacity: 1.0, blend, matrix: Affine::IDENTITY };
+                let group = Part { blend, ..plain(&together, (0, OWN)) };
                 put(&group, &mut out);
             }
             None => {

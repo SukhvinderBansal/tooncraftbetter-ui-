@@ -71,6 +71,7 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
         paper_infinite: false,
         layers: vec![
             Layered::One(FrameLayer {
+                nested: None,
                 id: 2,
                 pixels: &ghost,
                 opacity: 0.5,
@@ -80,6 +81,7 @@ fn layers_composite_over_the_paper_with_opacity_and_tint() {
                 blend: BlendMode::Normal,
             }),
             Layered::One(FrameLayer {
+                nested: None,
                 id: 1,
                 pixels: &ink,
                 opacity: 1.0,
@@ -117,6 +119,7 @@ fn a_masked_group_shows_where_its_base_covers_or_where_it_doesnt_inverted() {
     fill(&mut ink, 0, 0, w, h, [255, 0, 0, 255]);
     fn layer(id: u64, pixels: &Raster) -> FrameLayer<'_> {
         FrameLayer {
+            nested: None,
             id,
             pixels,
             opacity: 1.0,
@@ -174,7 +177,7 @@ fn layers_and_groups_with_blend_modes_meet_what_is_under_them() {
     let mut soft = Raster::new(w, h);
     fill(&mut soft, 60, 0, 70, h, [64, 0, 0, 128]);
     fn layer(id: u64, pixels: &Raster, opacity: f32, blend: BlendMode) -> FrameLayer<'_> {
-        FrameLayer { id, pixels, opacity, tint: None, transform: UNMOVED, nearest: false, blend }
+        FrameLayer { nested: None, id, pixels, opacity, tint: None, transform: UNMOVED, nearest: false, blend }
     }
     let render = |layers: Vec<Layered<FrameLayer<'_>>>| {
         let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -251,6 +254,7 @@ fn moved_turned_and_scaled_layers_show_where_their_transform_puts_them() {
             paper: Some([1.0, 1.0, 1.0]),
             paper_infinite: false,
             layers: vec![Layered::One(FrameLayer {
+                nested: None,
                 id: 1,
                 pixels: &ink,
                 opacity: 1.0,
@@ -297,6 +301,7 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
         paper: Some([1.0, 1.0, 1.0]),
         paper_infinite: false,
         layers: vec![Layered::One(FrameLayer {
+            nested: None,
             id: 7,
             pixels: &ink,
             opacity: 1.0,
@@ -336,6 +341,7 @@ fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
             paper: None,
             paper_infinite: false,
             layers: vec![Layered::One(FrameLayer {
+                nested: None,
                 id: 1,
                 pixels: ink,
                 opacity: 1.0,
@@ -373,6 +379,7 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
         paper: Some([1.0, 1.0, 1.0]),
         paper_infinite: false,
         layers: vec![Layered::One(FrameLayer {
+            nested: None,
             id: 1,
             pixels: &ink,
             opacity: 1.0,
@@ -411,7 +418,11 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
     assert!(close(at(&px, tw, 70, 170), [20, 20, 20, 255]));
     // moved back onto the page: the composite is the page again
     let first = *frame.leaves()[0];
-    let frame = Frame { layers: vec![Layered::One(FrameLayer { transform: UNMOVED, ..first })], revision: 2, ..frame };
+    let frame = Frame {
+        layers: vec![Layered::One(FrameLayer { nested: None, transform: UNMOVED, ..first })],
+        revision: 2,
+        ..frame
+    };
     gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
     let (area, _) = r.read_composite(&gpu).unwrap();
     assert_eq!((area.x, area.y, area.width, area.height), (0, 0, 100, 80));
@@ -458,6 +469,7 @@ fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
             paper: Some([1.0, 1.0, 1.0]),
             paper_infinite: false,
             layers: vec![Layered::One(FrameLayer {
+                nested: None,
                 id: 1,
                 pixels: &ink,
                 opacity: 1.0,
@@ -521,6 +533,7 @@ fn a_layer_is_sent_a_run_of_changed_tiles_at_a_time() {
             paper: Some([1.0; 3]),
             paper_infinite: false,
             layers: vec![Layered::One(FrameLayer {
+                nested: None,
                 id: 1,
                 pixels: ink,
                 opacity: 1.0,

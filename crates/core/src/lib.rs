@@ -1131,6 +1131,12 @@ impl Session {
 }
 
 impl Session {
+    /// Whether symbol layers' frames are composited on the GPU (the default) or drawn on the
+    /// processor as an export draws them: for comparing the two.
+    pub fn set_gpu_symbols(&self, on: bool) {
+        self.edit(|e| e.set_gpu_symbols(on));
+    }
+
     /// The memory free now (bytes): the least of what the system says now and what it last told.
     fn memory_free(&self) -> Option<u64> {
         let told = self.with(|st| st.memory.available);
@@ -1358,6 +1364,7 @@ struct GatheredLayer {
     transform: [f32; 6],
     nearest: bool,
     blend: tooncraft_engine::brush::BlendMode,
+    nested: Option<Arc<tooncraft_engine::nested::Nested>>,
 }
 
 /// The selection's mask in a gathered frame: its id, pixels, map, strength and the hatching's
@@ -1481,6 +1488,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
                 transform: l.transform,
                 nearest: l.nearest,
                 blend: l.blend,
+                nested: l.nested.cloned(),
             })
         })
         .collect();
@@ -1519,6 +1527,7 @@ pub(crate) fn paint(
         .iter()
         .map(|item| {
             item.map(&mut |l: &GatheredLayer| gpu::FrameLayer {
+                nested: l.nested.as_ref(),
                 id: l.id,
                 pixels: &l.pixels,
                 opacity: l.opacity,

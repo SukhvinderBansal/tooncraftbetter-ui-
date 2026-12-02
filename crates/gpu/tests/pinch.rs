@@ -47,6 +47,7 @@ fn a_pinch_over_layers_past_the_page_composites_now_and_then() {
         .map(|(i, p)| {
             let transform = if i == 11 { [2.0, 0.0, 0.0, 2.0, -960.0, -540.0] } else { [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
             Layered::One(FrameLayer {
+                nested: None,
                 id: i as u64 + 1,
                 pixels: p,
                 opacity: 0.5,

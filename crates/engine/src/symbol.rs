@@ -11,9 +11,14 @@
 //! resolution, from the top left, and the layer's box is the camera's rectangle.
 //!
 //! A symbol layer's picture is made for the frame being drawn (see [`show_symbols`]); a clip that
-//! is already being drawn further out (a symbol inside itself) shows nothing.
+//! is already being drawn further out (a symbol inside itself) shows nothing. For the screen
+//! ([`SymbolPictures::gpu`]) its clip's frame is laid out for the GPU instead (see `nested`): the
+//! GPU composites it, and the picture is drawn on the processor only when something reads it (its
+//! effects, a fill reading the canvas, the transform's box); thumbnails and the pipette look points
+//! up in the layout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::colour::Rgba;
@@ -21,6 +26,7 @@ use crate::easing::EaseKind;
 use crate::export::render;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::keyframes::{KeyValue, Keyframes};
+use crate::nested::Nested;
 use crate::playback::LoopMode;
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project, take_in};
 use crate::projfile::FileIds;
@@ -64,6 +70,10 @@ pub struct SymbolUse {
     /// infinite, no camera): a small picture of its colour laid by [`FILL_EVERYWHERE`] under the
     /// symbol's own (set with its picture; not kept in files).
     pub fills: Option<Raster>,
+    /// Its frame laid out for the screen's GPU, which shows it in place of its picture (the
+    /// picture is then drawn only when something reads it: see [`SymbolPictures::gpu`]); set with
+    /// its picture, not kept in files.
+    pub nested: Option<Arc<Nested>>,
 }
 
 /// The map that lays a symbol's [`SymbolUse::fills`] picture over all of the plane: its middle
@@ -128,6 +138,7 @@ impl SymbolUse {
             loop_bounds: (None, None),
             framed: None,
             fills: None,
+            nested: None,
         }
     }
 
@@ -199,6 +210,10 @@ pub const FRAMES_BUDGET: u64 = 64 << 20;
 /// needing more than this draws some of them again): a rig of large nested symbols played through
 /// needs some 200 MB of them kept to draw only what changes from frame to frame.
 pub const FRAMES_MOST: u64 = 384 << 20;
+
+/// The most clip frames kept laid out, and how many beyond those the last frame used.
+pub const LAID_MOST: usize = 4096;
+pub const LAID_BEYOND: usize = 512;
 
 /// How long reading a project may spend giving its symbol layers their first pictures (see
 /// [`Project::show_every_symbol`]): the rest are drawn when shown.
@@ -274,6 +289,39 @@ pub struct SymbolPictures {
     /// The most bytes of frames kept, any let go past it (a picture made once, for a thumbnail:
     /// none is needed again once it is drawn into what holds it); none: as [`FRAMES_MOST`] says.
     most: Option<u64>,
+    /// Symbols are laid out for the screen's GPU rather than drawn (see `nested`): each symbol
+    /// layer is given its frame laid out, and a picture drawn only when something reads it.
+    pub gpu: bool,
+    /// Each clip's frames laid out, by the clip's id, frame and holder's canvas, each with the
+    /// picture given with it and the pass that last used it; and the bytes of the pictures they
+    /// made themselves (see [`Nested::made`]).
+    laid: HashMap<LayoutKey, KeptLayout>,
+    laid_bytes: u64,
+    /// What the pictures given with layouts are drawn from, when one is drawn (made once a pass).
+    sources: Option<Arc<Sources>>,
+}
+
+/// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
+type LayoutKey = (Id, u32, (u32, u32));
+
+/// A clip's frame laid out for the GPU (none where it can't be: the picture shows instead), the
+/// picture given with it (drawn when read), and the pass that last used it.
+#[derive(Clone, Debug)]
+struct KeptLayout {
+    nested: Option<Arc<Nested>>,
+    picture: Raster,
+    used: u64,
+}
+
+/// What a symbol layer's picture given with its layout is drawn from when something reads it: the
+/// project's symbol clips (shared with it as they were), the file's ids, the videos, and the open
+/// symbol's stand-in.
+#[derive(Debug)]
+struct Sources {
+    symbols: crate::project::Symbols,
+    ids: FileIds,
+    videos: Vec<crate::video::Video>,
+    open: Option<Symbol>,
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
@@ -285,6 +333,7 @@ struct Made {
     pixels: Raster,
     framed: Option<(u32, u32)>,
     fills: Option<Raster>,
+    nested: Option<Arc<Nested>>,
     pending: bool,
 }
 
@@ -295,6 +344,9 @@ pub struct FramesMemory {
     pub bytes: u64,
     pub once: u64,
     pub peak: u64,
+    /// The clip frames kept laid out for the GPU, and the bytes of the pictures they made alone.
+    pub laid: usize,
+    pub laid_bytes: u64,
 }
 
 impl SymbolPictures {
@@ -309,14 +361,87 @@ impl SymbolPictures {
         SymbolPictures { most: Some(bytes), ..self }
     }
 
+    /// These, laying symbols out for the screen's GPU (see [`SymbolPictures::gpu`]) or not.
+    pub fn with_gpu(self, on: bool) -> SymbolPictures {
+        SymbolPictures { gpu: on, ..self }
+    }
+
     /// Forgets every picture (what symbols hold has changed, or the layers' pictures were put
     /// back as they were).
     pub fn forget(&mut self) {
         self.frames.clear();
         self.frames_bytes = 0;
+        self.laid.clear();
+        self.laid_bytes = 0;
         self.shown.clear();
         self.ready.clear();
         self.drawn.clear();
+    }
+
+    /// How many clip frames are kept laid out, and the bytes of the pictures they made themselves.
+    pub fn laid_kept(&self) -> (usize, u64) {
+        (self.laid.len(), self.laid_bytes)
+    }
+
+    /// Clip `clip`'s frame `frame` laid out for a holder's canvas `canvas`, with its picture, if
+    /// kept (marked used by this pass).
+    fn kept_layout(&mut self, clip: Id, frame: u32, canvas: (u32, u32)) -> Option<(Option<Arc<Nested>>, Raster)> {
+        let pass = self.pass;
+        self.laid.get_mut(&(clip, frame, canvas)).map(|k| {
+            k.used = pass;
+            (k.nested.clone(), k.picture.clone())
+        })
+    }
+
+    /// Keeps clip `clip`'s frame `frame` laid out for `canvas`, with its picture; past
+    /// [`FRAMES_MOST`] (or [`LAID_MOST`] of them) those before this pass are let go.
+    fn keep_layout(&mut self, clip: Id, frame: u32, canvas: (u32, u32), nested: Option<Arc<Nested>>, picture: Raster) {
+        let bytes = nested.as_ref().map_or(0, |n| n.made);
+        let kept = KeptLayout { nested, picture, used: self.pass };
+        if let Some(old) = self.laid.insert((clip, frame, canvas), kept) {
+            self.laid_bytes = self.laid_bytes.saturating_sub(old.nested.map_or(0, |n| n.made));
+        }
+        self.laid_bytes += bytes;
+        if self.laid_bytes > FRAMES_MOST || self.laid.len() > LAID_MOST {
+            self.let_layouts_go(FRAMES_MOST, LAID_MOST, true);
+        }
+    }
+
+    /// Before a pass lays symbols out: those the last pass used are kept, the others within
+    /// [`FRAMES_BUDGET`] and [`LAID_BEYOND`] of them (the least recently used let go first).
+    fn trim_layouts(&mut self) {
+        let pass = self.pass;
+        let (mut bytes, mut count) = (0, 0);
+        for k in self.laid.values().filter(|k| k.used >= pass) {
+            bytes += k.nested.as_ref().map_or(0, |n| n.made);
+            count += 1;
+        }
+        let most = FRAMES_BUDGET.saturating_add(bytes).min(FRAMES_MOST);
+        let many = (count + LAID_BEYOND).min(LAID_MOST);
+        if self.laid_bytes > most || self.laid.len() > many {
+            self.let_layouts_go(most, many, false);
+        }
+    }
+
+    /// Lets go of kept layouts until they make `most` bytes and number `many` at most: those before
+    /// this pass first, the least recently used first, then (unless `older_only`) this pass's.
+    fn let_layouts_go(&mut self, most: u64, many: usize, older_only: bool) {
+        let pass = self.pass;
+        let mut order: Vec<(LayoutKey, bool, u64, u64)> = self
+            .laid
+            .iter()
+            .filter(|(_, k)| !(older_only && k.used >= pass))
+            .map(|(key, k)| (*key, k.used >= pass, k.used, k.nested.as_ref().map_or(0, |n| n.made)))
+            .collect();
+        order.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)));
+        for (key, _, _, bytes) in order {
+            if self.laid_bytes <= most && self.laid.len() <= many {
+                break;
+            }
+            if self.laid.remove(&key).is_some() {
+                self.laid_bytes = self.laid_bytes.saturating_sub(bytes);
+            }
+        }
     }
 
     /// Takes in what `made` (a copy of these, given to [`Project::make_symbols`] on a copy of the
@@ -329,11 +454,13 @@ impl SymbolPictures {
         // (they began as a copy of these: what they hold now is the newer)
         let old = SymbolPictures {
             frames: std::mem::replace(&mut self.frames, made.frames),
+            laid: std::mem::replace(&mut self.laid, made.laid),
             ready: std::mem::replace(&mut self.ready, made.ready),
             drawn: std::mem::replace(&mut self.drawn, if layers_drawn { made.drawn } else { HashMap::new() }),
             ..SymbolPictures::default()
         };
         self.frames_bytes = made.frames_bytes;
+        self.laid_bytes = made.laid_bytes;
         self.frames_peak = self.frames_peak.max(made.frames_peak);
         self.pass = self.pass.max(made.pass);
         self.given = true;
@@ -451,6 +578,8 @@ impl SymbolPictures {
             bytes: self.frames_bytes,
             once: seen.len() as u64 * crate::raster::TILE_BYTES as u64,
             peak: peak.max(self.frames_bytes),
+            laid: self.laid.len(),
+            laid_bytes: self.laid_bytes,
         }
     }
 }
@@ -483,7 +612,7 @@ impl Project {
 
     /// A new symbol clip `name` of `size` at `fps` holding `layers`, over a white paper that fills
     /// everything (and isn't drawn where the clip shows in another).
-    fn new_symbol(&mut self, name: &str, size: (u32, u32), fps: u32, layers: Vec<AnimationLayer>) -> Id {
+    pub fn new_symbol(&mut self, name: &str, size: (u32, u32), fps: u32, layers: Vec<AnimationLayer>) -> Id {
         let id = self.new_id();
         let clip = Clip {
             id,
@@ -770,6 +899,7 @@ pub(crate) fn show_drawing(
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
             // (its frame stays kept while it shows)
             pictures.touch_frame(u.clip, at);
+            pictures.touch_layout(u.clip, at, canvas);
             continue;
         }
         // made away from the project for what it shows now
@@ -779,6 +909,7 @@ pub(crate) fn show_drawing(
             if let Some(u) = l.symbol.as_mut() {
                 u.framed = m.framed;
                 u.fills = m.fills;
+                u.nested = m.nested;
             }
             l.pixels = m.pixels;
             // drawn with a video's picture still coming: drawn again next time
@@ -793,6 +924,9 @@ pub(crate) fn show_drawing(
         // only what is made already: a frame drawn of its canvas's size (anything else is left)
         if pictures.only_kept {
             let kept = match found {
+                Some(s) if !chain.contains(&u.clip) && pictures.gpu => {
+                    pictures.laid.contains_key(&(s.clip.id, at, canvas))
+                }
                 Some(s) if !chain.contains(&u.clip) => pictures
                     .frames
                     .get(&(s.clip.id, at))
@@ -805,15 +939,19 @@ pub(crate) fn show_drawing(
             }
         }
         let was = std::mem::replace(&mut pictures.pending, false);
-        let picture = match found {
-            Some(s) if !chain.contains(&u.clip) => clip_frame_cut(symbols, s, at, canvas, pictures, chain),
-            _ => Raster::new(canvas.0, canvas.1),
+        let (picture, nested) = match found {
+            Some(s) if !chain.contains(&u.clip) && pictures.gpu => {
+                laid_frame_cut(symbols, s, at, canvas, pictures, chain)
+            }
+            Some(s) if !chain.contains(&u.clip) => (clip_frame_cut(symbols, s, at, canvas, pictures, chain), None),
+            _ => (Raster::new(canvas.0, canvas.1), None),
         };
         let framed = found.and_then(|s| framing(&s.clip, at));
         let fills = found.filter(|s| paper_in_symbol(&s.clip, at).1).map(|s| fill_picture(s.clip.paper_colour_at(at)));
         if let Some(u) = l.symbol.as_mut() {
             u.framed = framed;
             u.fills = fills;
+            u.nested = nested;
         }
         l.pixels = picture;
         if top && !pictures.only_kept {
@@ -822,6 +960,7 @@ pub(crate) fn show_drawing(
                 pixels: l.pixels.clone(),
                 framed,
                 fills: l.symbol.as_ref().and_then(|u| u.fills.clone()),
+                nested: l.symbol.as_ref().and_then(|u| u.nested.clone()),
                 pending: pictures.pending,
             };
             pictures.ready.insert(l.id, m);
@@ -857,6 +996,117 @@ fn clip_frame_cut(
     let cut = fitted(clip_frame(symbols, s, frame, pictures, chain), canvas);
     pictures.keep_cut(s.clip.id, frame, canvas, &cut);
     cut
+}
+
+/// Symbol `s`'s frame `frame` laid out for the GPU for a holder's canvas `canvas` (see
+/// `nested`), with the picture given with it (drawn when read, as [`clip_frame_cut`] draws it):
+/// kept so for the next holder of that size showing it.
+fn laid_frame_cut(
+    symbols: &[Symbol],
+    s: &Symbol,
+    frame: u32,
+    canvas: (u32, u32),
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) -> (Raster, Option<Arc<Nested>>) {
+    if let Some((nested, picture)) = pictures.kept_layout(s.clip.id, frame, canvas) {
+        return (picture, nested);
+    }
+    let was = std::mem::replace(&mut pictures.pending, false);
+    let nested = laid_frame(symbols, s, frame, canvas, pictures, chain);
+    let pending = pictures.pending;
+    pictures.pending |= was;
+    let picture = pictures.drawn_when_read(s.clip.id, frame, canvas, chain);
+    // (laid out with a video's picture still coming: laid out again next time)
+    if !pending {
+        pictures.keep_layout(s.clip.id, frame, canvas, nested.clone(), picture.clone());
+    }
+    (picture, nested)
+}
+
+/// Symbol `s`'s frame `frame` laid out (see [`clip_frame`]: its symbol layers laid out in turn, a
+/// clip already in `chain` showing nothing), cut to a holder's canvas `holder`; none where its
+/// frame isn't drawn at its own size (its picture then shows in its place).
+fn laid_frame(
+    symbols: &[Symbol],
+    s: &Symbol,
+    frame: u32,
+    holder: (u32, u32),
+    pictures: &mut SymbolPictures,
+    chain: &mut Vec<Id>,
+) -> Option<Arc<Nested>> {
+    let canvas = (s.width.max(1), s.height.max(1));
+    let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
+    let mut clip = s.clip.clone();
+    // its paper on its page (or its camera's frame); one filling everything goes under it instead
+    let (shows, everywhere) = paper_in_symbol(&s.clip, frame);
+    clip.background_visible = shows && !everywhere;
+    chain.push(s.clip.id);
+    show_in(symbols, &mut clip, frame, canvas, pictures, chain);
+    chain.pop();
+    let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+    let mut fx = crate::effects::EffectCache::default();
+    fx.update(&clip, frame, cap, &pictures.ids);
+    let (paper, items, made) = render::nested_layout(&clip, &fx, frame, canvas, w, h)?;
+    let size = (w.min(holder.0.max(1)), h.min(holder.1.max(1)));
+    Some(Arc::new(Nested::new(s.clip.id, frame, size, paper, items, made)))
+}
+
+impl SymbolPictures {
+    /// Marks clip `clip`'s frame `frame` laid out for `canvas`, if kept, as used by this pass.
+    fn touch_layout(&mut self, clip: Id, frame: u32, canvas: (u32, u32)) {
+        let pass = self.pass;
+        if let Some(k) = self.laid.get_mut(&(clip, frame, canvas)) {
+            k.used = pass;
+        }
+    }
+
+    /// The picture of clip `clip`'s frame `frame` cut to a holder's canvas `canvas` (inside the
+    /// clips of `chain`), drawn the first time it is read (see [`Raster::drawn_when_read`]).
+    fn drawn_when_read(&self, clip: Id, frame: u32, canvas: (u32, u32), chain: &[Id]) -> Raster {
+        let Some(src) = self.sources.clone() else { return Raster::new(canvas.0, canvas.1) };
+        let chain = chain.to_vec();
+        Raster::drawn_when_read(canvas.0, canvas.1, Arc::new(move |_, _| src.draw(clip, frame, canvas, &chain)))
+    }
+}
+
+impl Sources {
+    /// Clip `clip`'s frame `frame` drawn and cut to `canvas`, as [`clip_frame_cut`] draws it for a
+    /// symbol layer inside the clips of `chain`.
+    fn draw(&self, clip: Id, frame: u32, canvas: (u32, u32), chain: &[Id]) -> Raster {
+        let mut pictures = SymbolPictures {
+            ids: self.ids.clone(),
+            videos: self.videos.clone(),
+            wait: true,
+            open: self.open.clone(),
+            ..SymbolPictures::default()
+        };
+        let found = match self.open.as_ref() {
+            Some(open) if open.clip.id == clip => Some(open),
+            _ => self.symbols.iter().find(|s| s.clip.id == clip),
+        };
+        match found {
+            Some(s) if !chain.contains(&clip) => {
+                clip_frame_cut(&self.symbols, s, frame, canvas, &mut pictures, &mut chain.to_vec())
+            }
+            _ => Raster::new(canvas.0, canvas.1),
+        }
+    }
+}
+
+/// The packed pictures the frames laid out for the symbol layers `clip` shows at frame `frame`
+/// lay, unpacked now on the workers (the frame shows whole: as drawing them would).
+fn unpack_laid(clip: &Clip, frame: u32) {
+    let mut packed = Vec::new();
+    let mut seen = HashSet::new();
+    for (row, time) in clip.layers.iter().zip(clip.row_times(frame)) {
+        let Some(time) = time else { continue };
+        let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
+        for n in d.layers.iter().filter_map(|l| l.symbol.as_ref().and_then(|u| u.nested.as_ref())) {
+            n.packed(&mut packed, &mut seen);
+        }
+    }
+    crate::unpack::unpack_now(packed);
 }
 
 /// Layer `l`, `local` frames into its drawing, shows its keyed path or text there: drawn away from
@@ -1005,18 +1255,25 @@ impl Project {
     /// that symbol clip) the picture of its clip's frame there.
     pub fn show_symbols(&mut self, scene: usize, symbol: Option<Id>, frame: u32, pictures: &mut SymbolPictures) {
         self.prepare_pass(pictures);
+        let unpack = pictures.gpu && !pictures.only_kept;
         match symbol {
             None => {
                 let canvas = (self.width, self.height);
                 let Project { scenes, symbols, .. } = self;
                 if let Some(clip) = scenes.get_mut(scene) {
                     show_symbols(symbols, clip, frame, canvas, pictures);
+                    if unpack {
+                        unpack_laid(clip, frame);
+                    }
                 }
             }
             Some(id) => {
                 if let Some(clip) = self.open_symbol_shown(id, frame, pictures)
                     && let Some(s) = self.symbol_mut(id)
                 {
+                    if unpack {
+                        unpack_laid(&clip, frame);
+                    }
                     s.clip = clip;
                 }
             }
@@ -1031,7 +1288,11 @@ impl Project {
             None => self.show_symbols(scene, None, frame, pictures),
             Some(id) => {
                 self.prepare_pass(pictures);
-                let _ = self.open_symbol_shown(id, frame, pictures);
+                if let Some(clip) = self.open_symbol_shown(id, frame, pictures)
+                    && pictures.gpu
+                {
+                    unpack_laid(&clip, frame);
+                }
             }
         }
     }
@@ -1048,11 +1309,19 @@ impl Project {
         pictures.pending = false;
         if !pictures.only_kept {
             pictures.trim_frames();
+            pictures.trim_layouts();
             pictures.pass += 1;
             pictures.ready.clear();
             pictures.drawn.clear();
             pictures.given = false;
+            pictures.sources = pictures.gpu.then(|| self.sources(None));
         }
+    }
+
+    /// What pictures given with layouts are drawn from (see [`Sources`]), the open symbol clip
+    /// standing in as `open`.
+    fn sources(&self, open: Option<Symbol>) -> Arc<Sources> {
+        Arc::new(Sources { symbols: self.symbols.clone(), ids: self.file.clone(), videos: self.videos.clone(), open })
     }
 
     /// Symbol clip `id` (open), a copy of it with its symbol layers given their pictures at
@@ -1063,6 +1332,9 @@ impl Project {
         let canvas = (s.width, s.height);
         let mut clip = s.clip.clone();
         pictures.open = Some(Symbol { clip: empty_clip(id), width: s.width, height: s.height });
+        if pictures.gpu && !pictures.only_kept {
+            pictures.sources = Some(self.sources(pictures.open.clone()));
+        }
         show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
         pictures.open = None;
         Some(clip)
@@ -1706,5 +1978,116 @@ mod tests {
         show_symbols(&p.symbols, &mut clip, 1, (4, 4), &mut pictures);
         assert_eq!(clip.layers[0].drawings[0].layers[0].pixels.pixel(0, 0), [0, 255, 0, 255]);
         assert_eq!(p.symbols_in(&clip), [id]);
+    }
+
+    /// A rig of two symbols, the outer one holding the inner turned and scaled beside a picture of
+    /// its own, shown by a scene on a canvas smaller than the outer clip's: its frame laid out.
+    fn rig() -> Project {
+        let mut p = Project::new("r", 120, 80, 24);
+        let mut inner_row = p.new_animation_layer("Inner");
+        let mut d = p.new_drawing(1, 3);
+        d.layers[0].pixels = Raster::new(100, 100);
+        d.layers[0].pixels.paste(10, 10, 30, 20, &[200, 40, 10, 255].repeat(600));
+        inner_row.drawings = vec![d];
+        let inner = p.new_symbol("Inner", (100, 100), 24, vec![inner_row]);
+        let mut outer_row = p.new_animation_layer("Outer");
+        let mut d = p.new_drawing(1, 3);
+        let mut turned = p.new_symbol_layer("Use", inner, Vec2::new(25.0, 20.0));
+        turned.transform.rotation = 0.4;
+        turned.transform.scale = Vec2::new(1.5, 1.2);
+        turned.transform.position = Vec2::new(60.5, 40.25);
+        let mut own = p.new_drawing_layer("Own");
+        own.pixels = Raster::new(200, 150);
+        own.pixels.paste(140, 90, 20, 20, &[0, 90, 200, 255].repeat(400));
+        own.pixels.paste(0, 0, 8, 8, &[20, 200, 20, 128].repeat(64));
+        // wholly past the scene's canvas
+        let mut far = p.new_drawing_layer("Far");
+        far.pixels = Raster::new(200, 150);
+        far.pixels.paste(150, 100, 20, 20, &[0, 0, 0, 255].repeat(400));
+        d.layers = vec![turned, own, far];
+        outer_row.drawings = vec![d];
+        let outer = p.new_symbol("Outer", (200, 150), 24, vec![outer_row]);
+        let shown = p.new_symbol_layer("Shown", outer, Vec2::ZERO);
+        p.scenes[0].layers[0].drawings[0].layers = vec![shown];
+        p
+    }
+
+    /// Laid out for the GPU, a symbol layer gets its frame laid out (its clip's frames inside it
+    /// laid out in turn, cut to the holder's canvas: what lies wholly past it left out, the area
+    /// what its pictures reach) and a picture drawn only when read, then the processor's picture
+    /// as before; no frame is drawn on the processor for it, and a second pass reads the layouts
+    /// kept.
+    #[test]
+    fn a_symbol_laid_out_for_the_gpu_is_drawn_only_when_its_picture_is_read() {
+        let p = rig();
+        let mut cpu = p.clone();
+        cpu.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        let want = cpu.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+        let mut gpu = p.clone();
+        let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        gpu.show_symbols(0, None, 1, &mut pictures);
+        let l = &gpu.scenes[0].layers[0].drawings[0].layers[0];
+        let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+        assert!(l.pixels.is_undrawn());
+        assert_eq!(pictures.frames_kept().0, 0, "no frame drawn on the processor");
+        // cut to the scene's canvas; the picture lying wholly past it left out
+        assert_eq!(n.size, (120, 80));
+        assert_eq!(n.items.len(), 2, "{:?}", n.items.iter().map(|i| i.leaves().len()).collect::<Vec<_>>());
+        let inner = n.items.iter().flat_map(|i| i.leaves()).find_map(|p| p.nested.clone()).unwrap();
+        assert_eq!(inner.size, (100, 100));
+        // (its painted tile)
+        assert_eq!(inner.area, IRect::new(0, 0, 64, 64));
+        assert!(n.area.x0 == 0 && n.area.y0 == 0 && n.area.x1 <= 120 && n.area.y1 <= 80, "{:?}", n.area);
+        assert_eq!(pictures.laid_kept().0, 2);
+        // read: drawn as the processor draws it
+        assert_eq!(l.pixels.read_rect(l.pixels.bounds()), want.read_rect(want.bounds()));
+        assert!(!l.pixels.is_undrawn());
+        // a second pass at the same frame reads what is kept
+        let mut again = p.clone();
+        let mut more = pictures.clone();
+        more.shown.clear();
+        again.show_symbols(0, None, 1, &mut more);
+        let m = again.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().and_then(|u| u.nested.clone());
+        assert!(m.is_some_and(|m| Arc::ptr_eq(&m, &n)));
+    }
+
+    /// A point looked up in a symbol's frame laid out gives the picture's pixel under it where
+    /// nothing is placed between pixels, so a thumbnail or the pipette needn't draw it.
+    #[test]
+    fn a_point_looked_up_in_a_frame_laid_out_is_the_drawn_pictures_pixel() {
+        let mut p = rig();
+        // unturned, moved by whole pixels
+        if let Some(l) = p.symbols[1].clip.layers[0].drawings[0].layers.first_mut() {
+            l.transform = Transform::default();
+            l.transform.position = Vec2::new(7.0, 3.0);
+        }
+        let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        p.show_symbols(0, None, 1, &mut pictures);
+        let l = &p.scenes[0].layers[0].drawings[0].layers[0];
+        let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+        let mut thumb_reads = 0;
+        for (x, y) in [(0, 0), (5, 5), (20, 15), (47, 33), (46, 32), (16, 13), (17, 13), (119, 79), (60, 60)] {
+            let c = crate::nested::colour_under(&l.pixels, Some(&n), None, x as f32 + 0.5, y as f32 + 0.5);
+            assert!(l.pixels.is_undrawn(), "not drawn to be looked up");
+            thumb_reads += 1;
+            let drawn = cpu_pixel(&rig_moved(), x, y);
+            assert_eq!(c.map(|v| (v * 255.0).round() as u8), drawn, "({x}, {y})");
+        }
+        assert_eq!(thumb_reads, 9);
+    }
+
+    fn rig_moved() -> Project {
+        let mut p = rig();
+        if let Some(l) = p.symbols[1].clip.layers[0].drawings[0].layers.first_mut() {
+            l.transform = Transform::default();
+            l.transform.position = Vec2::new(7.0, 3.0);
+        }
+        p
+    }
+
+    fn cpu_pixel(p: &Project, x: u32, y: u32) -> [u8; 4] {
+        let mut p = p.clone();
+        p.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        p.scenes[0].layers[0].drawings[0].layers[0].pixels.pixel(x, y)
     }
 }

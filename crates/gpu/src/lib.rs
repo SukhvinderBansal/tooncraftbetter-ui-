@@ -27,6 +27,13 @@
 //! again. The composite's own textures (its smaller copies, the groups' scratch textures, the
 //! copy under a blend mode, that picture) keep within [`COMPOSITE_BUDGET`]: the composite reaches
 //! no further past the page than they fit.
+//!
+//! A symbol layer's frame laid out (see `tooncraft_engine::nested`) is composited first in a
+//! texture of its own, the frames inside it before it, and laid in place of its picture. These
+//! passes do the processor's sums (each picture placed and rounded to bytes, laid over and rounded
+//! again; a group's colour rounded before it is laid), so what they make is what the processor's
+//! drawing of the symbol would hold, within a level. A frame laid out the same is composited once
+//! and kept (within [`NESTED_BUDGET`]) for the composites after.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -35,13 +42,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::geom::Affine;
 use tooncraft_engine::layered::Layered;
+use tooncraft_engine::nested::{Nested, tile_aligned};
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
+use tooncraft_engine::transform::mapped_bounds;
 
 pub use wgpu;
 
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The most bytes of symbol frames' composites kept beyond those the last render drew (see
+/// [`FrameLayer::nested`]), the least recently drawn let go first.
+pub const NESTED_BUDGET: u64 = 128 << 20;
 
 /// The most bytes of layer textures kept on the GPU at once (see the module) where the device's
 /// memory isn't known: a frame showing more is laid in turns.
@@ -327,6 +341,10 @@ pub struct FrameLayer<'a> {
     pub nearest: bool,
     /// How it meets what is under it.
     pub blend: BlendMode,
+    /// A symbol layer's frame laid out (see `tooncraft_engine::nested`): composited in a texture
+    /// of its own and laid in place of `pixels` (the map is from that frame's pixels), which are
+    /// read only where it can't be (it is larger than the device's textures).
+    pub nested: Option<&'a Arc<Nested>>,
 }
 
 /// A selection to hatch round: its mask (the coverage in a picture's alpha), the map from the
@@ -477,7 +495,10 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
     let (pw, ph) = (f64::from(pw), f64::from(ph));
     // where the layers reach
     let corners = frame.leaves().into_iter().flat_map(|layer| {
-        let b = layer.pixels.content_tile_bounds();
+        let b = match layer.nested {
+            Some(n) => n.area,
+            None => layer.pixels.content_tile_bounds(),
+        };
         let [a, bb, c, d, e, f] = layer.transform.map(f64::from);
         let shows = !b.is_empty() && layer.transform.iter().all(|v| v.is_finite()) && (a * d - bb * c).abs() > 1e-12;
         let corners = if shows { vec![(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] } else { Vec::new() };
@@ -535,8 +556,25 @@ struct LayerParams {
     back_move: [f32; 4],
     /// The composite's corner on the canvas, and the page's width and height.
     area: [f32; 4],
-    /// The blend mode's number.
+    /// The blend mode's number, the corner of the picture's texture in its pixels, and 1 for the
+    /// processor's sums (see [`Exact`]).
     mode: [f32; 4],
+    /// Where a picture placed with the processor's sums may lay anything (the part of the target
+    /// its painted tiles cover, placed: what placing it on the processor reaches).
+    clip: [f32; 4],
+}
+
+/// Laid with no limit to where.
+const NO_CLIP: [f32; 4] = [-1.0e9, -1.0e9, 1.0e9, 1.0e9];
+
+/// A pass doing the processor's sums (a symbol's frame): each picture placed blending its four
+/// nearest pixels (never the nearest alone for being scaled up), its colour rounded to bytes before
+/// it is laid, laid only where placing it reaches; a group's colour rounded before it is laid; a
+/// pixel rounded to no coverage laying nothing on the frame itself (but its colour in a group).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exact {
+    No,
+    Yes,
 }
 
 /// The parameters' map back for `transform`: none (unmoved), or its inverse and whether to take
@@ -558,6 +596,33 @@ fn back_params(transform: [f32; 6], nearest: bool) -> ([f32; 4], [f32; 4]) {
     let (ie, iff) = (-(ia * e + ic * f), -(ib * e + id * f));
     let nearest = if nearest || det.abs().sqrt() > NEAREST_ABOVE { 1.0 } else { 0.0 };
     ([ia, ib, ic, id], [ie, iff, 1.0, nearest])
+}
+
+/// As [`back_params`], for a pass doing the processor's sums: blending its four nearest pixels
+/// however far it is scaled up (unless `nearest`).
+fn exact_back_params(transform: [f32; 6], nearest: bool) -> ([f32; 4], [f32; 4]) {
+    let (back, mut back_move) = back_params(transform, nearest);
+    if back_move[2] > 0.5 && !nearest {
+        back_move[3] = 0.0;
+    }
+    (back, back_move)
+}
+
+/// Where `layer`, laid in a pass doing the processor's sums, may lay anything: as placing it on the
+/// processor reaches, every pixel of the frame's tiles its painted tiles (a symbol frame's: its
+/// area's tiles) cover once placed by its map.
+fn exact_clip(layer: &FrameLayer<'_>) -> [f32; 4] {
+    let [a, b, c, d, e, f] = layer.transform;
+    let m = Affine { a, b, c, d, e, f };
+    if tooncraft_engine::transform::is_identity(m) {
+        return NO_CLIP;
+    }
+    let own = match layer.nested {
+        Some(n) => tile_aligned(n.area),
+        None => layer.pixels.content_tile_bounds(),
+    };
+    let r = tile_aligned(mapped_bounds(m, own));
+    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
 }
 
 #[repr(C)]
@@ -607,6 +672,8 @@ struct LayerTex {
     placement: Placement,
     /// Each covered tile's version as sent (0: clear), row by row.
     versions: Vec<u64>,
+    /// The packed picture it holds whole (see [`Raster::packed_id`]): nothing to look at again.
+    packed: Option<u64>,
     /// The render that last drew it.
     used: u64,
 }
@@ -710,6 +777,8 @@ pub struct TextureBytes {
     /// The composite with its smaller copies, the groups' scratch textures, the copy under a blend
     /// mode and the picture kept under the item changing.
     pub composite: u64,
+    /// The symbol frames' composites kept and their passes' scratch textures.
+    pub nested: u64,
 }
 
 /// A texture the size of the canvas's, to lay a group or its mask in, or a copy of a target under a
@@ -719,12 +788,73 @@ struct Scratch {
     view: wgpu::TextureView,
 }
 
+/// The textures a pass lays its groups and blend modes with, each its target's size: two a level
+/// of groups (the group's, then its mask's) and the copy under a blend mode.
+#[derive(Default)]
+struct PassTextures {
+    scratch: Vec<Scratch>,
+    backdrop: Option<Scratch>,
+    /// The render that last used them (a symbol frame's pass's).
+    used: u64,
+}
+
+impl PassTextures {
+    /// Made ready for `planned` laid in a target of `size`: as many scratch textures as its groups
+    /// need, the copy under a blend mode if anything has one.
+    fn ready(&mut self, device: &wgpu::Device, planned: &[Planned], size: (u32, u32)) {
+        let wanted = 2 * depth_of(planned);
+        if self.scratch.first().is_some_and(|s| (s.texture.width(), s.texture.height()) != size) {
+            self.scratch.clear();
+        }
+        while self.scratch.len() < wanted {
+            self.scratch.push(scratch_texture(device, size, false));
+        }
+        let blending = blends(planned);
+        if self.backdrop.as_ref().is_some_and(|b| (b.texture.width(), b.texture.height()) != size) {
+            self.backdrop = None;
+        }
+        if blending && self.backdrop.is_none() {
+            self.backdrop = Some(scratch_texture(device, size, true));
+        }
+    }
+
+    fn bytes(&self) -> u64 {
+        let side = |s: &Scratch| u64::from(s.texture.width()) * u64::from(s.texture.height()) * 4;
+        self.scratch.iter().map(side).sum::<u64>() + self.backdrop.as_ref().map_or(0, side)
+    }
+}
+
+/// A symbol frame's pass (see [`Renderer::compose_nested`]): the frame's number, its items as
+/// planned, the slot of its paper if it shows, and its texture's size.
+struct NestedPass {
+    key: u64,
+    planned: Vec<Planned>,
+    paper: Option<usize>,
+    size: (u32, u32),
+}
+
+/// A symbol frame's composite (see [`FrameLayer::nested`]): its texture, covering the frame's
+/// area, and the render that last drew it.
+struct NestedTex {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    used: u64,
+}
+
+impl NestedTex {
+    fn bytes(&self) -> u64 {
+        u64::from(self.texture.width()) * u64::from(self.texture.height()) * 4
+    }
+}
+
 /// A frame's items with their parameters' slots: a layer (its picture's id and mode), or a group at
 /// a depth (a masked group's base and whether that shows, its members) and its mode.
 enum Planned {
     Layer {
         slot: usize,
         id: u64,
+        /// A symbol frame's composite in place of the picture's texture (by the frame's number).
+        nested: Option<u64>,
         blend: BlendMode,
     },
     Group {
@@ -737,8 +867,23 @@ enum Planned {
     },
 }
 
-fn mode_param(blend: BlendMode) -> [f32; 4] {
-    [blend.raw() as f32, 0.0, 0.0, 0.0]
+fn mode_param(blend: BlendMode, sums: f32) -> [f32; 4] {
+    [blend.raw() as f32, 0.0, 0.0, sums]
+}
+
+/// Where each texture a pass reads starts, in its picture's pixels: the pictures' by their ids, the
+/// symbol frames' composites by the frames' numbers; and which composites can be shown (the
+/// others' layers show their pictures).
+struct Corners<'c> {
+    layers: &'c HashMap<u64, [f32; 2]>,
+    nested: &'c HashMap<u64, [f32; 2]>,
+}
+
+impl Corners<'_> {
+    /// The number of the composite `layer` shows in place of its picture, if any.
+    fn shown(&self, layer: &FrameLayer<'_>) -> Option<u64> {
+        layer.nested.map(|n| n.key).filter(|k| self.nested.contains_key(k))
+    }
 }
 
 fn tint_param(tint: Option<[f32; 3]>) -> [f32; 4] {
@@ -756,24 +901,40 @@ fn plan(
     depth: usize,
     area: [f32; 4],
     params: &mut Vec<LayerParams>,
-    corners: &HashMap<u64, [f32; 2]>,
+    corners: &Corners<'_>,
+    exact: Exact,
 ) -> Vec<Planned> {
     let (still, still_move) = back_params(UNMOVED, false);
+    // (2 inside a group: a pixel rounded to no coverage still adds its colour there, as laying a
+    // group's pictures together does; laid on the frame itself, it adds nothing)
+    let sums = match exact {
+        Exact::Yes if depth == 0 => 1.0,
+        Exact::Yes => 2.0,
+        Exact::No => 0.0,
+    };
     items
         .iter()
         .map(|item| match item {
             Layered::One(layer) => {
-                let (back, back_move) = back_params(layer.transform, layer.nearest);
-                let [cx, cy] = corners.get(&layer.id).copied().unwrap_or([0.0; 2]);
+                let ((back, back_move), clip) = match exact {
+                    Exact::Yes => (exact_back_params(layer.transform, layer.nearest), exact_clip(layer)),
+                    Exact::No => (back_params(layer.transform, layer.nearest), NO_CLIP),
+                };
+                let shown = corners.shown(layer);
+                let [cx, cy] = match shown {
+                    Some(key) => corners.nested.get(&key).copied().unwrap_or([0.0; 2]),
+                    None => corners.layers.get(&layer.id).copied().unwrap_or([0.0; 2]),
+                };
                 params.push(LayerParams {
                     tint: tint_param(layer.tint),
                     opacity: [opacity_param(layer.opacity), 0.0, 0.0, 0.0],
                     back,
                     back_move,
                     area,
-                    mode: [layer.blend.raw() as f32, cx, cy, 0.0],
+                    mode: [layer.blend.raw() as f32, cx, cy, sums],
+                    clip,
                 });
-                Planned::Layer { slot: params.len() - 1, id: layer.id, blend: layer.blend }
+                Planned::Layer { slot: params.len() - 1, id: layer.id, nested: shown, blend: layer.blend }
             }
             Layered::Masked { base, show_base, inverted, members, blend } => {
                 let inverted = if *inverted { 1.0 } else { 0.0 };
@@ -783,11 +944,12 @@ fn plan(
                     back: still,
                     back_move: still_move,
                     area,
-                    mode: mode_param(*blend),
+                    mode: mode_param(*blend, sums),
+                    clip: NO_CLIP,
                 });
                 let slot = params.len() - 1;
-                let base = plan(base, depth + 1, area, params, corners);
-                let members = plan(members, depth + 1, area, params, corners);
+                let base = plan(base, depth + 1, area, params, corners, exact);
+                let members = plan(members, depth + 1, area, params, corners, exact);
                 Planned::Group { slot, depth, base: Some(base), show_base: *show_base, members, blend: *blend }
             }
             Layered::Group { items, opacity, blend, tint } => {
@@ -797,14 +959,31 @@ fn plan(
                     back: still,
                     back_move: still_move,
                     area,
-                    mode: mode_param(*blend),
+                    mode: mode_param(*blend, sums),
+                    clip: NO_CLIP,
                 });
                 let slot = params.len() - 1;
-                let members = plan(items, depth + 1, area, params, corners);
+                let members = plan(items, depth + 1, area, params, corners, exact);
                 Planned::Group { slot, depth, base: None, show_base: false, members, blend: *blend }
             }
         })
         .collect()
+}
+
+/// Symbol frame `n` and every frame laid out in it, into `order` (each once, those inside a frame
+/// before it).
+fn nested_in_order<'n>(n: &'n Nested, order: &mut Vec<&'n Nested>, seen: &mut HashSet<u64>) {
+    if !seen.insert(n.key) {
+        return;
+    }
+    for item in &n.items {
+        for part in item.leaves() {
+            if let Some(inner) = part.nested.as_deref() {
+                nested_in_order(inner, order, seen);
+            }
+        }
+    }
+    order.push(n);
 }
 
 /// How many groups deep `items` go.
@@ -860,6 +1039,14 @@ fn composite_side(frame: &Frame<'_>, device_max: u32, in_turns: bool) -> u32 {
 /// places and modes, and how they are laid.
 fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
     match item {
+        Layered::One(l) if l.nested.is_some() => {
+            (7u8, l.id, l.nested.map(|n| n.key)).hash(h);
+            l.opacity.to_bits().hash(h);
+            l.tint.map(|t| t.map(f32::to_bits)).hash(h);
+            l.transform.map(f32::to_bits).hash(h);
+            l.nearest.hash(h);
+            l.blend.raw().hash(h);
+        }
         Layered::One(l) => {
             1u8.hash(h);
             l.id.hash(h);
@@ -991,10 +1178,14 @@ pub struct Renderer {
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
     canvas: Option<CanvasTex>,
-    /// Two a level of groups: the group's, then its mask's.
-    scratch: Vec<Scratch>,
-    /// A copy of the target under a layer or group with a blend mode.
-    backdrop: Option<Scratch>,
+    /// The composite's scratch textures and copy under a blend mode.
+    pass: PassTextures,
+    /// The symbol frames' composites kept, by the frames' numbers; the textures their passes lay
+    /// groups and blend modes with, by size; their pictures' parameters.
+    nested: HashMap<u64, NestedTex>,
+    nested_pass: HashMap<(u32, u32), PassTextures>,
+    nested_params: wgpu::Buffer,
+    nested_capacity: u64,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
@@ -1282,8 +1473,11 @@ impl Renderer {
             sampler,
             blank,
             canvas: None,
-            scratch: Vec::new(),
-            backdrop: None,
+            pass: PassTextures::default(),
+            nested: HashMap::new(),
+            nested_pass: HashMap::new(),
+            nested_params: params_buffer(device, params_capacity),
+            nested_capacity: params_capacity,
             composed: None,
             layers: HashMap::new(),
             renders: 0,
@@ -1325,11 +1519,10 @@ impl Renderer {
             (0..c.levels.len() as u32).map(|l| side((c.size.0 >> l).max(1), (c.size.1 >> l).max(1))).sum()
         });
         let scratch = |s: &Scratch| side(s.texture.width(), s.texture.height());
-        let composite = canvas
-            + self.scratch.iter().map(scratch).sum::<u64>()
-            + self.backdrop.as_ref().map_or(0, scratch)
-            + self.below.as_ref().map_or(0, |b| scratch(&b.scratch));
-        TextureBytes { layers, composite }
+        let composite = canvas + self.pass.bytes() + self.below.as_ref().map_or(0, |b| scratch(&b.scratch));
+        let nested = self.nested.values().map(NestedTex::bytes).sum::<u64>()
+            + self.nested_pass.values().map(PassTextures::bytes).sum::<u64>();
+        TextureBytes { layers, composite, nested }
     }
 
     /// The most bytes of layer textures kept at once since it was last asked.
@@ -1370,8 +1563,11 @@ impl Renderer {
         self.writes = 0;
         self.turns = 0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
+        // the symbol frames' composites first (those that can't be made show their pictures)
+        let (nested_corners, made) = self.compose_nested(device, queue, &mut encoder, frame);
+        let shows_nested = |l: &FrameLayer<'_>| l.nested.is_some_and(|n| nested_corners.contains_key(&n.key));
         // where each picture's texture lies (its painted tiles), and what they all take
-        let leaves = frame.leaves();
+        let leaves: Vec<&FrameLayer<'_>> = frame.leaves().into_iter().filter(|l| !shows_nested(l)).collect();
         let placements: HashMap<u64, Placement> =
             leaves.iter().map(|l| (l.id, self.placement(l.id, l.pixels))).collect();
         let shown: u64 = placements.values().map(Placement::bytes).sum();
@@ -1413,8 +1609,8 @@ impl Renderer {
                 self.sync_layer(device, queue, sel.id, sel.pixels, place);
             }
             let sigs = signatures(frame);
-            if self.composed != Some(frame.revision) || sigs != self.last_sigs {
-                encoder = self.compose_in_turns(device, queue, encoder, frame, sigs, &placements);
+            if made || self.composed != Some(frame.revision) || sigs != self.last_sigs {
+                encoder = self.compose_in_turns(device, queue, encoder, frame, sigs, &placements, &nested_corners);
                 self.composed = Some(frame.revision);
             }
         } else {
@@ -1432,7 +1628,8 @@ impl Renderer {
             }
             self.note_peak();
             self.evict();
-            if uploaded || self.composed != Some(frame.revision) {
+            if uploaded || made || self.composed != Some(frame.revision) {
+                let corners = Corners { layers: &corners, nested: &nested_corners };
                 self.compose(device, queue, &mut encoder, frame, &corners);
                 self.composed = Some(frame.revision);
                 self.turns = 1;
@@ -1443,6 +1640,151 @@ impl Renderer {
             self.hatch(device, queue, &mut encoder, target, target_size, view, surround, sel);
         }
         encoder.finish()
+    }
+
+    /// Composites the symbol frames `frame`'s layers show (see [`FrameLayer::nested`]) not kept
+    /// from before, each in a texture of its own over its area, those inside a frame before it,
+    /// with the processor's sums (see [`Exact`]); the others are kept while they fit
+    /// [`NESTED_BUDGET`] beyond those this render shows. Where each texture shown starts in its
+    /// frame's pixels, by the frame's number (a frame larger than the device's textures isn't
+    /// made: its layer shows its picture), and whether any was made.
+    fn compose_nested(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame<'_>,
+    ) -> (HashMap<u64, [f32; 2]>, bool) {
+        let renders = self.renders;
+        let max_side = device.limits().max_texture_dimension_2d;
+        let mut order: Vec<&Nested> = Vec::new();
+        let mut seen = HashSet::new();
+        for layer in frame.leaves() {
+            if let Some(n) = layer.nested {
+                nested_in_order(n.as_ref(), &mut order, &mut seen);
+            }
+        }
+        let mut corners = HashMap::new();
+        let mut todo: Vec<&Nested> = Vec::new();
+        for n in &order {
+            if n.area.width() > max_side || n.area.height() > max_side {
+                continue;
+            }
+            corners.insert(n.key, [n.area.x0 as f32, n.area.y0 as f32]);
+            match self.nested.get_mut(&n.key) {
+                Some(t) => t.used = renders,
+                None => todo.push(n),
+            }
+        }
+        // each pass planned, its pictures sent
+        let mut params: Vec<LayerParams> = Vec::new();
+        let mut passes: Vec<NestedPass> = Vec::new();
+        for n in &todo {
+            let items: Vec<FrameItem<'_>> = n
+                .items
+                .iter()
+                .map(|item| {
+                    item.map(&mut |p| FrameLayer {
+                        id: p.id,
+                        pixels: &p.pixels,
+                        opacity: p.opacity,
+                        tint: None,
+                        transform: [p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.e, p.matrix.f],
+                        nearest: false,
+                        blend: p.blend,
+                        nested: p.nested.as_ref(),
+                    })
+                })
+                .collect();
+            let mut textures = HashMap::new();
+            for item in &items {
+                for l in item.leaves() {
+                    if l.nested.is_some_and(|inner| corners.contains_key(&inner.key)) {
+                        continue;
+                    }
+                    let place = self.placement(l.id, l.pixels);
+                    self.sync_layer(device, queue, l.id, l.pixels, place);
+                    textures.insert(l.id, place.origin_px());
+                }
+            }
+            let area = [n.area.x0 as f32, n.area.y0 as f32, n.size.0 as f32, n.size.1 as f32];
+            let paper = n.paper.map(|[r, g, b, _]| {
+                let (back, back_move) = back_params(UNMOVED, false);
+                let tint = [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0];
+                let opacity = [1.0, 1.0, 1.0, 0.0];
+                params.push(LayerParams { tint, opacity, back, back_move, area, mode: [0.0; 4], clip: NO_CLIP });
+                params.len() - 1
+            });
+            let corners = Corners { layers: &textures, nested: &corners };
+            let planned = plan(&items, 0, area, &mut params, &corners, Exact::Yes);
+            passes.push(NestedPass {
+                key: n.key,
+                planned,
+                paper,
+                size: (n.area.width().max(1), n.area.height().max(1)),
+            });
+        }
+        self.note_peak();
+        if passes.is_empty() {
+            self.evict_nested();
+            return (corners, false);
+        }
+        // the parameters of every pass written once
+        let count = params.len() as u64;
+        if count > self.nested_capacity {
+            self.nested_capacity = count.next_power_of_two();
+            self.nested_params = params_buffer(device, self.nested_capacity);
+        }
+        let mut bytes = vec![0u8; (PARAMS_STRIDE * count) as usize];
+        for (slot, p) in params.iter().enumerate() {
+            let at = slot * PARAMS_STRIDE as usize;
+            if let Some(s) = bytes.get_mut(at..at + size_of::<LayerParams>()) {
+                s.copy_from_slice(bytemuck::bytes_of(p));
+            }
+        }
+        queue.write_buffer(&self.nested_params, 0, &bytes);
+        for NestedPass { key, planned, size, .. } in &passes {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("symbol frame"),
+                size: extent(size.0, size.1),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: CANVAS_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.nested.insert(*key, NestedTex { texture, view, used: renders });
+            let pass = self.nested_pass.entry(*size).or_default();
+            pass.ready(device, planned, *size);
+            pass.used = renders;
+        }
+        // drawn in order: a frame's own frames are made before it
+        for NestedPass { key, planned, paper, size } in &passes {
+            let (Some(tex), Some(pass)) = (self.nested.get(key), self.nested_pass.get(size)) else { continue };
+            let binds = self.binds_for(device, planned, count, *paper, &self.nested_params, pass);
+            let target = Target { texture: &tex.texture, view: &tex.view };
+            self.draw_list(encoder, planned, &binds, target, true, *paper, pass);
+        }
+        self.evict_nested();
+        (corners, true)
+    }
+
+    /// Lets go of the symbol frames' composites this render didn't draw past [`NESTED_BUDGET`] (the
+    /// least recently drawn first), and of the textures of passes this render didn't use.
+    fn evict_nested(&mut self) {
+        let renders = self.renders;
+        let mut total: u64 = self.nested.values().filter(|t| t.used < renders).map(NestedTex::bytes).sum();
+        while total > NESTED_BUDGET {
+            let oldest = self.nested.iter().filter(|(_, t)| t.used < renders).min_by_key(|(_, t)| t.used);
+            let Some((&key, t)) = oldest else { break };
+            total -= t.bytes();
+            self.nested.remove(&key);
+        }
+        self.nested_pass.retain(|_, p| p.used + 1 >= renders);
     }
 
     /// Where the texture of picture `id` (`pixels`) is to lie: where it lies, while that still
@@ -1501,11 +1843,16 @@ impl Renderer {
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let versions = vec![0; (place.tiles.0 * place.tiles.1) as usize];
-                let made = LayerTex { texture, view, full, placement: place, versions, used: renders };
+                let made = LayerTex { texture, view, full, placement: place, versions, packed: None, used: renders };
                 self.layers.entry(id).insert_entry(made).into_mut()
             }
         };
         tex.used = renders;
+        // a packed picture never changes: sent whole once, its tiles needn't be read again (nor
+        // unpacked again for it, when they were let go of)
+        if pixels.packed_id().is_some() && tex.packed == pixels.packed_id() {
+            return false;
+        }
         let mut sent = false;
         let row_bytes = (TILE * 4) as usize;
         let ((ox, oy), (cols, rows)) = (place.origin, place.tiles);
@@ -1569,6 +1916,8 @@ impl Renderer {
                 self.writes += 1;
             }
         }
+        // (unpacked: a picture refused the memory read clear this once, to be sent again)
+        tex.packed = pixels.packed_id().filter(|_| pixels.is_unpacked());
         sent
     }
 
@@ -1599,14 +1948,21 @@ impl Renderer {
         frame: &Frame<'_>,
         area: [f32; 4],
         size: (u32, u32),
-        corners: &HashMap<u64, [f32; 2]>,
+        corners: &Corners<'_>,
     ) -> (Vec<Planned>, u64) {
         let (back, back_move) = back_params(UNMOVED, false);
         let tint = frame.paper.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]);
         let everywhere = if frame.paper_infinite { 1.0 } else { 0.0 };
-        let mut params =
-            vec![LayerParams { tint, opacity: [1.0, 1.0, everywhere, 0.0], back, back_move, area, mode: [0.0; 4] }];
-        let planned = plan(&frame.layers, 0, area, &mut params, corners);
+        let mut params = vec![LayerParams {
+            tint,
+            opacity: [1.0, 1.0, everywhere, 0.0],
+            back,
+            back_move,
+            area,
+            mode: [0.0; 4],
+            clip: NO_CLIP,
+        }];
+        let planned = plan(&frame.layers, 0, area, &mut params, corners, Exact::No);
         let count = params.len() as u64;
         if count > self.params_capacity {
             self.params_capacity = count.next_power_of_two();
@@ -1620,29 +1976,27 @@ impl Renderer {
             }
         }
         queue.write_buffer(&self.layer_params, 0, &bytes);
-        // two scratch textures a level of groups, the canvas's size
+        // two scratch textures a level of groups, the canvas's size; the copy under a blend mode
         let wanted = 2 * depth_of(&planned);
-        if self.scratch.first().is_some_and(|s| (s.texture.width(), s.texture.height()) != size) {
-            self.scratch.clear();
-        }
-        self.scratch.truncate(wanted);
-        while self.scratch.len() < wanted {
-            self.scratch.push(scratch_texture(device, size, false));
-        }
-        // the copy under a blend mode
-        if !blends(&planned) || self.backdrop.as_ref().is_some_and(|b| (b.texture.width(), b.texture.height()) != size)
-        {
-            self.backdrop = None;
-        }
-        if blends(&planned) && self.backdrop.is_none() {
-            self.backdrop = Some(scratch_texture(device, size, true));
+        self.pass.ready(device, &planned, size);
+        self.pass.scratch.truncate(wanted);
+        if !blends(&planned) {
+            self.pass.backdrop = None;
         }
         (planned, count)
     }
 
     /// The bindings of `items` (and of the paper, with `paper`), among `count` slots.
-    fn binds_for(&self, device: &wgpu::Device, items: &[Planned], count: u64, paper: bool) -> Binds {
-        let backdrop = self.backdrop.as_ref().map_or(&self.blank, |b| &b.view);
+    fn binds_for(
+        &self,
+        device: &wgpu::Device,
+        items: &[Planned],
+        count: u64,
+        paper: Option<usize>,
+        params: &wgpu::Buffer,
+        pass: &PassTextures,
+    ) -> Binds {
+        let backdrop = pass.backdrop.as_ref().map_or(&self.blank, |b| &b.view);
         let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("layer"),
@@ -1652,7 +2006,7 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 1,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &self.layer_params,
+                            buffer: params,
                             offset: 0,
                             size: NonZeroU64::new(size_of::<LayerParams>() as u64),
                         }),
@@ -1663,10 +2017,10 @@ impl Renderer {
             })
         };
         let mut binds = Binds { slots: (0..count).map(|_| None).collect(), opaque: HashMap::new() };
-        if paper && let Some(b) = binds.slots.first_mut() {
+        if let Some(b) = paper.and_then(|slot| binds.slots.get_mut(slot)) {
             *b = Some(bind(&self.blank, &self.blank));
         }
-        self.bind_all(items, &mut binds, &bind);
+        self.bind_all(items, &mut binds, &bind, pass);
         binds
     }
 
@@ -1700,6 +2054,7 @@ impl Renderer {
         frame: &Frame<'_>,
         sigs: Vec<u64>,
         placements: &HashMap<u64, Placement>,
+        nested: &HashMap<u64, [f32; 2]>,
     ) -> wgpu::CommandEncoder {
         let Some((area, size, at, texture, level0)) = self.canvas.as_ref().and_then(|c| {
             let area = [c.area.x as f32, c.area.y as f32, c.page.0 as f32, c.page.1 as f32];
@@ -1708,7 +2063,7 @@ impl Renderer {
             return encoder;
         };
         let corners: HashMap<u64, [f32; 2]> = placements.iter().map(|(id, p)| (*id, p.origin_px())).collect();
-        let (planned, count) = self.prepare(device, queue, frame, area, size, &corners);
+        let (planned, count) = self.prepare(device, queue, frame, area, size, &Corners { layers: &corners, nested });
         let n = planned.len().min(frame.layers.len());
         let paper = paper_signature(frame);
         // the picture of the first items, while they are as it holds them
@@ -1780,14 +2135,25 @@ impl Renderer {
             }
             let items = frame.layers.get(i..end).unwrap_or_default();
             for layer in items.iter().flat_map(Layered::leaves) {
+                // (a symbol frame's composite shows in its picture's place: the picture isn't read)
+                if layer.nested.is_some_and(|n| nested.contains_key(&n.key)) {
+                    continue;
+                }
                 let place =
                     placements.get(&layer.id).copied().unwrap_or_else(|| self.placement(layer.id, layer.pixels));
                 self.sync_layer(device, queue, layer.id, layer.pixels, place);
             }
             self.note_peak();
             let turn = planned.get(i..end).unwrap_or_default();
-            let binds = self.binds_for(device, turn, count, i == 0 && frame.paper.is_some());
-            self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0));
+            let binds = self.binds_for(
+                device,
+                turn,
+                count,
+                (i == 0 && frame.paper.is_some()).then_some(0),
+                &self.layer_params,
+                &self.pass,
+            );
+            self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0), &self.pass);
             self.turns += 1;
             // the items under the one changing, kept as one picture
             if end == live && live > kept {
@@ -1832,7 +2198,7 @@ impl Renderer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame<'_>,
-        corners: &HashMap<u64, [f32; 2]>,
+        corners: &Corners<'_>,
     ) {
         let Some((area, size)) = self
             .canvas
@@ -1842,11 +2208,12 @@ impl Renderer {
             return;
         };
         let (planned, count) = self.prepare(device, queue, frame, area, size, corners);
-        let binds = self.binds_for(device, &planned, count, frame.paper.is_some());
+        let paper = frame.paper.is_some().then_some(0);
+        let binds = self.binds_for(device, &planned, count, paper, &self.layer_params, &self.pass);
         let Some(canvas) = self.canvas.as_ref() else { return };
         if let Some(level0) = canvas.levels.first() {
             let target = Target { texture: &canvas.texture, view: level0 };
-            self.draw_list(encoder, &planned, &binds, target, true, Some(0));
+            self.draw_list(encoder, &planned, &binds, target, true, Some(0), &self.pass);
         }
         self.mips(device, encoder);
     }
@@ -1858,9 +2225,15 @@ impl Renderer {
         items: &[Planned],
         binds: &mut Binds,
         bind: &impl Fn(&wgpu::TextureView, &wgpu::TextureView) -> wgpu::BindGroup,
+        pass: &PassTextures,
     ) {
         for item in items {
             match item {
+                Planned::Layer { slot, nested: Some(key), .. } => {
+                    if let (Some(b), Some(tex)) = (binds.slots.get_mut(*slot), self.nested.get(key)) {
+                        *b = Some(bind(&tex.view, &self.blank));
+                    }
+                }
                 Planned::Layer { slot, id, .. } => {
                     if let (Some(b), Some(tex)) = (binds.slots.get_mut(*slot), self.layers.get(id)) {
                         *b = Some(bind(&tex.view, &self.blank));
@@ -1868,7 +2241,7 @@ impl Renderer {
                 }
                 Planned::Group { slot, depth, base, show_base, members, .. } => {
                     if let (Some(b), Some(group), Some(mask)) =
-                        (binds.slots.get_mut(*slot), self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1))
+                        (binds.slots.get_mut(*slot), pass.scratch.get(2 * depth), pass.scratch.get(2 * depth + 1))
                     {
                         *b = Some(bind(&group.view, &mask.view));
                         if *show_base {
@@ -1876,9 +2249,9 @@ impl Renderer {
                         }
                     }
                     if let Some(base) = base {
-                        self.bind_all(base, binds, bind);
+                        self.bind_all(base, binds, bind, pass);
                     }
-                    self.bind_all(members, binds, bind);
+                    self.bind_all(members, binds, bind, pass);
                 }
             }
         }
@@ -1895,6 +2268,7 @@ impl Renderer {
         target: Target<'_>,
         clear: bool,
         first: Option<usize>,
+        pass: &PassTextures,
     ) {
         let mut pending: Vec<(usize, Draw)> = first.into_iter().map(|slot| (slot, Draw::Layer)).collect();
         let mut cleared = !clear;
@@ -1903,18 +2277,18 @@ impl Renderer {
                 Planned::Layer { slot, blend, .. } if *blend == BlendMode::Normal => pending.push((*slot, Draw::Layer)),
                 Planned::Layer { slot, .. } => {
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
-                    self.copy_backdrop(encoder, target);
+                    self.copy_backdrop(encoder, target, pass);
                     pending.push((*slot, Draw::LayerBlend));
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                 }
                 Planned::Group { slot, depth, base, show_base, members, blend } => {
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
-                    if let (Some(group), Some(mask)) = (self.scratch.get(2 * depth), self.scratch.get(2 * depth + 1)) {
+                    if let (Some(group), Some(mask)) = (pass.scratch.get(2 * depth), pass.scratch.get(2 * depth + 1)) {
                         let group = Target { texture: &group.texture, view: &group.view };
                         let mask = Target { texture: &mask.texture, view: &mask.view };
                         let mut group_clear = true;
                         if let Some(base) = base {
-                            self.draw_list(encoder, base, binds, mask, true, None);
+                            self.draw_list(encoder, base, binds, mask, true, None, pass);
                             if *show_base {
                                 // the base's colours, opaque, under its run
                                 let mut opaque = vec![(*slot, Draw::Opaque)];
@@ -1923,12 +2297,12 @@ impl Renderer {
                                 group_clear = false;
                             }
                         }
-                        self.draw_list(encoder, members, binds, group, group_clear, None);
+                        self.draw_list(encoder, members, binds, group, group_clear, None, pass);
                     }
                     if *blend == BlendMode::Normal {
                         pending.push((*slot, Draw::Group));
                     } else {
-                        self.copy_backdrop(encoder, target);
+                        self.copy_backdrop(encoder, target, pass);
                         pending.push((*slot, Draw::GroupBlend));
                         self.flush(encoder, &mut pending, binds, target, &mut cleared);
                     }
@@ -1939,8 +2313,8 @@ impl Renderer {
     }
 
     /// Copies `target` as it is now into the backdrop, for what is laid on it with a blend mode.
-    fn copy_backdrop(&self, encoder: &mut wgpu::CommandEncoder, target: Target<'_>) {
-        let Some(backdrop) = self.backdrop.as_ref() else { return };
+    fn copy_backdrop(&self, encoder: &mut wgpu::CommandEncoder, target: Target<'_>, pass: &PassTextures) {
+        let Some(backdrop) = pass.backdrop.as_ref() else { return };
         let (w, h) = (backdrop.texture.width(), backdrop.texture.height());
         if (target.texture.width(), target.texture.height()) != (w, h) {
             return;
@@ -2341,6 +2715,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, &(pixels, transform))| {
                     Layered::One(FrameLayer {
+                        nested: None,
                         id: i as u64,
                         pixels,
                         opacity: 1.0,

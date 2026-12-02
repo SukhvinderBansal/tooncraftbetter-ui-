@@ -32,6 +32,7 @@ pub mod mask;
 pub mod memory;
 pub mod merge;
 pub mod moves;
+pub mod nested;
 pub mod onion;
 pub mod paint;
 pub mod palette;

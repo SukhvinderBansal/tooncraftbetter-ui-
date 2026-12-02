@@ -58,6 +58,7 @@ fn a_readback_goes_in_bands_within_the_buffer_it_may_take() {
         paper: None,
         paper_infinite: false,
         layers: vec![Layered::One(FrameLayer {
+            nested: None,
             id: 1,
             pixels: &ink,
             opacity: 1.0,

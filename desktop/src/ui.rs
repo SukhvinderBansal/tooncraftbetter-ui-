@@ -95,6 +95,8 @@ pub struct UiState {
     pub properties_content: f32,
     pub properties_open: bool,
     pub popover: Option<Popover>,
+    /// The open popover's card as last laid out (which popover, where).
+    pub popover_card: Option<(Popover, Rect)>,
     /// The timeline row a row menu is for, and the row being renamed with its name so far.
     pub menu_row: usize,
     pub renaming_row: Option<(usize, String)>,
@@ -1205,7 +1207,20 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
     {
         state.choice_page = None;
     }
-    let Some(which) = state.popover else { return };
+    let Some(which) = state.popover else {
+        state.popover_card = None;
+        return;
+    };
+    // its card takes the presses and drags none of its own controls do: they reach nothing drawn
+    // before it (the timeline's buttons and bars, the canvas, the panels). Its controls come after
+    // and stay over it. (A preview shown only while its slider is held takes none.)
+    let held_preview = which == Popover::SliderPreview && !state.slider_preview.as_ref().is_some_and(|p| p.kept);
+    if !held_preview
+        && let Some((shown, card)) = state.popover_card
+        && shown == which
+    {
+        ui.interact(card, ui.scope_id().with("popover ground"), Sense::click_and_drag());
+    }
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("popover"));
     let p = ui.ctx().layer_painter(layer);
     let rect = match which {
@@ -1580,6 +1595,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
     };
+    state.popover_card = Some((which, rect));
     if let Some(label) = state.menu_pick.take() {
         match label.as_str() {
             "Settings" => {
@@ -1617,7 +1633,6 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
     }
     // a press beside it closes it and goes no further (a size or strength preview shown only while
     // its slider is held takes none)
-    let held_preview = which == Popover::SliderPreview && !state.slider_preview.as_ref().is_some_and(|p| p.kept);
     let pressed_beside = if held_preview {
         ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !rect.contains(at)))
     } else {
@@ -1702,10 +1717,13 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     // on the canvas, clear of the bars and panels on it, and under no card of its own (a quick
     // guide, an alert, a sheet: each an area over the editor's layer)
     let layer = ui.layer_id();
+    // (nor under an open menu's or popover's card: its wheel and presses are its own)
+    let over_card = crate::menu_guard::over_card(ui);
     let free = |p: Pos2| {
         canvas.contains(p)
             && !covered.iter().any(|r| r.contains(p))
             && ui.ctx().layer_id_at(p).is_none_or(|l| l == layer)
+            && !over_card
     };
     let response = ui.interact(canvas, ui.scope_id().with("canvas"), Sense::click_and_drag());
     let events = ui.input(|i| i.events.clone());

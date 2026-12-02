@@ -518,7 +518,7 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
     let list = Rect::from_min_max(pos2(panel.left(), panel.top() + tooncraft_core::effect_list_top()), panel.max);
     let dragged = ui.interact(list, ui.scope_id().with("effects list"), Sense::drag());
     let mut scroll = state.effect_scroll - dragged.drag_delta().y;
-    if ui.rect_contains_pointer(list) {
+    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
         scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
     state.effect_scroll = chrome::scroll_within(scroll, page.content, list.height());

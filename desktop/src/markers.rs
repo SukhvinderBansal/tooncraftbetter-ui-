@@ -412,7 +412,7 @@ pub fn picker_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: R
     let list = session.marker_picker_matching(mu.search.clone());
     let grid = Rect::from_min_max(pos2(panel.left(), panel.top() + pj::GRID_TOP - mk::PICKER_INSET_TOP), panel.max);
     let height = mk::marker_picker_height(list.len() as u32, grid.width());
-    if ui.rect_contains_pointer(grid) {
+    if ui.rect_contains_pointer(grid) && !crate::menu_guard::over_card(ui) {
         let d = ui.input(|i| i.smooth_scroll_delta.y);
         mu.picker_scroll -= d;
     }

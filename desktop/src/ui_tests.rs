@@ -2868,6 +2868,92 @@ fn a_drawing_held_at_the_timelines_right_side_scrolls_to_the_end_and_stays_respo
 }
 
 #[test]
+fn the_wheel_over_the_easing_popover_scrolls_its_list_never_the_timeline_behind_it() {
+    use tooncraft_core::chrome;
+    // the tester's report: wheeling through the easing curves scrolled the timeline behind them too
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1440.0, 900.0);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // a stroke held 31 frames with two opacity keys, the second picked (as the easing snapshot)
+    feed_60(&ctx, screen, drag_events(egui::pos2(500.0, 200.0), egui::pos2(800.0, 260.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    for _ in 0..30 {
+        session.extend_drawing();
+    }
+    session.set_keyframe_mode(true);
+    session.pick_key_row(Some(3));
+    session.go_to_frame(2);
+    session.add_keyframe();
+    session.go_to_frame(5);
+    session.add_keyframe();
+    assert!(session.pick_key(3, 5), "the key picked");
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let wheel = |at: egui::Pos2| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -240.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let settle = |ctx: &egui::Context, state: &mut UiState, at: egui::Pos2| {
+        feed_60(ctx, screen, (0..20).map(|_| egui::Event::PointerMoved(at)).collect(), |ui| {
+            ui::editor(ui, &session, state)
+        });
+    };
+    // the card: above the curves button at the timeline's bottom, 718 wide (a curve with a graph)
+    let anchor = egui::pos2(chrome::CURVES_X + 22.0, screen.1 - chrome::TIMELINE_BOTTOM);
+    let top = anchor.y - 14.0 - 321.0;
+    let over_list = egui::pos2(10.0 + 14.0 + 60.0, top + 52.0 + 120.0);
+    let over_graph = egui::pos2(10.0 + 148.0 + 150.0, top + 120.0);
+    // the timeline's frames reach under the graph (the cells start right of the layer column)
+    assert!(over_graph.x > chrome::LAYER_COLUMN);
+    // first, with no popover: the wheel over the same spot scrolls the timeline (so the test sees it)
+    let before = (state.timeline_scroll, state.timeline_vscroll);
+    feed_60(&ctx, screen, wheel(over_graph), |ui| ui::editor(ui, &session, &mut state));
+    settle(&ctx, &mut state, over_graph);
+    assert_ne!((state.timeline_scroll, state.timeline_vscroll), before, "the wheel reaches the timeline");
+    state.timeline_scroll = 0.0;
+    state.timeline_vscroll = 0.0;
+    // the popover open over it
+    session.set_easing_kind(1);
+    state.popover = Some(Popover::Easing);
+    state.popover_anchor = anchor;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Easing), "the popover shows the picked key's curve");
+    for at in [over_list, over_graph] {
+        feed_60(&ctx, screen, wheel(at), |ui| ui::editor(ui, &session, &mut state));
+        settle(&ctx, &mut state, at);
+        assert_eq!((state.timeline_scroll, state.timeline_vscroll), (0.0, 0.0), "{at:?}");
+        assert_eq!(state.popover, Some(Popover::Easing));
+    }
+    // nor does a drag or a tap on the card's blank parts (its title's row, its bottom edge) reach
+    // the timeline's frames, header or the canvas under it
+    let tl = session.timeline();
+    let layers = session.drawing_layers();
+    for (a, b) in [
+        (egui::pos2(260.0, top + 26.0), egui::pos2(520.0, top + 30.0)),
+        (egui::pos2(10.0 + 148.0 + 20.0, top + 318.0), egui::pos2(10.0 + 148.0 + 300.0, top + 318.0)),
+    ] {
+        feed_60(&ctx, screen, drag_events(a, b), |ui| ui::editor(ui, &session, &mut state));
+        feed_60(&ctx, screen, click_at(a), |ui| ui::editor(ui, &session, &mut state));
+        settle(&ctx, &mut state, b);
+        assert_eq!(state.popover, Some(Popover::Easing), "{a:?}");
+        assert_eq!((state.timeline_scroll, state.timeline_vscroll, state.header_scroll), (0.0, 0.0, 0.0), "{a:?}");
+        assert_eq!(session.timeline(), tl, "{a:?}");
+        assert_eq!(session.drawing_layers(), layers, "{a:?}");
+    }
+}
+
+#[test]
 fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_reach_every_preset_and_create() {
     use tooncraft_core::projects as pj;
     let dir = std::env::temp_dir().join(format!("tooncraft-sheet-fit-{}", std::process::id()));

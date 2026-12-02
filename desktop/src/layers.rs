@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let content = layers.len() as f32 * chrome::PANEL_ROW;
     let mut scroll = state.layers_scroll - crate::reorder::scrolled_by(ui, session, state, LayerList::DrawingLayers);
-    if ui.rect_contains_pointer(list) {
+    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
         scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
     let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));

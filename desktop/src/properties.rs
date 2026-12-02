@@ -671,7 +671,11 @@ fn typeface_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rec
     let most = (length - room).max(0.0);
     let chosen_end = page.chosen.map_or(0.0, |i| step * (i as f32 + 1.0));
     let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
-    let wheel = if ui.rect_contains_pointer(panel) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let wheel = if ui.rect_contains_pointer(panel) && !crate::menu_guard::over_card(ui) {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
     let scroll = (scroll - wheel).clamp(0.0, most);
     state.blend_scroll = Some(scroll);
     let list = Rect::from_min_max(pos2(panel.left(), top), panel.max);
@@ -782,7 +786,11 @@ pub(crate) fn picker_list(
     let room = list.height().max(0.0);
     let most = (length - room).max(0.0);
     let scroll = state.blend_scroll.unwrap_or((chosen_end - room).clamp(0.0, most));
-    let wheel = if ui.rect_contains_pointer(list) { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    let wheel = if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
+        ui.input(|i| i.smooth_scroll_delta.y)
+    } else {
+        0.0
+    };
     let scroll = (scroll - wheel).clamp(0.0, most);
     state.blend_scroll = Some(scroll);
     let p = p.with_clip_rect(list);
@@ -926,7 +934,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let window = Rect::from_min_max(pos2(panel.left(), top), panel.max);
     let visible = window.height().max(0.0);
     let mut scroll = chrome::scroll_within(state.properties_scroll, state.properties_content, visible);
-    if state.popover.is_none() && ui.rect_contains_pointer(window) {
+    if state.popover.is_none() && ui.rect_contains_pointer(window) && !crate::menu_guard::over_card(ui) {
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
         scroll = chrome::scroll_within(scroll - wheel, state.properties_content, visible);
     }

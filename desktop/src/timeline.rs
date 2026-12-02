@@ -40,7 +40,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let pinch_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
     let (zoom, hover, now) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos(), i.time));
     let mut pinched = None;
-    if ui.rect_contains_pointer(pinch_area) && zoom != 1.0 && zoom.is_finite() {
+    // an open menu's or popover's card over the timeline takes its own wheel, pinch and presses
+    let over_card = crate::menu_guard::over_card(ui);
+    if !over_card && ui.rect_contains_pointer(pinch_area) && zoom != 1.0 && zoom.is_finite() {
         if state.timeline_pinch.is_none() && session.timeline_pinch_begin() {
             state.timeline_pinch = Some(1.0);
         }
@@ -78,7 +80,9 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
     // and room for 40 more (the core's reach)
     let kept = |v: f32| chrome::timeline_scroll_kept(v, tl.frame_width, tl.length, cells.width());
-    if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
+    if over_card {
+        state.timeline_scroll = kept(state.timeline_scroll);
+    } else if rows_most > 0.0 && ui.rect_contains_pointer(rows) {
         state.timeline_vscroll -= d.y;
         state.timeline_scroll = kept(state.timeline_scroll - d.x);
     } else if ui.rect_contains_pointer(scroll_area) {
@@ -1066,6 +1070,7 @@ fn grid_input(
         && let Some(p) = at
         && grid.contains(p)
         && ui.rect_contains_pointer(grid)
+        && !crate::menu_guard::over_card(ui)
     {
         let (x, y) = local(p);
         session.grid_press(x, y, fw, window, now);
@@ -1128,6 +1133,7 @@ fn header_press(ui: &mut Ui, session: &Session, state: &mut UiState, header: Rec
         && let Some(p) = at
         && header.contains(p)
         && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
+        && !crate::menu_guard::over_card(ui)
     {
         // on a button? the header laid as `header_bar` lays it, scrolled as it shows
         let title =
@@ -1168,7 +1174,7 @@ fn scrolled_bar(ui: &mut Ui, scroll: &mut f32, rect: Rect, content: f32, id: &st
     if most > 0.0 {
         let response = ui.interact(rect, ui.scope_id().with(id).with("scroll"), Sense::drag());
         *scroll -= response.drag_delta().x;
-        if ui.rect_contains_pointer(rect) {
+        if ui.rect_contains_pointer(rect) && !crate::menu_guard::over_card(ui) {
             let d = ui.input(|i| i.smooth_scroll_delta);
             *scroll -= d.x + d.y;
         }

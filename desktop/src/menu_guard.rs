@@ -2,7 +2,8 @@
 //! nothing under it, the button or row that opened the menu included (a second tap there closes
 //! the menu, never opens it again). Each open menu says where its card is every frame
 //! ([`beside`]); a press beside every card is taken out of the next frame's input before egui or
-//! any of the editor's own handlers see it.
+//! any of the editor's own handlers see it. A wheel or a press on an open card is the card's alone:
+//! what lies under it (the timeline, the canvas, the panels) asks [`over_card`] and leaves it be.
 
 use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, TouchId, TouchPhase, Ui};
 
@@ -11,6 +12,8 @@ use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, TouchId, TouchPh
 pub struct MenuGuard {
     /// The open menus' cards laid out this frame, for the next frame's input.
     cards: Vec<Rect>,
+    /// The cards the frame before laid out (the ones open as this frame's input came).
+    shown: Vec<Rect>,
     /// Where this frame's press beside every card was, taken out of the input.
     taken: Option<Pos2>,
     /// A taken press still held: the mouse's buttons, and touches.
@@ -65,7 +68,26 @@ impl egui::Plugin for MenuGuard {
         // only the frame just drawn's cards count: a menu not drawn again is gone
         let cards = std::mem::take(&mut self.cards);
         self.taken = self.sift(&cards, &mut input.events);
+        self.shown = cards;
     }
+}
+
+/// Whether the pointer is over an open menu's or popover's card: its wheel and presses are the
+/// card's, never what lies under it (the timeline's frames scrolling while a popover's list is
+/// wheeled, a press on a card starting a drag on the frames under it).
+pub fn over_card(ui: &Ui) -> bool {
+    let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return false };
+    ui.ctx().with_plugin::<MenuGuard, _>(|g| g.shown.iter().any(|r| r.contains(at))).unwrap_or(false)
+}
+
+/// Whether the pointer is over an open card other than one holding `own` (a list on a popover's
+/// card, as the scenes popover's, takes its own presses; one under another card doesn't).
+pub fn over_card_beside(ui: &Ui, own: Rect) -> bool {
+    let Some(at) = ui.input(|i| i.pointer.hover_pos()) else { return false };
+    let mine = own.center();
+    ui.ctx()
+        .with_plugin::<MenuGuard, _>(|g| g.shown.iter().any(|r| r.contains(at) && !r.contains(mine)))
+        .unwrap_or(false)
 }
 
 /// The card `card` of a menu or popover open this frame: true when a press landed beside it

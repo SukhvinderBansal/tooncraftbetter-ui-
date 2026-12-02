@@ -1,0 +1,474 @@
+# Writing a plugin
+
+A plugin adds to ToonCraft: commands, rows in its menus, panels, settings, filters, brushes, a brush
+engine, keys, the interface's colours, and anything the app can do to a project. It is one
+`.tooncraft-plugin` file: someone imports it on Settings › Plugins, and it has a card there with its
+settings, a switch to turn it on, and Remove. With none on, the app is as it always was.
+
+A plugin is WebAssembly: one file runs on every platform the app runs on. You build it on your own
+computer, in Rust with the SDK in [`sdk/tooncraft-plugin`](../sdk/tooncraft-plugin) (or in any
+language that builds a WebAssembly module: see [Other languages](#other-languages)), and share the
+file itself. Making one needs no change to the app.
+
+The plugins that come with the app are files of the same kind, built from [`plugins/`](../plugins)
+and kept and run exactly as imported ones are: see [The plugins that come with the app](#the-plugins-that-come-with-the-app).
+
+## Contents
+
+1. [The promise: updates don't break plugins](#the-promise-updates-dont-break-plugins)
+2. [The file](#the-file)
+3. [How a plugin runs](#how-a-plugin-runs)
+4. [The API](#the-api)
+5. [Commands](#commands)
+6. [Doors](#doors): menus, panels, settings, filters, brushes, brush engines, keys, the look
+7. [Trust: full access, Restricted mode, safe mode](#trust-full-access-restricted-mode-safe-mode)
+8. [Building it](#building-it)
+9. [Speed](#speed)
+10. [Other languages](#other-languages)
+11. [The plugins that come with the app](#the-plugins-that-come-with-the-app)
+12. [Add only](#add-only)
+
+## The promise: updates don't break plugins
+
+A plugin built today keeps working on every later ToonCraft:
+
+1. **The interface has a version, and every version stays.** A module imports its functions from
+   `tooncraft@1`. When an incompatible change is ever needed, it goes into `tooncraft@2`; the app
+   goes on giving `tooncraft@1` too, for good.
+2. **Nothing is taken away or changes meaning.** Host functions, API methods, their arguments, event
+   names, message fields and command names are only ever added. A reply may gain fields; it never
+   loses one.
+3. **Renames keep the old name.** A command or method that gets a better name answers to both.
+4. **New needs are declared.** The manifest says the oldest app a plugin needs (`minAppVersion`) and
+   the interface it is built against (`api`). An older app doesn't import it, and says it needs a
+   newer ToonCraft.
+5. **It's tested.** The app's tests hold every method the interface describes
+   ([`tooncraft-plugin.wit`](tooncraft-plugin.wit)) and every command name it promised
+   ([`plugin-commands-1.txt`](plugin-commands-1.txt)) to answering.
+
+Write your plugin to pass over fields it doesn't know (the SDK does), so an app that says more than
+you expect never trips it.
+
+## The file
+
+A `.tooncraft-plugin` file is a zip holding:
+
+- `manifest.json`, which says what it is;
+- `plugin.wasm`, its code: a WebAssembly module built against `tooncraft@1`;
+- optionally `assets/…`, files it reads at run time, and `README.md`, `LICENSE`, `CHANGELOG.md`.
+
+```json
+{
+  "id": "jane.grid-tools",
+  "name": "Grid Tools",
+  "version": "1.2.0",
+  "minAppVersion": "0.0.1",
+  "api": 1,
+  "author": "Jane Doe",
+  "authorUrl": "https://example.com",
+  "repo": "jane/tooncraft-grid-tools",
+  "description": "Adds a grid filter, and a panel to set its spacing."
+}
+```
+
+| Field | | Means |
+|---|---|---|
+| `id` | required | Lowercase letters, digits and `-`, in two or more dotted parts (`author.plugin`), at most 100 characters. It never changes. It can't start with `tooncraft.`. |
+| `name` | required | What the Plugins page calls it, at most 60 characters. |
+| `version` | required | `MAJOR.MINOR.PATCH`. A newer one replaces an older one on import, keeping what it kept. |
+| `minAppVersion` | required | The oldest ToonCraft it runs on, `MAJOR.MINOR.PATCH`. |
+| `api` | required | The interface it is built against: `1` imports from `tooncraft@1`. |
+| `author` | required | Who made it, at most 60 characters. |
+| `description` | required | One sentence, at most 200 characters. |
+| `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
+| `repo` | optional | `owner/name` of its GitHub repository. |
+
+A field the app doesn't know is passed over. Text is checked to show plainly: no control or
+invisible characters, nothing that reorders the words around it.
+
+**What import checks.** The file is at most 32 MiB, holds at most 256 entries, each at most 16 MiB
+and 64 MiB unpacked in all; every path is plain (letters, digits, `.`, `_`, `-`, folders by `/`,
+nothing starting with a dot, never out of the plugin), no two differ only by case, no entry is a
+link or a folder posing as a file, none shrinks by more than 100 times from 64 KiB up (a zip bomb),
+and each entry's own header names what the zip's list says. The module is checked against the
+interface without running it: it may import only `tooncraft@1`'s functions, with their exact types.
+A file made for another app is refused as such. The app writes the list of a kept plugin's files and
+their SHA-256 beside them; a kept plugin whose files changed on the disk is passed over.
+
+**Where it is kept.** `<plugin folder>/<id>/<version>/`, with `data/` (the plugin's own files) and
+`storage.json` (its settings and what it stores) beside the version: an update keeps them, Remove
+deletes them.
+
+## How a plugin runs
+
+### One thread, one message at a time
+
+Each plugin that is on runs on a thread of its own, with a queue of messages. Everything that
+reaches it is a message: a command it registered being run, an event, a touch on its panel, a filter
+applied, a brush file for its engine, a timer, an answer from the network. It handles one message at
+a time, so its code needs no locks, and no plugin ever holds up the interface, the pen or another
+plugin.
+
+What one message changes in the project is **one step undo takes back**. A stroke being drawn is
+never cut short: a message's first change waits for the pen to lift (the wait doesn't count against
+its time).
+
+### The module
+
+Exports (the SDK's `export!` writes them):
+
+| Export | |
+|---|---|
+| `memory` | Its memory. |
+| `tooncraft_alloc(len: i32) -> i32` | Where the app may write `len` bytes (a message). |
+| `tooncraft_start() -> i32` | Called once as it's turned on: it registers its commands, menu items, settings and filters, and subscribes to events. 0 means started. |
+| `tooncraft_message(at: i32, len: i32) -> i32` | One message, JSON text at `at`. Returns 0. |
+| `tooncraft_stop()` | Optional: called before it's turned off. |
+
+Imports, all from the module `tooncraft@1`:
+
+| Import | |
+|---|---|
+| `call(method: i32, method_len: i32, args: i32, args_len: i32) -> i32` | Runs an API method with JSON arguments. Returns the length of the JSON reply, or `-(length + 1)` for an error reply. |
+| `reply(to: i32) -> i32` | Copies the last reply to `to`. 1 if it did. |
+| `read_pixels(layer: i64, x: i32, y: i32, w: i32, h: i32, to: i32) -> i32` | A rectangle of a pixel layer, premultiplied RGBA8, rows from the top. 1 if it did. |
+| `write_pixels(layer: i64, x: i32, y: i32, w: i32, h: i32, from: i32) -> i32` | Writes a rectangle of a pixel layer. A locked layer or row refuses. 1 if it did. |
+| `read_mask(x: i32, y: i32, w: i32, h: i32, to: i32) -> i32` | A rectangle of the selection, a byte a pixel (0 out, 255 in; 255 everywhere with nothing selected). |
+| `write_mask(x: i32, y: i32, w: i32, h: i32, from: i32) -> i32` | Not offered: a selection is made of shapes here; set one with `selection.set_rect`. Answers 0. |
+| `log(level: i32, at: i32, len: i32)` | A line in the app's log (0 info, 1 warning, 2 error). |
+
+Most of the API goes through `call` as JSON: the binary interface stays seven functions that never
+change, methods can gain optional arguments and reply fields freely, and any language with a JSON
+library can write plugins. Pixels, the only large data, have doors of their own. A module importing
+anything else is refused.
+
+### Messages
+
+```json
+{ "type": "command", "command": "jane.grid-tools:add-grid", "args": { "row": 4, "drawing": 9, "layer": 11, "frame": 3 } }
+{ "type": "event", "event": "frame.change", "frame": 12 }
+{ "type": "panel", "panel": "spacing", "row": 0, "key": "size", "value": 24 }
+{ "type": "panel_closed", "panel": "spacing" }
+{ "type": "setting", "key": "spacing", "value": 32 }
+{ "type": "filter", "filter": "grid", "layers": [11, 12], "values": { "spacing": 16 }, "frame": false }
+{ "type": "brush_file", "engine": "pens", "name": "Inks.pens", "path": "imported/Inks.pens" }
+{ "type": "timer", "timer": 3 }
+{ "type": "http", "request": 7, "status": 200, "headers": {}, "body": "<base64>" }
+{ "type": "picked", "request": 2, "files": [{ "name": "photo.png", "path": "picked/photo.png" }] }
+```
+
+A menu item's command is told the row, drawing, layer and frame selected as it was tapped.
+
+### Limits
+
+Full trust doesn't mean no limits: they catch mistakes, not attacks.
+
+| | |
+|---|---|
+| A message, and starting | 4,000,000,000 of the interpreter's steps, in slices of 100,000,000, and at most 20 seconds |
+| Stopping | 20,000,000 steps, at most 1 second |
+| Memory | 512 MiB; a table 100,000 entries; calls 1,024 deep |
+| A method's name, its arguments, a reply | 128 bytes, 64 MiB, 64 MiB |
+| One pixel read or write | 4096 × 4096 pixels |
+| Messages waiting | 1,024: past it the oldest event goes (commands and answers never do); some events keep only their latest (`layer.change`, `colour.change`, `frame.change`) |
+| What it stores | 1 MiB in all; a file through the API 32 MiB |
+
+A plugin that runs over its steps or time, asks for more memory, traps, or answers its start with
+anything but 0 is switched off, and its card says why ("Switched off: it took too long.", "…it asked
+for too much memory.", "…it crashed.", "…it gave an answer that makes no sense."). It stays off until
+it is turned on again.
+
+## The API
+
+Every method is on every platform; one a platform can't carry out answers `unsupported`. A method
+the app doesn't know answers `unknown_method`, so a plugin can tell what a newer app offers. Errors
+are `{"error": "<code>", "message": "<words>"}`, the codes `unknown_method`, `bad_arguments`,
+`no_document`, `not_found`, `refused` (the app can't do that now: a locked layer, a path out of the
+plugin's folder, keys the app uses), `unsupported`, `too_big`.
+
+The interface is described once in [`tooncraft-plugin.wit`](tooncraft-plugin.wit); the SDK wraps
+every method.
+
+### The project
+
+| Method | |
+|---|---|
+| `app.info` | `{ "version", "api": [1], "platform" }` |
+| `document.info` | `{ "open", "width", "height", "fps", "frame", "frames", "scene", "scenes", "revision" }`; `open` is false with no project. |
+| `rows.list` | The open scene's rows, top first: `{ "id", "name", "kind", "visible", "locked", "opacity", "alpha_lock", "onion_skin", "depth", "current", "drawings" }`; `kind` is `animation`, `group`, `camera`, `sound`, `video` or `transform`. |
+| `rows.add { name? }` | A new animation row above the selected one, selected: `{ "id" }`. |
+| `rows.select { id }`, `rows.delete { id }` | |
+| `rows.set { id, name?, visible?, locked?, opacity?, onion_skin?, alpha_lock? }` | |
+| `drawings.list { row? }` | A row's drawings (the selected row's if none): `{ "id", "start", "length", "layers" }`. |
+| `drawings.add` | A blank drawing on the selected row at the current frame: `{ "id" }`. |
+| `layers.list { row?, frame? }` | The layers of a row's drawing at a frame (the selected row and the current frame if none), top first: `{ "id", "name", "kind", "visible", "locked", "opacity", "alpha_lock", "depth", "current", "row", "drawing", "width", "height" }`; `kind` is `pixel`, `vector`, `group`, `symbol`, `path`, `text` or `other`. |
+| `layers.add { name? }` | A new pixel layer above the selected one in the current drawing: `{ "id" }`. |
+| `layers.select { id }` | Its row selected and the frame moved onto its drawing. |
+| `layers.delete { id }`, `layers.duplicate { id }` | The current drawing's layers. |
+| `layers.set { id, name?, visible?, locked?, opacity?, alpha_lock? }` | Any layer of the open scene. |
+| `read_pixels` / `write_pixels` | The pixel doors, in the layer's own pixels (the canvas's, for a layer that hasn't been moved). Only pixel layers. |
+| `selection.get` | `{ "active", "bounds": [x, y, w, h] or null }` |
+| `selection.set_rect { x, y, w, h, ellipse? }`, `selection.clear`, `selection.invert` | In canvas pixels. |
+| `brush.get` | `{ "size", "strength", "tool" }`: size in canvas pixels, strength 0–1. |
+| `brush.set { size?, strength? }` | |
+| `colour.get` / `colour.set { rgb }` | The colour, `0xRRGGBB`. |
+| `tool.get` / `tool.set { tool }` | `pointer`, `selection`, `brush`, `eraser`, `smudge`, `fill`, `pipette`, `text`, `path` (and `bone`, `mesh` where they can be picked). |
+
+### Events
+
+`events.subscribe { events: [...] }` and `events.unsubscribe`. Only subscribed events are sent, and
+none cost anything while no plugin listens.
+
+| Event | Fields |
+|---|---|
+| `stroke.end` | |
+| `layer.add` | |
+| `layer.change` | `revision`: rows or layers changed (also by undo) |
+| `document.open` | `width`, `height` |
+| `document.save` | |
+| `colour.change` | `rgb` |
+| `tool.change` | `tool` |
+| `frame.change` | `frame` |
+
+A plugin's own changes send no events, so plugins can't set each other off in a loop.
+
+### Files, storage, timers, the network
+
+| Method | |
+|---|---|
+| `storage.get { key }`, `storage.set { key, value }`, `storage.delete { key }`, `storage.keys` | Any JSON value, kept with the plugin (1 MiB in all). |
+| `files.read { path }`, `files.write { path, data }`, `files.list { path? }`, `files.delete { path }` | Its own `data/` folder; `data` is base64. A path out of it is refused. |
+| `assets.read { path }` | A file from its package's `assets/`. |
+| `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (where the platform offers a picker to plugins). |
+| `timers.after { ms }`, `timers.every { ms }`, `timers.cancel { timer }` | A `timer` message after `ms` (at least 10). |
+| `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Android makes the request; the desktop answers status 0 and why. |
+
+## Commands
+
+Everything the keyboard's shortcuts do is a **command** with a stable name. A plugin runs any of
+them (`commands.run { name, args? }`), lists them (`commands.list`), binds keys to them
+(`keys.bind`), and adds its own (`commands.register { name, label, group? }`, run as
+`<plugin id>:<name>`: running it sends the plugin a `command` message).
+
+An app command the core does runs at once, inside the plugin's message (one undo step with the rest
+of it): `{ "done": true }` if it did something. One only the interface can do (opening Export,
+Settings, the Library, a panel, fullscreen) is queued for the app's next turn, which does it as its
+own key does: `{ "queued": true }`.
+
+- `edit.undo`, `edit.redo`, `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.delete`,
+  `edit.select-all-layers`
+- `row.add`, `row.copy`, `row.visibility`, `row.lock`
+- `drawing.add`, `drawing.duplicate`, `drawing.extend`, `drawing.previous`, `drawing.next`
+- `frame.previous`, `frame.next`, `frame.first`, `frame.last`, `frame.go { frame }`,
+  `playback.play-pause`
+- `layer.add`, `layer.visibility`, `layer.lock`
+- `tool.pointer`, `tool.selection`, `tool.brush`, `tool.eraser`, `tool.smudge`, `tool.fill`,
+  `tool.pipette`, `tool.text`, `tool.path`
+- `brush.smaller`, `brush.larger`, `brush.weaker`, `brush.stronger`
+- `app.export`, `app.settings`, `app.library`, `app.fullscreen`
+- `guides.toggle`, `guides.ruler`, `guides.edit`
+- `panel.colour-picker`, `panel.timeline`, `panel.layers`, `panel.properties`, `panel.close-menu`
+- `view.zoom-in`, `view.zoom-out`, `view.fit`, `view.rotate-clockwise`, `view.rotate-anticlockwise`,
+  `view.flip-horizontal`, `view.flip-vertical`, `view.zoom { by }`, `view.turn { degrees }`
+- `transform.left`, `transform.right`, `transform.up`, `transform.down` (and `-far` of each),
+  `transform.nudge { dx, dy }`
+- `interface.larger`, `interface.smaller`, `interface.automatic`
+
+## Doors
+
+A door is a place where any plugin puts something the app then shows or uses the same way for every
+plugin. Each is registered at run time, usually in `start`, and goes when the plugin goes.
+
+### Menu items
+
+`ui.menu_item { id, label, command, place }` puts a row that runs one of its commands (by its own
+name) or any app command. `place`:
+
+| Place | Where |
+|---|---|
+| `card` | On its card on the Plugins page. |
+| `menu` | In the editor's menu, a group of its own under the app's rows. |
+| `row`, `drawing`, `layer` | In a timeline row's menu, the drawing menu, the Layers panel's layer menu (offered to the interfaces; see the plugin list in `PLAN.md` for what each app shows yet). |
+
+`ui.remove_menu_item { id }` takes one away.
+
+### Panels
+
+`ui.show_panel { id, title, rows }` shows a panel at the right, drawn as the app's own cards are; one
+shows at a time (another plugin's closes, and it is told `panel_closed`). Rows, each with an optional
+`key`:
+
+```json
+[
+  { "type": "slider", "key": "size", "label": "Size", "least": 1, "most": 50, "step": 1, "value": 8, "unit": " px" },
+  { "type": "switch", "key": "dots", "label": "Dots", "on": true },
+  { "type": "choice", "key": "shape", "label": "Shape", "options": ["Square", "Round"], "chosen": 0 },
+  { "type": "colours", "key": "tint", "label": "Tint", "colours": [15026509, 4130810], "chosen": 1 },
+  { "type": "text", "text": "Works on the selected layer." },
+  { "type": "button", "key": "apply", "label": "Apply" }
+]
+```
+
+At most 24 rows; a choice has at most 64 options, a row of colours 12. A touch comes back as a
+`panel` message with the row's place, key and value: a slider's (stepped), a switch's 1 or 0, a
+choice's or a colour's place, a button's 1. `ui.close_panel` closes it.
+
+`ui.notice { text }` shows a short notice over the canvas, as the app's own.
+
+### Settings
+
+`ui.settings { rows }` puts its settings on its card: `switch` (`value` as it starts), `slider`
+(`least`, `most`, `step`, `value`, `unit`) and `colour` (`value`, `0xRRGGBB`) rows, each with a
+`key` and a `label`, at most 32. The app keeps their values (in `storage.json`, across starts and
+updates) and tells each change as a `setting` message; `settings.get` gives them all.
+
+### Filters
+
+`filters.register { id, label, rows? }` adds a filter to the editor's menu (with "…" after it).
+Picked, it shows a panel of its settings (`rows`, as settings' rows), where it goes (the selected
+layer, or every visible pixel layer of the current frame) and Apply. Applied, the plugin is sent a
+`filter` message with the ids of the layers and the settings' values; what it writes with
+`write_pixels` while it handles that message is one undo step. `filters.unregister { id }` takes one
+away.
+
+### Brushes it comes with
+
+`brushes.import { name, data }` takes a brush file of a kind the app reads (its ending, in `name`,
+saying the kind: the app's own brush and collection files, and the common brush files of other
+painting apps) into the brush library as a collection, through the app's own import. A plugin can
+ship its brush files in `assets/` and import them on its first start (noting that it did in its
+storage).
+
+### Brush engines
+
+`brushes.engine { id, label, accepts }` makes the plugin a brush engine for brush files ending in
+`accepts` (one to eight endings, letters and digits). While it is on, a brush file the person imports
+with one of those endings goes to the plugin instead of the app's own reading: it is copied into the
+plugin's folder (`imported/<name>`) and the plugin is sent a `brush_file` message. The engine reads
+it and brings its brushes in through `brushes.import`, in a kind of file the app reads. The desktop's
+brush picker offers those endings too.
+
+### Keys
+
+`keys.bind { key, ctrl?, shift?, alt?, command }` binds keys to a command (its own name, another
+plugin's whole name, or an app command), but only keys the app's own shortcuts leave free: keys they
+use are refused (`refused`, naming the shortcut). `key` is a letter or digit, `,` `.` `[` `]` `-`
+`=`, `delete`, `space`, `escape` or an arrow. `keys.unbind` and `keys.list`. A press the app's
+keymap has no shortcut for goes to the plugins' bindings; one bound to an app command runs it as its
+own key would.
+
+### The look
+
+`ui.look { accent?, surround? }` sets the interface's accent colour (shaded as the theme shades its
+own) and the area round the canvas, `0xRRGGBB` each; `null` gives the app's own back. The first
+plugin running that sets each wins; turned off, its colours go.
+
+## Trust: full access, Restricted mode, safe mode
+
+**Full access.** A plugin can do anything the app can do, adding to it: there are no permission
+prompts. The import screen says so ("This plugin can do anything ToonCraft can do, including
+reading and changing your projects, reading and writing its own files and using the internet…"), and
+each card says what the plugin may reach ("Comes with ToonCraft", or "From outside ToonCraft. Full
+access…") and what it has put in the app ("Adds: 2 commands, a filter, listens for colour.change").
+The safety is in who may install what, in the limits, and in recovering from a bad plugin:
+
+- **Restricted mode** (the top of Settings › Plugins, on as the app is installed): only the plugins
+  that come with the app run. Plugins from anywhere else can be imported but not turned on; their
+  cards say why. A file imported over one that comes with the app (its id, not the app's own file)
+  counts as from elsewhere until the app's own file is back. Turning it off asks first ("Plugins can
+  do anything ToonCraft can do, including reading and changing your projects and using the internet.
+  Only turn on plugins from people you trust."); turning it on stops every plugin from outside at
+  once, keeping what each had set. Someone who already had imported plugins before it came in finds
+  it off.
+- **Safe mode:** while the app is in the foreground with plugins running, a note in the plugin folder
+  names them; it goes when the app goes to the background or closes as it should. Found on the next
+  start, the app ended with them running (it crashed or was killed): it asks "ToonCraft closed
+  unexpectedly while these plugins were on: … Start with them turned off?", and until that is
+  answered they don't start.
+
+## Building it
+
+Start from a plugin in [`plugins/`](../plugins) (`interface-look` is the smallest):
+
+```toml
+[package]
+name = "grid-tools"
+version = "1.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tooncraft-plugin = { path = "../../sdk/tooncraft-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+```
+
+```rust
+use tooncraft_plugin::{Plugin, Result, filters, pixels, ui};
+
+#[derive(Default)]
+struct Grid;
+
+impl Plugin for Grid {
+    fn start(&mut self) -> Result<()> {
+        filters::register("grid", "Grid", &[ui::Setting::slider("spacing", "Spacing", 4.0, 128.0, 1.0, 16.0, " px")])
+    }
+
+    fn filter(&mut self, _filter: &str, layers: &[u64], values: tooncraft_plugin::serde_json::Value) {
+        // read each layer a band at a time with pixels::read, draw, pixels::write
+    }
+}
+
+tooncraft_plugin::export!(Grid);
+```
+
+Build it for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`) and pack
+`manifest.json`, the module as `plugin.wasm` and its `assets/` into a zip named
+`<name>.tooncraft-plugin`. In this repository `python tools/pack_plugin.py <name>` does both, into
+`dist/`.
+
+## Speed
+
+The app interprets plugins (the same module everywhere, no code made as it runs), so a plugin's own
+code runs more slowly than the app's: keep per-pixel work to whole bands of rows read and written at
+once, never a call per pixel. A host call costs microseconds and a JSON call tens of them. The
+app's tests measure a plugin starting (module checked, compiled for the interpreter and its start
+run) and a message with one call; see `PLAN.md` for the numbers on the machines the app is built on.
+
+## Other languages
+
+Any language that builds a plain WebAssembly module can write a plugin: import the seven functions
+from `tooncraft@1`, export the four, and speak JSON through `call`. The interface is described in
+[`tooncraft-plugin.wit`](tooncraft-plugin.wit), each function `f` of interface `i` called as
+`call("i.f", {…})` with its arguments and answer as JSON (the bulk `pixels`, `masks` and `log`
+functions are core functions of their own).
+
+## The plugins that come with the app
+
+Each folder of [`plugins/`](../plugins) is a plugin, packed by `python tools/pack_plugin.py --bundle`
+into `crates/core/bundled-plugins/` (with the SHA-256 of the sources it was built from, which the
+tests hold it to). The app adds each to the plugin folder the first time it comes with it, **off**,
+and from then on it is like any imported plugin: the same file format, checked, kept and run the same
+way, removable (removed, it stays removed). A newer copy that comes with an update takes the place
+of the older one, keeping whether it was on and what it had set. The app holds no code for any one of
+them.
+
+| Plugin | What it does | Doors |
+|---|---|---|
+| `interface-look` | An accent colour of your own, and the area round the canvas. | settings, the look |
+| `keyboard-shortcuts` | Ready-made keys for rows, layers and turning the view, and a panel to bind any free key to any command. | keys, commands, panels, settings, storage |
+| `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
+
+## Add only
+
+Plugins **add** to the app: commands, menu items, panels, settings, filters, brushes, keys, colours,
+reactions to events, changes to the project when asked. They don't change what the app's own
+features do: no plugin runs before, after or instead of one of the app's commands, takes keys the
+app uses, or rewrites the app's own interface. With any number of plugins on, the app looks and
+behaves as it does without them, apart from what they add.

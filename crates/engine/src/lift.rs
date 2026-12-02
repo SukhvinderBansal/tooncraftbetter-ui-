@@ -7,7 +7,7 @@
 use crate::distort::{Distortion, place_mesh};
 use crate::geom::{Affine, IRect, Vec2};
 use crate::project::Id;
-use crate::raster::{Raster, TILE};
+use crate::raster::{Raster, TILE, tile_rect};
 use crate::transform::{Transform, place_exact, place_keeping};
 
 /// How lifted pixels are resampled when they are dropped moved, turned or scaled.
@@ -41,8 +41,9 @@ pub struct Lift {
     pub transform: Transform,
     /// The box's perspective and warp, before the transform.
     pub distortion: Distortion,
-    /// Whether a selection lifted them: moved (not bent), they are dropped as far past the canvas
-    /// as they go (the layer's reach); else, as when bent, within the canvas.
+    /// Whether a selection lifted them (or the transform tool the whole layer's, see
+    /// [`Lift::take_whole`]): moved (not bent), they are dropped as far past the canvas as they go
+    /// (the layer's reach); else, as when bent, within the canvas.
     pub selected: bool,
 }
 
@@ -53,6 +54,32 @@ impl Lift {
     /// Lifts the part of `pixels` (layer `layer`'s) that `mask` covers: each pixel by the mask's
     /// coverage there (its alpha; no mask: all of it). None when nothing painted is covered.
     pub fn take(layer: Id, pixels: &Raster, mask: Option<&Raster>) -> Option<Lift> {
+        Lift::take_with(layer, pixels, mask, None)
+    }
+
+    /// As [`Lift::take`] with a selection's `mask` (which lies on the canvas), what lies past the
+    /// canvas lifted too where `holds` says the selection takes it in (a pixel's middle, the
+    /// layer's own coordinates): a picture moved partly past the page and selected again comes
+    /// along whole.
+    pub fn take_past(layer: Id, pixels: &Raster, mask: &Raster, holds: &dyn Fn(f32, f32) -> bool) -> Option<Lift> {
+        Lift::take_with(layer, pixels, Some(mask), Some(holds))
+    }
+
+    /// The whole of `pixels` (layer `layer`'s) lifted, past the canvas too, to be dropped as a
+    /// selection's are: moved (not bent), as far past the canvas as they go (the transform tool
+    /// moving a pixel layer's own pixels). None when nothing is painted.
+    pub fn take_whole(layer: Id, pixels: &Raster) -> Option<Lift> {
+        let mut lift = Lift::take_with(layer, pixels, None, None)?;
+        lift.selected = true;
+        Some(lift)
+    }
+
+    fn take_with(
+        layer: Id,
+        pixels: &Raster,
+        mask: Option<&Raster>,
+        holds: Option<&dyn Fn(f32, f32) -> bool>,
+    ) -> Option<Lift> {
         let mut lifted = pixels.clone();
         let mut rest = Raster::new(pixels.width(), pixels.height());
         if let Some(mask) = mask {
@@ -65,10 +92,21 @@ impl Lift {
                     if pixels.tile(tx, ty).is_none() {
                         continue;
                     }
-                    let cover: Vec<u8> = match mask.tile(tx, ty) {
+                    let mut cover: Vec<u8> = match mask.tile(tx, ty) {
                         Some(t) => t.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect(),
                         None => vec![0; (TILE * TILE) as usize],
                     };
+                    // (the last tiles reach past the canvas's edge: there, as past it)
+                    let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+                    let o = tile_rect(tx as i32, ty as i32);
+                    if let Some(holds) = holds.filter(|_| o.x1 > w || o.y1 > h) {
+                        for (i, c) in cover.iter_mut().enumerate() {
+                            let (x, y) = (o.x0 + (i as u32 % TILE) as i32, o.y0 + (i as u32 / TILE) as i32);
+                            if x >= w || y >= h {
+                                *c = if holds(x as f32 + 0.5, y as f32 + 0.5) { 255 } else { 0 };
+                            }
+                        }
+                    }
                     if let Some(t) = lifted.tile_mut(tx, ty) {
                         for (p, c) in t.px.as_chunks_mut::<4>().0.iter_mut().zip(&cover) {
                             *p = p.map(|v| scale(v, *c));
@@ -81,10 +119,37 @@ impl Lift {
                     }
                 }
             }
+            // (and past it, where the selection takes it in)
+            if let (Some(holds), Some(past)) = (holds, pixels.beyond_tiles()) {
+                for (&(tx, ty), tile) in past.iter() {
+                    let o = tile_rect(tx, ty);
+                    let cover: Vec<u8> = (0..TILE * TILE)
+                        .map(|i| {
+                            let (x, y) = (o.x0 + (i % TILE) as i32, o.y0 + (i / TILE) as i32);
+                            if holds(x as f32 + 0.5, y as f32 + 0.5) { 255 } else { 0 }
+                        })
+                        .collect();
+                    if cover.iter().all(|c| *c == 0) {
+                        continue;
+                    }
+                    if let Some(t) = lifted.tile_mut_at(tx, ty) {
+                        for ((p, s), c) in
+                            t.px.as_chunks_mut::<4>().0.iter_mut().zip(tile.px.as_chunks::<4>().0).zip(&cover)
+                        {
+                            *p = s.map(|v| scale(v, *c));
+                        }
+                    }
+                    if let Some(t) = rest.tile_mut_at(tx, ty) {
+                        for (p, c) in t.px.as_chunks_mut::<4>().0.iter_mut().zip(&cover) {
+                            *p = p.map(|v| scale(v, 255 - *c));
+                        }
+                    }
+                }
+            }
             lifted.drop_clear_tiles();
             rest.drop_clear_tiles();
         }
-        let b = lifted.painted_bounds();
+        let b = lifted.content_bounds();
         if b.is_empty() {
             return None;
         }
@@ -157,6 +222,13 @@ impl Lift {
                     for (d, s) in tile.px.iter_mut().zip(top.px.iter()) {
                         *d = d.saturating_add(*s);
                     }
+                }
+            }
+            // (and what was lifted past the canvas)
+            for (&(tx, ty), top) in self.pixels.beyond_tiles().iter().flat_map(|b| b.iter()) {
+                let Some(tile) = out.tile_mut_at(tx, ty) else { continue };
+                for (d, s) in tile.px.iter_mut().zip(top.px.iter()) {
+                    *d = d.saturating_add(*s);
                 }
             }
         }

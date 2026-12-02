@@ -144,3 +144,37 @@ fn a_selection_still_lifts_only_its_pixels() {
     assert_eq!(e.tool(), Tool::Pointer);
     assert!(!e.works_on_selection() && !e.has_selection());
 }
+
+/// The layer's pixels moved half past the page and dropped, then moved back: whole again (they
+/// are kept past the page, and lifted from there again); scaled up past the page they keep what
+/// lies there (a tester's picture came back cut flat where the page's edge had been).
+#[test]
+fn a_layers_pixels_moved_past_the_page_and_back_come_back_whole() {
+    let mut e = editor();
+    e.set_transform_snapping(false);
+    let before = e.current_drawing().unwrap().layers[0].pixels.clone();
+    let whole = tooncraft_engine::geom::IRect::new(30, 30, 230, 70);
+    drag(&mut e, (50.0, 50.0), (200.0, 50.0));
+    e.tap_tool(Tool::Brush);
+    let moved = e.current_drawing().unwrap().layers[0].pixels.clone();
+    assert_eq!(moved.content_bounds(), tooncraft_engine::geom::IRect::new(190, 40, 210, 60));
+    assert_eq!(moved.pixel_at(205, 50), [0, 0, 0, 255]);
+    // the box frames all of it, past the page too, and it comes back whole
+    e.tap_tool(Tool::Pointer);
+    let g = e.transform_gizmo().unwrap();
+    assert_eq!((g.corners[0].x, g.corners[2].x), (190.0, 210.0));
+    drag(&mut e, (195.0, 50.0), (45.0, 50.0));
+    e.tap_tool(Tool::Brush);
+    let back = &e.current_drawing().unwrap().layers[0].pixels;
+    assert_eq!(back.content_bounds(), before.content_bounds());
+    assert_eq!(back.read_rect_any(whole), before.read_rect_any(whole));
+    // scaled up four times about its top left (the bottom right handle from 60 to 120)
+    e.tap_tool(Tool::Pointer);
+    drag(&mut e, (60.0, 60.0), (120.0, 120.0));
+    e.tap_tool(Tool::Brush);
+    // (blended between pixels, its edges spread a pixel or two)
+    let scaled = &e.current_drawing().unwrap().layers[0].pixels;
+    let b = scaled.content_bounds();
+    assert!((b.x0 - 40).abs() <= 2 && (b.y1 - 120).abs() <= 2, "{b:?}");
+    assert_eq!(scaled.pixel_at(110, 110), [0, 0, 0, 255]);
+}

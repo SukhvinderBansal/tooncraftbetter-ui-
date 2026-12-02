@@ -160,12 +160,12 @@ impl Editor {
     }
 
     /// Selects a rectangle round the selected layer's content on this frame (where it shows on
-    /// the canvas), grown by [`QUICK_MARGIN`] each side; round the canvas when it has none. One
-    /// undo step.
+    /// the canvas, past its edge too), grown by [`QUICK_MARGIN`] each side; round the canvas when
+    /// it has none. One undo step.
     pub fn select_layer_contents(&mut self) -> bool {
         let i = self.selected_drawing_layer();
         let (w, h) = self.canvas_size();
-        let content = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.pixels.painted_bounds());
+        let content = self.current_drawing().and_then(|d| d.layers.get(i)).map(|l| l.pixels.content_bounds());
         let world = self.drawing_layer_world(i).unwrap_or(Affine::IDENTITY);
         let [x0, y0, x1, y1] = match content.filter(|r| !r.is_empty()) {
             Some(r) => mapped_box(r, world),
@@ -321,10 +321,23 @@ impl Editor {
             return self.sel.lift.as_ref();
         }
         let id = l.id;
-        // the selection in the layer's own coordinates (none: the whole layer)
-        let local = if self.sel.area.is_some() { Some(self.layer_mask(i)?) } else { None };
-        let l = self.current_drawing()?.layers.get(i)?;
-        let lift = Lift::take(id, &l.pixels, local.as_ref())?;
+        // the selection in the layer's own coordinates (and past the canvas, where its shapes
+        // take in what lies there: a picture moved partly past the page comes back whole); none:
+        // the whole layer, past the canvas too (dropped as far past it as it goes, as a
+        // selection's pixels are)
+        let lift = match self.sel.area.clone() {
+            Some(area) => {
+                let local = self.layer_mask(i)?;
+                let world = self.drawing_layer_world(i)?;
+                let holds = |x: f32, y: f32| area.contains(world.apply(Vec2::new(x, y)));
+                let l = self.current_drawing()?.layers.get(i)?;
+                Lift::take_past(id, &l.pixels, &local, &holds)?
+            }
+            None => {
+                let l = self.current_drawing()?.layers.get(i)?;
+                Lift::take_whole(id, &l.pixels)?
+            }
+        };
         self.sel.pivot = Some(lift.middle());
         self.sel.lift = Some(lift);
         self.sel.lift.as_ref()
@@ -474,7 +487,7 @@ fn mapped_box(r: IRect, m: Affine) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use tooncraft_engine::geom::{Affine, Vec2};
+    use tooncraft_engine::geom::{Affine, IRect, Vec2};
     use tooncraft_engine::lift::ResizingFilter;
     use tooncraft_engine::project::{DrawingLayer, Project};
 
@@ -585,6 +598,51 @@ mod tests {
         assert!(e.undo());
         assert_eq!(layer(&e).pixels, before);
         assert!(e.has_selection());
+    }
+
+    /// A picture moved half past the page with the transform tool's selection (its second tap)
+    /// and dropped, then selected again the same way and moved back, comes back whole; and scaled
+    /// up past the page it keeps what lies there (a tester's picture came back cut flat where the
+    /// page's edge had been).
+    #[test]
+    fn a_picture_moved_past_the_page_and_back_with_the_selection_comes_back_whole() {
+        let mut e = editor();
+        e.set_transform_snapping(false);
+        let before = layer(&e).pixels.clone();
+        let whole = IRect::new(30, 30, 230, 70);
+        // the second tap, then 150 right: the square at 190..210, half past the right edge (200)
+        assert!(e.tap_tool(Tool::Pointer));
+        drag(&mut e, Vec2::new(50.0, 50.0), Vec2::new(200.0, 50.0));
+        e.tap_tool(Tool::Brush);
+        assert!(!e.has_selection());
+        let moved = layer(&e).pixels.clone();
+        assert!(moved.has_beyond());
+        assert_eq!(moved.content_bounds(), IRect::new(190, 40, 210, 60));
+        assert_eq!((moved.pixel_at(192, 42), moved.pixel_at(205, 50)), (RED, BLACK));
+        // selected again (the tool picked, its second tap: round all of it, past the page too)
+        // and 150 back
+        e.tap_tool(Tool::Pointer);
+        assert!(e.tap_tool(Tool::Pointer));
+        let g = e.transform_gizmo().unwrap();
+        assert_eq!((g.corners[0].x, g.corners[2].x), (190.0, 210.0));
+        drag(&mut e, Vec2::new(195.0, 50.0), Vec2::new(45.0, 50.0));
+        e.tap_tool(Tool::Brush);
+        let back = &layer(&e).pixels;
+        assert_eq!(back.content_bounds(), before.content_bounds());
+        assert_eq!(back.read_rect_any(whole), before.read_rect_any(whole));
+        assert!(!back.has_beyond() || back.read_rect_any(IRect::new(200, 0, 400, 100)).iter().all(|v| *v == 0));
+        // scaled up four times about its top left (the bottom right handle from 60 to 120): at
+        // 40..120, what lies past the bottom edge (100) kept
+        let mut e = editor();
+        e.set_transform_snapping(false);
+        assert!(e.tap_tool(Tool::Pointer));
+        drag(&mut e, Vec2::new(60.0, 60.0), Vec2::new(120.0, 120.0));
+        e.tap_tool(Tool::Brush);
+        // (blended between pixels, its edges spread a pixel or two)
+        let past = &layer(&e).pixels;
+        let b = past.content_bounds();
+        assert!((b.x0 - 40).abs() <= 2 && (b.y1 - 120).abs() <= 2, "{b:?}");
+        assert_eq!(past.pixel_at(110, 110), BLACK);
     }
 
     #[test]

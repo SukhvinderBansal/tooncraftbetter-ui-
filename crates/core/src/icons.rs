@@ -226,6 +226,12 @@ pub enum Icon {
     /// The onion skin's link between its two opacities: on and off.
     Linked,
     Unlinked,
+    /// The row and layer menus' Lock (an open padlock; Unlock shows [`Icon::LockClosed`]), Focus,
+    /// Merge All Visible and Clear.
+    LockOpen,
+    Focus,
+    MergeAll,
+    ClearLayer,
 }
 
 /// One part of an icon: closed outlines in the 50-unit box (`points` as `[x0, y0, x1, y1, ...]`;
@@ -342,7 +348,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_in_closed_outlines_inside_its_box() {
-        assert_eq!(drawn::ALL.len(), 169);
+        assert_eq!(drawn::ALL.len(), 173);
         for &icon in drawn::ALL {
             let shapes = icon_shapes(icon);
             assert!(!shapes.is_empty(), "{icon:?}");

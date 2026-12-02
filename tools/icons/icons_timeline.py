@@ -182,6 +182,30 @@ def lock(w):
     return padlock(4.5, 10.5, 19.5, 21.5, max(w, 2.2))
 
 
+@icon('LockOpen', idea='an open padlock: its shackle lifted off the body and swung open at the right')
+def lock_open(w):
+    x0, y0, x1, y1 = 4.5, 10.5, 19.5, 21.5
+    w = max(w, 2.2)
+    cx = (x0 + x1) / 2
+    r = (x1 - x0) * 0.3
+    # the shackle raised: its left leg down into the body, its right leg ending in the air
+    top = y0 - 3.0
+    shackle = line([(cx - r, y0)] + arc_points(cx, top - r * 0.9, r, 180, 360, 24) + [(cx + r, top + 0.6)], w, cap='flat')
+    body = rbox(x0, y0, x1, y1, 1.6)
+    hole = U(disc(cx, y0 + (y1 - y0) * 0.42, (x1 - x0) * 0.1), capsule((cx, y0 + (y1 - y0) * 0.42), (cx, y0 + (y1 - y0) * 0.72), (x1 - x0) * 0.09))
+    return U(shackle, cut(body, hole, gap=0.0))
+
+
+@icon('Focus', idea='a dot in the middle of four corner brackets, as a viewfinder frames it')
+def focus(w):
+    k = 6.0
+    corners = []
+    for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        cx, cy = 12 + sx * 8.5, 12 + sy * 8.5
+        corners.append(line([(cx, cy - sy * k), (cx, cy), (cx - sx * k, cy)], w))
+    return U(*corners, disc(12, 12, 3.2))
+
+
 @icon('AlphaLock', idea='a checkerboard of see-through squares with a small padlock in front of its corner')
 def alpha_lock(w):
     checks = []

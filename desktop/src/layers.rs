@@ -357,8 +357,15 @@ fn menu_card(
     (p, card)
 }
 
-/// The menu's rows from `groups`, each a label; returns the row clicked.
-fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<(T, String)>], id: &str) -> Option<T> {
+/// The menu's rows from `groups`, each its `icon` and label; returns the row clicked.
+fn menu_rows<T: Copy>(
+    ui: &mut Ui,
+    p: &egui::Painter,
+    card: Rect,
+    groups: &[Vec<(T, String)>],
+    id: &str,
+    icon: impl Fn(T) -> tooncraft_core::icons::Icon,
+) -> Option<T> {
     let mut y = card.top() + chrome::MENU_PAD;
     let mut picked = None;
     for (g, group) in groups.iter().enumerate() {
@@ -378,6 +385,9 @@ fn menu_rows<T: Copy>(ui: &mut Ui, p: &egui::Painter, card: Rect, groups: &[Vec<
                     ui.allocate_rect(Rect::from_min_size(row.min, row.size()), Sense::click()).clicked()
                 })
                 .inner;
+            let side = vec2(chrome::EDITOR_MENU_ICON, chrome::EDITOR_MENU_ICON);
+            let at = Rect::from_center_size(pos2(row.left() + chrome::EDITOR_MENU_ICON_X, row.center().y), side);
+            crate::icons::draw_on(p, at, icon(*item), c(theme().menu_label), c(theme().background3));
             p.text(
                 pos2(row.left() + chrome::MENU_LABEL_X, row.center().y),
                 Align2::LEFT_CENTER,
@@ -414,7 +424,8 @@ fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, 
         vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW),
     );
     let (p, card) = menu_card(ui, session, chrome::PanelMenuKind::Layer, row, menu_height(groups.len(), rows));
-    let picked = menu_rows(ui, &p, card, &groups, "layer action");
+    let icon = crate::plugins_ui::pick_icon(tooncraft_core::layer_action_icon);
+    let picked = menu_rows(ui, &p, card, &groups, "layer action", icon);
     if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
         state.layer_menu = None;
         // run on the layer its menu is of
@@ -441,7 +452,9 @@ fn add_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         vec2(chrome::BUTTON, chrome::BUTTON),
     );
     let (p, card) = menu_card(ui, session, chrome::PanelMenuKind::Add, add, menu_height(1, 2));
-    match menu_rows(ui, &p, card, &groups, "add layer") {
+    match menu_rows(ui, &p, card, &groups, "add layer", |k| {
+        if k == 0 { tooncraft_core::icons::Icon::Layers } else { tooncraft_core::icons::Icon::ActionGroup }
+    }) {
         Some(0) => {
             session.add_drawing_layer();
             state.add_menu = None;
@@ -469,7 +482,7 @@ fn paste_menu(ui: &mut Ui, session: &Session, state: &mut UiState, at: egui::Pos
         Rect::from_min_size(at, vec2(0.0, 0.0)),
         menu_height(1, 1),
     );
-    match menu_rows(ui, &p, card, &groups, "paste layers") {
+    match menu_rows(ui, &p, card, &groups, "paste layers", |()| tooncraft_core::icons::Icon::ActionPaste) {
         Some(()) => {
             session.paste_layers();
             state.paste_menu = None;

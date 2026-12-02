@@ -106,6 +106,8 @@ are alike, and that Redo is Undo mirrored.
 | Tick | A tick, its ends round |
 | Back | A chevron pointing left |
 | LockClosed | A closed padlock, a keyhole cut in its body |
+| LockOpen | An open padlock: its shackle lifted off the body and swung open at the right |
+| Focus | A dot in the middle of four corner brackets, as a viewfinder frames it |
 | AlphaLock | A checkerboard of see-through squares with a small padlock in front of its corner |
 | BadgeVector | A square point with its handle laid through it |
 | BadgeSymbol | A five-pointed star, its points rounded |
@@ -189,6 +191,8 @@ are alike, and that Redo is Undo mirrored.
 | ResetTransform | An arrow curving back round to the left of a dot |
 | EnterGroup | An arrow going right into an open folder |
 | MergeDown | An arrow coming down onto a solid slab from a line above |
+| MergeAll | Three short arrows coming down side by side onto a solid slab |
+| ClearLayer | A broom on the diagonal: a long handle, its fanned head sweeping at the bottom left |
 | FilterNearest | A checkerboard of hard square pixels, three by three |
 | FilterBilinear | A square fading smoothly from solid at the left to faint at the right |
 | Subtract | A minus, its ends round |

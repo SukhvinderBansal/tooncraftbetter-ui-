@@ -519,6 +519,34 @@ pub fn row_action_label(action: RowAction) -> String {
     .to_owned()
 }
 
+/// The icon a row action shows in its menu, before its label.
+#[uniffi::export]
+pub fn row_action_icon(action: RowAction) -> icons::Icon {
+    use icons::Icon;
+    match action {
+        RowAction::Rename => Icon::ActionRename,
+        RowAction::Lock => Icon::LockOpen,
+        RowAction::Unlock => Icon::LockClosed,
+        RowAction::EnableOnionSkin | RowAction::DisableOnionSkin => Icon::Onion,
+        RowAction::Copy => Icon::ActionCopy,
+        RowAction::PasteAbove => Icon::ActionPaste,
+        RowAction::Duplicate => Icon::ActionDuplicate,
+        RowAction::Focus => Icon::Focus,
+        RowAction::LockTransparency | RowAction::UnlockTransparency => Icon::AlphaLock,
+        RowAction::SetAsFillReference | RowAction::RemoveFillReference => Icon::Fill,
+        RowAction::CreateSymbol => Icon::BadgeSymbol,
+        RowAction::Rasterize => Icon::BadgePixel,
+        RowAction::MergeDown => Icon::MergeDown,
+        RowAction::ToggleMask => Icon::ClippingMask,
+        RowAction::HideMask => Icon::EyeClosed,
+        RowAction::ShowMask => Icon::Eye,
+        RowAction::InvertMask => Icon::Invert,
+        RowAction::ShowAllProperties => Icon::Keyframe,
+        RowAction::Clear => Icon::ClearLayer,
+        RowAction::Delete => Icon::Trash,
+    }
+}
+
 /// What the drawing menu offers (tap the current drawing or one selected beside it, or the selected
 /// row's empty current frame).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -691,6 +719,35 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::CreateVectorGroup => "Create Vector Group",
     }
     .to_owned()
+}
+
+/// The icon a layer action shows in its menu, before its label (the row menu's for the actions
+/// both menus offer).
+#[uniffi::export]
+pub fn layer_action_icon(action: LayerAction) -> icons::Icon {
+    use icons::Icon;
+    match action {
+        LayerAction::Rename => Icon::ActionRename,
+        LayerAction::Lock => Icon::LockOpen,
+        LayerAction::Unlock => Icon::LockClosed,
+        LayerAction::Copy => Icon::ActionCopy,
+        LayerAction::PasteAbove => Icon::ActionPaste,
+        LayerAction::Duplicate => Icon::ActionDuplicate,
+        LayerAction::LockTransparency | LayerAction::UnlockTransparency => Icon::AlphaLock,
+        LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => Icon::Fill,
+        LayerAction::Clear => Icon::ClearLayer,
+        LayerAction::Delete => Icon::Trash,
+        LayerAction::ToggleMask => Icon::ClippingMask,
+        LayerAction::HideMask => Icon::EyeClosed,
+        LayerAction::ShowMask => Icon::Eye,
+        LayerAction::InvertMask => Icon::Invert,
+        LayerAction::Rasterize => Icon::BadgePixel,
+        LayerAction::MergeDown => Icon::MergeDown,
+        LayerAction::MergeAllVisible => Icon::MergeAll,
+        LayerAction::EditClip => Icon::EnterGroup,
+        LayerAction::CreateVectorLayer => Icon::BadgeVector,
+        LayerAction::CreateVectorGroup => Icon::BadgeVectorGroup,
+    }
 }
 
 /// Why the session couldn't do something with a window.
@@ -3121,6 +3178,47 @@ mod tests {
             suffix.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
             "{listed}"
         );
+    }
+
+    /// Every row and layer menu item shows an icon before its label, one drawn (as the menus'
+    /// actions do): Lock an open padlock, Unlock a closed one; the actions both menus offer alike.
+    #[test]
+    fn every_row_and_layer_menu_item_has_its_icon() {
+        use icons::Icon;
+        let masks = MaskMenu { toggle: true, hide: Some(false), invert: true };
+        let rows: Vec<RowAction> = [false, true]
+            .into_iter()
+            .flat_map(|on| row_actions(on, on, on, on, masks, false, true, true).into_iter().flatten())
+            .chain([RowAction::ShowMask, RowAction::ShowAllProperties])
+            .collect();
+        for a in &rows {
+            assert!(!icons::icon_shapes(row_action_icon(*a)).is_empty(), "{a:?}");
+        }
+        let merges = Merges { rasterize: true, down: true, all: true, vector_layer: true, vector_group: true };
+        let layers: Vec<LayerAction> = [false, true]
+            .into_iter()
+            .flat_map(|on| layer_actions(on, Some(on), on, masks, merges, true, on).into_iter().flatten())
+            .chain([LayerAction::ShowMask, LayerAction::Clear])
+            .collect();
+        for a in &layers {
+            assert!(!icons::icon_shapes(layer_action_icon(*a)).is_empty(), "{a:?}");
+        }
+        assert_eq!(
+            (row_action_icon(RowAction::Lock), row_action_icon(RowAction::Unlock)),
+            (Icon::LockOpen, Icon::LockClosed)
+        );
+        for (r, l) in [
+            (RowAction::Rename, LayerAction::Rename),
+            (RowAction::Copy, LayerAction::Copy),
+            (RowAction::Duplicate, LayerAction::Duplicate),
+            (RowAction::SetAsFillReference, LayerAction::SetAsFillReference),
+            (RowAction::Rasterize, LayerAction::Rasterize),
+            (RowAction::ToggleMask, LayerAction::ToggleMask),
+            (RowAction::Clear, LayerAction::Clear),
+            (RowAction::Delete, LayerAction::Delete),
+        ] {
+            assert_eq!(row_action_icon(r), layer_action_icon(l), "{r:?}");
+        }
     }
 
     /// A full disk or a folder gone: the user hears of it once, not at every 30-second save, and

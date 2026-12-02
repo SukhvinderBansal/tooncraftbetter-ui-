@@ -63,6 +63,7 @@ mod path_tool;
 mod paths;
 mod pegs;
 mod pen_button;
+mod plugin_edit;
 pub use pen_button::{PenButtonAction, PenButtonOutcome};
 pub mod perspective_effect;
 pub mod pipette;
@@ -933,6 +934,13 @@ pub struct Editor {
     /// The pictures the last frame was given were all there for this: what they belong to, the
     /// shown revision, and the scene, symbol clip and frame (see `frame_work`).
     pictures_current: Option<(frame_work::Kept, u64, frame_work::Place)>,
+    /// A plugin's message under way: how things were before its first change, and how many steps
+    /// it has taken since (they make one step as it ends; see `plugin_edit`).
+    plugin_step: Option<(Snapshot, u32)>,
+    /// Strokes kept as steps, counted (for the plugins' `stroke.end`).
+    strokes_kept: u64,
+    /// The area round the canvas as a plugin colours it (none: the theme's).
+    surround_override: Option<u32>,
 }
 
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
@@ -1137,6 +1145,9 @@ impl Editor {
             revision: 1,
             shown_revision: 1,
             pictures_current: None,
+            plugin_step: None,
+            strokes_kept: 0,
+            surround_override: None,
         };
         e.fit();
         e
@@ -1223,6 +1234,18 @@ impl Editor {
     fn record_step(&mut self, name: Step, mut before: Snapshot) {
         // a step of its own ends a slider's run of merged changes
         self.merging = None;
+        if matches!(
+            name,
+            Step::Stroke | Step::EraserStroke | Step::SmudgeStroke | Step::VectorStroke | Step::VectorEraserStroke
+        ) {
+            self.strokes_kept += 1;
+        }
+        // a plugin's message makes one step of all it does (kept as it ends)
+        if let Some((_, taken)) = &mut self.plugin_step {
+            *taken += 1;
+            self.shape_edit = None;
+            return;
+        }
         crate::applog::trail(
             "change",
             &format!(
@@ -2490,7 +2513,15 @@ impl Editor {
 
     /// The colour round the page: the theme's farthest ground.
     pub fn surround(&self) -> u32 {
-        crate::chrome::theme_of(self.light).background0
+        self.surround_override.unwrap_or(crate::chrome::theme_of(self.light).background0)
+    }
+
+    /// The area round the canvas in a colour a plugin set (`ui.look`); none, the theme's.
+    pub(crate) fn set_surround_override(&mut self, colour: Option<u32>) {
+        if self.surround_override != colour {
+            self.surround_override = colour;
+            self.view_changed();
+        }
     }
 
     /// Whether effects are shown on the canvas (the timeline's FX switch).

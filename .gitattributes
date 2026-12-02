@@ -6,3 +6,5 @@
 *.ttf binary
 *.ico binary
 *.wav binary
+*.tooncraft-plugin binary
+*.wasm binary

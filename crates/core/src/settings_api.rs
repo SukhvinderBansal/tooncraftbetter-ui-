@@ -1,4 +1,5 @@
-//! The Settings sheet as the interfaces draw it: its eight tabs, each a page of cards; a card's
+//! The Settings sheet as the interfaces draw it: its tabs (the reference's eight, then Plugins, which
+//! the interfaces draw from the plugins' own cards), each a page of cards; a card's
 //! parts (titled, or after a line) and rows, every row's height and control with its value as
 //! shown; what each control changes; the keyboard shortcuts' recording; the pressure curve page;
 //! and the project's Info. Heights are in interface units, as measured.
@@ -42,10 +43,13 @@ pub enum SettingsTab {
     Keyboard,
     Backup,
     Info,
+    /// The plugins (`docs/plugins.md`): beyond the reference's tabs, its page drawn from
+    /// `Plugins::plugins`.
+    Plugins,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [
+    pub const ALL: [SettingsTab; 9] = [
         SettingsTab::General,
         SettingsTab::Tools,
         SettingsTab::Import,
@@ -54,6 +58,7 @@ impl SettingsTab {
         SettingsTab::Keyboard,
         SettingsTab::Backup,
         SettingsTab::Info,
+        SettingsTab::Plugins,
     ];
 
     fn label(self) -> &'static str {
@@ -66,6 +71,7 @@ impl SettingsTab {
             SettingsTab::Keyboard => "Keyboard",
             SettingsTab::Backup => "Backup",
             SettingsTab::Info => "Info",
+            SettingsTab::Plugins => "Plugins",
         }
     }
 
@@ -79,6 +85,7 @@ impl SettingsTab {
             SettingsTab::Keyboard => Icon::SettingsKeyboard,
             SettingsTab::Backup => Icon::SettingsBackup,
             SettingsTab::Info => Icon::SettingsInfo,
+            SettingsTab::Plugins => Icon::SettingsPlugins,
         }
     }
 
@@ -810,6 +817,8 @@ impl State {
                     }])
                 })
                 .collect(),
+            // the interfaces draw the plugins' own cards there
+            SettingsTab::Plugins => Vec::new(),
             SettingsTab::Backup => {
                 let mut first = rows(&[P::BackupReminders, P::BackupInterval, P::BackupsKept]);
                 first.push(button(SettingsButton::Reset));
@@ -986,7 +995,14 @@ impl Session {
 
     /// The colours of the theme Settings picks.
     pub fn theme(&self) -> crate::chrome::Theme {
-        self.with(|st| *crate::chrome::theme_of(st.editor.light_theme()))
+        self.with(|st| {
+            let mut theme = *crate::chrome::theme_of(st.editor.light_theme());
+            // a plugin's accent (`ui.look`), shaded as the theme shades its own
+            if let Some(accent) = st.plugins.as_ref().and_then(|p| p.look_now().accent) {
+                crate::plugins::shade_accent(&mut theme, accent);
+            }
+            theme
+        })
     }
 
     /// The tab Settings opens on (the one last shown).

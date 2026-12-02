@@ -132,6 +132,8 @@ pub enum Step {
     Volume,
     SoundOffset,
     MediaDeleted,
+    // what a plugin did, one step a message
+    Plugin,
 }
 
 impl Step {
@@ -258,6 +260,7 @@ impl Step {
             S::Volume => "Volume",
             S::SoundOffset => "Sound Offset",
             S::MediaDeleted => "Media Deleted",
+            S::Plugin => "Plugin",
         }
     }
 }
@@ -397,6 +400,7 @@ mod tests {
         Step::Volume,
         Step::SoundOffset,
         Step::MediaDeleted,
+        Step::Plugin,
     ];
 
     #[test]

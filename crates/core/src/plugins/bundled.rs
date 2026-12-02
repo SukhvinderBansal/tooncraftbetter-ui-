@@ -1,0 +1,162 @@
+//! The plugins that come inside the app: each the packed file of its folder under `plugins/`, kept
+//! in `crates/core/bundled-plugins/` (`python tools/pack_plugin.py --bundle` builds and writes
+//! them). [`super::Plugins::new`] adds each to the plugin folder the first time the app comes with
+//! it, off, and from then on it is like any imported plugin: the same file format, checked, kept and
+//! run the same way. The app holds no code for any of them.
+
+/// Each by its folder's name under `plugins/`, and the file packed from it.
+pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
+    ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.tooncraft-plugin")),
+    ("interface-look", include_bytes!("../../bundled-plugins/interface-look.tooncraft-plugin")),
+    ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.tooncraft-plugin")),
+];
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::plugins::package::{read_package, sha256};
+    use crate::plugins::{Plugins, host};
+
+    /// What to do when one of these fails.
+    const REPACK: &str = "re-pack them: python tools/pack_plugin.py --bundle";
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// The files under `folder` as `prefix`-led paths, in name order, as the pack tool walks them.
+    fn files_under(folder: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+        let mut names: Vec<String> =
+            std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        for name in names {
+            if name.starts_with('.') || name == "target" || name == "dist" {
+                continue;
+            }
+            let full = folder.join(&name);
+            if full.is_dir() {
+                files_under(&full, &format!("{prefix}{name}/"), out);
+            } else {
+                out.push((format!("{prefix}{name}"), full));
+            }
+        }
+    }
+
+    /// The SHA-256 the pack tool records of what plugin `name` is built from.
+    fn sources_digest(name: &str) -> String {
+        let mut stream = Vec::new();
+        for (folder, label) in
+            [(root().join("plugins").join(name), "plugin/"), (root().join("sdk/tooncraft-plugin"), "sdk/")]
+        {
+            let mut files = Vec::new();
+            files_under(&folder, "", &mut files);
+            for (path, full) in files {
+                let data = std::fs::read(full).unwrap();
+                let mut lf = Vec::with_capacity(data.len());
+                let mut i = 0;
+                while i < data.len() {
+                    if data[i] == b'\r' && data.get(i + 1) == Some(&b'\n') {
+                        i += 1;
+                        continue;
+                    }
+                    lf.push(data[i]);
+                    i += 1;
+                }
+                stream.extend_from_slice(format!("{label}{path}").as_bytes());
+                stream.extend_from_slice(&(lf.len() as u64).to_le_bytes());
+                stream.extend_from_slice(&lf);
+            }
+        }
+        sha256(&stream)
+    }
+
+    #[test]
+    fn each_bundled_file_is_its_folder_packed_from_the_sources_as_they_are() {
+        let folders: Vec<String> = std::fs::read_dir(root().join("plugins"))
+            .unwrap()
+            .map(|e| e.unwrap())
+            .filter(|e| e.path().join("manifest.json").is_file())
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(folders.len(), BUNDLED.len(), "every plugin folder is bundled: {REPACK}");
+        for (name, bytes) in BUNDLED {
+            assert!(folders.contains(&(*name).to_owned()), "{name}");
+            let package = read_package(bytes).unwrap_or_else(|why| panic!("{name}: {why:?}"));
+            let manifest = std::fs::read_to_string(root().join("plugins").join(name).join("manifest.json")).unwrap();
+            assert_eq!(String::from_utf8_lossy(&package.text), manifest.replace("\r\n", "\n"), "{name}: {REPACK}");
+            let recorded =
+                std::fs::read_to_string(root().join(format!("crates/core/bundled-plugins/{name}.sources"))).unwrap();
+            assert_eq!(recorded.trim(), sources_digest(name), "{name}'s sources changed since it was packed: {REPACK}");
+            assert!(package.manifest.id.starts_with("io.github.artcraftandroid."), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_bundled_plugins_come_off_and_run_as_imported_ones_do() {
+        let dir = crate::plugins::tests::store("bundled");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let listed = plugins.plugins();
+        assert_eq!(listed.len(), BUNDLED.len());
+        // off, from the app, kept as any imported plugin is
+        for p in &listed {
+            assert!(!p.on && p.bundled && p.problem.is_none(), "{p:?}");
+            assert!(dir.join(&p.id).join(&p.version).join("plugin.wasm").is_file());
+        }
+        assert!(plugins.restricted());
+        // each starts as an imported plugin starts, Restricted mode on
+        for p in &listed {
+            assert_eq!(plugins.set_on(p.id.clone(), true), None, "{}", p.id);
+        }
+        for p in &listed {
+            let ready = crate::plugins::tests::wait_for(Duration::from_secs(20), || {
+                plugins
+                    .plugins()
+                    .iter()
+                    .any(|q| q.id == p.id && !q.adds.is_empty() || q.id == p.id && !q.settings.is_empty())
+            });
+            assert!(ready, "{} put nothing in the app", p.id);
+        }
+        let cards = plugins.plugins();
+        let card = |end: &str| cards.iter().find(|p| p.id.ends_with(end)).unwrap().clone();
+        assert_eq!(card("interface-look").settings.len(), 4);
+        assert!(card("interface-look").adds.iter().any(|a| a == "the interface's colours"));
+        assert!(card("keyboard-shortcuts").adds.iter().any(|a| a == "8 keys"), "{:?}", card("keyboard-shortcuts").adds);
+        assert!(card("colour-tools").adds.iter().any(|a| a == "3 filters"), "{:?}", card("colour-tools").adds);
+        assert_eq!(plugins.filters().len(), 3);
+        // the look the plugin sets by default: its accent
+        assert_eq!(plugins.look().accent, Some(0xFF9F0A));
+        // removed, one stays removed at the next start; the others stay on
+        assert!(plugins.remove("io.github.artcraftandroid.colour-tools".into()));
+        plugins.stop_all();
+        drop(plugins);
+        let again = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        assert_eq!(again.plugins().len(), BUNDLED.len() - 1);
+        assert!(again.plugins().iter().all(|p| p.on));
+        again.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bundled_plugin_starts_in_milliseconds() {
+        for (name, bytes) in BUNDLED {
+            let package = read_package(bytes).unwrap();
+            let code = &package.files.iter().find(|(p, _)| p == "plugin.wasm").unwrap().1;
+            let shared = host::HostShared::new(
+                package.manifest.id.clone(),
+                package.manifest.version.clone(),
+                None,
+                std::sync::Weak::new(),
+            );
+            let started = Instant::now();
+            let running = host::Running::start(code, Arc::clone(&shared));
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            assert!(running.is_ok(), "{name}");
+            println!("{name}: {} KB module, checked, readied and started in {ms:.1} ms", code.len() / 1024);
+            assert!(ms < 1000.0, "{name} took {ms} ms to start");
+        }
+    }
+}

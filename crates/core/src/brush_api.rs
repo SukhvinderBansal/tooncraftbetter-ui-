@@ -603,22 +603,20 @@ fn keep_library(st: &mut State) {
     }
 }
 
-impl Session {
-    /// The brushes of a brush file made for another painting app (`.abr`, `.brush`, `.brushset`,
-    /// `.kpp`, `.bundle`, `.gbr`, `.gih`, `.vbr`, `.sut`) named `file_name`, as a collection named
-    /// after its set (else the file); their pictures taken in with the brushes.
-    fn import_other(&self, bytes: &[u8], file_name: &str) -> Result<pack::Pack, BrushImportError> {
-        use tooncraft_engine::brush::imports;
-        let mut ids = tooncraft_engine::projfile::random_uuid;
-        let made = imports::read(bytes, file_name, &brush_picture, &mut ids).map_err(|e| match e {
-            imports::ImportError::OldFormat => BrushImportError::OldFormat,
-            imports::ImportError::NoBrushes => BrushImportError::NoBrushes,
-        })?;
-        if !made.missing.is_empty() {
-            log::info!("a brush file named pictures it doesn't hold: {}", made.missing.join(", "));
-        }
-        Ok(pack::Pack { collection: Some(made.collection), brushes: made.brushes, textures: made.textures })
+/// The brushes of a brush file made for another painting app (`.abr`, `.brush`, `.brushset`,
+/// `.kpp`, `.bundle`, `.gbr`, `.gih`, `.vbr`, `.sut`) named `file_name`, as a collection named
+/// after its set (else the file); their pictures taken in with the brushes.
+fn import_other(bytes: &[u8], file_name: &str) -> Result<pack::Pack, BrushImportError> {
+    use tooncraft_engine::brush::imports;
+    let mut ids = tooncraft_engine::projfile::random_uuid;
+    let made = imports::read(bytes, file_name, &brush_picture, &mut ids).map_err(|e| match e {
+        imports::ImportError::OldFormat => BrushImportError::OldFormat,
+        imports::ImportError::NoBrushes => BrushImportError::NoBrushes,
+    })?;
+    if !made.missing.is_empty() {
+        log::info!("a brush file named pictures it doesn't hold: {}", made.missing.join(", "));
     }
+    Ok(pack::Pack { collection: Some(made.collection), brushes: made.brushes, textures: made.textures })
 }
 
 /// The widest or tallest picture a brush file's shape or grain may be (larger ones are refused
@@ -800,6 +798,12 @@ impl Session {
     /// pictures it carries taken in beside them; or the common image editors' brush file, its
     /// brushes a collection at the top.
     pub fn import_brushes(&self, bytes: Vec<u8>, file_name: String) -> Result<(), BrushImportError> {
+        // a brush file a plugin's brush engine reads goes to it first (`docs/plugins.md`)
+        let plugins = self.with(|st| st.plugins.clone());
+        if plugins.is_some_and(|p| p.hand_brush_file(&bytes, &file_name)) {
+            crate::applog::work::told("import", false, "a brush file handed to a plugin's brush engine");
+            return Ok(());
+        }
         let started = std::time::Instant::now();
         let what = format!("a {} brush file ({} KB)", crate::applog::work::kind_of(&file_name), bytes.len() / 1024);
         let done = self.import_brushes_from(bytes, &file_name);
@@ -817,24 +821,38 @@ impl Session {
 impl Session {
     /// [`Session::import_brushes`]'s work.
     fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<(), BrushImportError> {
-        let stem =
-            std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        // our own files, else another app's (told by what they hold first), else whatever of ours
-        // can be found in it
-        let ours = matches!(tooncraft_engine::brush::imports::ending(file_name).as_str(), "tsbrush" | "tsbrushes");
-        let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
-        let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
-            Some(held) => (held, false),
-            None => (self.import_other(&bytes, file_name)?, true),
-        };
-        let dir = self.with(|st| st.brush_dir.clone());
-        take_in_textures(dir.as_deref(), &held.textures);
-        self.with(|st| {
-            let done = st.editor.import_brushes(held, &stem, at_top);
-            keep_library(st);
-            if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
-        })
+        let done = import_brushes_into(&self.shared, bytes, file_name);
+        // (the interface drawn again)
+        self.with(|_| {});
+        done
     }
+}
+
+/// A brush file `bytes` named `file_name` taken into the library of the session `shared` (see
+/// [`Session::import_brushes`]): by the app's import and by plugins (`brushes.import`).
+pub(crate) fn import_brushes_into(
+    shared: &crate::Shared,
+    bytes: Vec<u8>,
+    file_name: &str,
+) -> Result<(), BrushImportError> {
+    let stem =
+        std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    // our own files, else another app's (told by what they hold first), else whatever of ours
+    // can be found in it
+    let ours = matches!(tooncraft_engine::brush::imports::ending(file_name).as_str(), "tsbrush" | "tsbrushes");
+    let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
+    let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
+        Some(held) => (held, false),
+        None => (import_other(&bytes, file_name)?, true),
+    };
+    let dir = shared.state.lock().brush_dir.clone();
+    take_in_textures(dir.as_deref(), &held.textures);
+    let mut st = shared.state.lock();
+    let done = st.editor.import_brushes(held, &stem, at_top);
+    keep_library(&mut st);
+    drop(st);
+    shared.wake.notify_all();
+    if done { Ok(()) } else { Err(BrushImportError::NoBrushes) }
 }
 
 #[uniffi::export]

@@ -314,6 +314,12 @@ def settings_info(w):
     return cut(disc(12, 12, 10), i, gap=0.0)
 
 
+@icon('SettingsPlugins', idea='a puzzle piece: a rounded square, a round knob out of its top and its right, a round notch in its left')
+def settings_plugins(w):
+    piece = U(rbox(4, 7.5, 16.5, 20, 1.6), disc(10.25, 7.5, 2.7), disc(16.5, 13.75, 2.7))
+    return cut(piece, disc(4, 13.75, 2.3), gap=0.0)
+
+
 @icon('Crop', idea='two crop marks, each corner running past the other')
 def crop(w):
     return U(line([(6.5, 2.5), (6.5, 17.5), (21.5, 17.5)], w), line([(2.5, 6.5), (17.5, 6.5), (17.5, 21.5)], w))

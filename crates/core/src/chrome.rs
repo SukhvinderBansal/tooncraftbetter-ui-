@@ -856,6 +856,32 @@ pub fn editor_menu(wide: bool) -> Vec<EditorMenuRow> {
         .collect()
 }
 
+/// The editor menu's rows with `plugins` after them, the rows plugins put there (their menu items
+/// and filters, `docs/plugins.md`): a group of their own, each with the plugins' icon. With none,
+/// the menu is as it always is.
+#[uniffi::export]
+pub fn editor_menu_with(wide: bool, plugins: Vec<String>) -> Vec<EditorMenuRow> {
+    let mut rows = editor_menu(wide);
+    let group = rows.last().map_or(0, |r| r.group + 1);
+    rows.extend(plugins.into_iter().map(|label| EditorMenuRow {
+        label,
+        icon: crate::icons::Icon::SettingsPlugins,
+        group,
+        icon_box: 37.0,
+    }));
+    rows
+}
+
+/// [`editor_menu_card`] for the menu with `plugins` rows of the plugins' after the app's own.
+#[uniffi::export]
+pub fn editor_menu_card_with(anchor_x: f32, bar_bottom: f32, screen_width: f32, wide: bool, plugins: u32) -> Bounds {
+    let mut card = editor_menu_card(anchor_x, bar_bottom, screen_width, wide);
+    if plugins > 0 {
+        card.height += plugins as f32 * MENU_ROW + 2.0 * MENU_GAP + 1.0;
+    }
+    card
+}
+
 /// A word of the wide top bar (the menu's first items, then Actions): its label centred in a frame
 /// from `x`, `width` across, the bar's height.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

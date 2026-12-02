@@ -90,6 +90,19 @@ struct Entry {
     size: u64,
     crc: u32,
     local: u64,
+    /// The external attributes: a Unix mode in the top half, DOS bits in the bottom.
+    attributes: u32,
+}
+
+/// What an archive's list says of an entry, before it is read.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryFacts<'a> {
+    pub name: &'a str,
+    pub size: u64,
+    pub compressed: u64,
+    pub encrypted: bool,
+    /// A plain file, by its attributes: not a link, a folder or a device.
+    pub plain: bool,
 }
 
 /// The largest entry read: anything claiming more is refused.
@@ -144,6 +157,35 @@ impl<'a> ZipReader<'a> {
     /// Every entry's name, folders included, in the archive's order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.name.as_str())
+    }
+
+    /// What the list says of each entry, in the archive's order.
+    pub fn facts(&self) -> impl Iterator<Item = EntryFacts<'_>> {
+        self.entries.iter().map(|e| {
+            // the kind of file in a Unix mode, and a DOS folder's bit
+            let kind = (e.attributes >> 16) & 0o170_000;
+            let plain = (kind == 0 || kind == 0o100_000) && e.attributes & 0x10 == 0 && !e.name.ends_with('/');
+            EntryFacts { name: &e.name, size: e.size, compressed: e.compressed, encrypted: e.flags & 1 != 0, plain }
+        })
+    }
+
+    /// Whether each entry's own header names what the list says it does: two readers of an
+    /// archive that doesn't would see different files.
+    pub fn names_agree(&self) -> bool {
+        self.entries.iter().all(|e| {
+            let named = || {
+                let head = self.bytes.at(e.local, 30)?;
+                (u32le(&head, 0)? == 0x0403_4B50).then_some(())?;
+                let len = usize::from(u16le(&head, 26)?);
+                self.bytes.at(e.local.checked_add(30)?, len).map(|n| n.into_owned())
+            };
+            named().is_some_and(|n| String::from_utf8_lossy(&n) == e.name)
+        })
+    }
+
+    /// The size entry `name` says it has once read (`read` gives no more).
+    pub fn size(&self, name: &str) -> Option<u64> {
+        self.entry(name).map(|e| e.size)
     }
 
     /// The contents of entry `name`; `None` if it is missing, damaged, encrypted or of a kind not
@@ -216,6 +258,7 @@ fn central_entries(bytes: &[u8], mut at: usize, count: u64) -> Option<Vec<Entry>
         let name_len = usize::from(u16le(bytes, at + 28)?);
         let extra_len = usize::from(u16le(bytes, at + 30)?);
         let comment = usize::from(u16le(bytes, at + 32)?);
+        let attributes = u32le(bytes, at + 38)?;
         let mut local = u64::from(u32le(bytes, at + 42)?);
         let name = String::from_utf8_lossy(bytes.get(at + 46..at + 46 + name_len)?).into_owned();
         // the Zip64 extra field holds, in this order, each of these that is full above
@@ -232,7 +275,7 @@ fn central_entries(bytes: &[u8], mut at: usize, count: u64) -> Option<Vec<Entry>
                 local = values.next()?;
             }
         }
-        entries.push(Entry { name, method, flags, compressed, size, crc, local });
+        entries.push(Entry { name, method, flags, compressed, size, crc, local, attributes });
         at += 46 + name_len + extra_len + comment;
     }
     Some(entries)

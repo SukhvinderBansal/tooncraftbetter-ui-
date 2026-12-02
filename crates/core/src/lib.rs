@@ -57,6 +57,7 @@ pub mod page_flip;
 pub mod palettes;
 mod path_api;
 pub mod pictures;
+pub mod plugins;
 pub mod projects;
 mod projects_import;
 pub mod psd_import;
@@ -1016,6 +1017,8 @@ pub(crate) struct State {
     pub(crate) save_watch: SaveWatch,
     /// The interface's factor as last worked out (Automatic's, for the size keys to step from).
     pub(crate) interface_factor: f32,
+    /// The plugins, told what changes and offered keys the app's own don't use.
+    pub(crate) plugins: Option<Arc<plugins::Plugins>>,
 }
 
 impl State {
@@ -1099,7 +1102,7 @@ impl Shared {
 }
 
 impl Shared {
-    fn now(&self) -> f64 {
+    pub(crate) fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
 }
@@ -1139,6 +1142,13 @@ impl Session {
     fn held<T>(&self, st: &mut State, f: impl FnOnce(&mut State) -> T) -> T {
         take_moves(&self.shared, st);
         let out = f(st);
+        // the plugins told what changed
+        if let Some(plugins) = st.plugins.clone() {
+            plugins.notice_changes(st);
+            // the area round the canvas as a plugin colours it
+            let surround = plugins.look_now().surround;
+            st.editor.set_surround_override(surround);
+        }
         let scrub = st.prefs.on(settings::Pref::ScrubbingAudio);
         let State { sound, editor, .. } = &mut *st;
         sound.sync(editor, scrub);
@@ -1357,6 +1367,9 @@ impl Session {
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
                 st.saved = Some((project, state));
+            }
+            if let Some(plugins) = &st.plugins {
+                plugins.saved();
             }
         });
         let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len(), packed: fresh };
@@ -1791,6 +1804,7 @@ impl Session {
             transform_probe: None,
             save_watch: SaveWatch::default(),
             interface_factor: 1.0,
+            plugins: None,
         };
         Arc::new(Session {
             shared: Arc::new(Shared {
@@ -2067,7 +2081,12 @@ impl Session {
             if st.editor.text_editing() {
                 return None;
             }
-            let shortcut = st.keymap.shortcut(&combo)?;
+            let Some(shortcut) = st.keymap.shortcut(&combo) else {
+                // keys the app's own don't use, offered to the plugins' bindings
+                let plugins = st.plugins.clone()?;
+                let (_, shortcut) = plugins.key_press(st, &combo, now);
+                return shortcut;
+            };
             match interface_size::size_key(shortcut) {
                 Some(k) => st.interface_size_key(k),
                 None => {
@@ -2099,6 +2118,24 @@ impl Session {
 
     pub fn undo(&self) -> bool {
         self.edit(Editor::undo)
+    }
+
+    /// The plugins this session works with (`docs/plugins.md`): they read and change its project,
+    /// are told what changes in it and are offered the keys the app's own don't use.
+    pub fn use_plugins(&self, plugins: Arc<plugins::Plugins>) {
+        plugins.take_session(&self.shared);
+        self.with(|st| st.plugins = Some(plugins));
+    }
+
+    /// The plugins this session works with, if it was given them.
+    pub fn plugins(&self) -> Option<Arc<plugins::Plugins>> {
+        self.shared.state.lock().plugins.clone()
+    }
+
+    /// What plugins set of the interface's colours (`ui.look`): the accent and the area round the
+    /// canvas; none, the app's own.
+    pub fn plugin_look(&self) -> plugins::PluginLook {
+        self.with(|st| st.plugins.as_ref().map(|p| p.look()).unwrap_or_default())
     }
 
     pub fn redo(&self) -> bool {

@@ -91,7 +91,7 @@ pub enum Icon {
     ActionDuplicate,
     ActionGroup,
     /// Settings' tabs: General (and the editor menu's Settings), Import, Appearance, Gestures,
-    /// Keyboard, Backup, Info.
+    /// Keyboard, Backup, Info, Plugins.
     SettingsGeneral,
     SettingsImport,
     SettingsAppearance,
@@ -99,6 +99,7 @@ pub enum Icon {
     SettingsKeyboard,
     SettingsBackup,
     SettingsInfo,
+    SettingsPlugins,
     /// Info's Crop button.
     Crop,
     /// A shortcut's clear button.

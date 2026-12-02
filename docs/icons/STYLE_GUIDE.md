@@ -167,6 +167,7 @@ are alike, and that Redo is Undo mirrored.
 | SettingsKeyboard | A keyboard: its keys and space bar cut out |
 | SettingsBackup | Stored copies: three flat drums stacked |
 | SettingsInfo | A small i cut out of a disc |
+| SettingsPlugins | A puzzle piece: a rounded square, a round knob out of its top and its right, a round notch in its left |
 | Crop | Two crop marks, each corner running past the other |
 | ClearKeys | A cross cut out of a disc |
 | ExportVideo | A clapperboard: a board with its striped clapper raised |

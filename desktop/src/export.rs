@@ -70,7 +70,8 @@ pub struct ExportUi {
     picker: Option<ExportControl>,
     editing: Option<(ExportControl, String)>,
     dragging: Option<ExportControl>,
-    preview: Option<(String, egui::TextureHandle)>,
+    /// The preview's picture as the core last made it, with its number.
+    preview: Option<(u64, egui::TextureHandle)>,
     running: Option<Running>,
     /// A job called off whose thread hasn't ended yet: the next export waits for it.
     stopping: Option<std::thread::JoinHandle<()>>,
@@ -849,12 +850,16 @@ fn preview(
     let frame = session.export_preview_frame();
     let ppp = ui.ctx().pixels_per_point();
     let (pw, ph) = ((picture.width() * ppp).round().max(1.0) as u32, (picture.height() * ppp).round().max(1.0) as u32);
-    let key = format!("{:?}{}x{}{}", session.export_page(true), pw, ph, frame.frame);
-    if st.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-        let t = session.export_preview(pw, ph);
+    // the core draws it away from this thread: what it made last shows meanwhile
+    let known = st.preview.as_ref().map_or(0, |(n, _)| *n);
+    let shown = session.export_preview_shown(pw, ph, known);
+    if let Some(t) = shown.picture {
         let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
         let texture = ui.ctx().load_texture("export preview", image, egui::TextureOptions::LINEAR);
-        st.preview = Some((key, texture));
+        st.preview = Some((shown.number, texture));
+    }
+    if !shown.current {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
     }
     if let Some((_, texture)) = &st.preview {
         p.image(texture.id(), picture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

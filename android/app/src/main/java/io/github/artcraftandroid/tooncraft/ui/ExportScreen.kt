@@ -100,6 +100,9 @@ import io.github.artcraftandroid.tooncraft.core.zipFolder
 import io.github.artcraftandroid.tooncraft.export.VideoEncoder
 import java.io.File
 import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** The page's colours, the theme's; its places, measured on the reference. */
 private object ExportLook {
@@ -807,9 +810,19 @@ private fun Preview(s: Session, vm: CanvasViewModel, l: io.github.artcraftandroi
     val pw = (l.pictureW * density).toInt().coerceAtLeast(1)
     val ph = (l.pictureH * density).toInt().coerceAtLeast(1)
     val frame = remember(version) { s.exportPreviewFrame() }
-    val picture = remember(version, pw, ph) {
-        val p = s.exportPreview(pw.toUInt(), ph.toUInt())
-        pictureOf(p.width.toInt(), p.height.toInt(), p.pixels)
+    // the core draws the preview away from this thread: what it made last shows meanwhile, asked
+    // again until it is the page's as it is
+    var picture by remember { mutableStateOf<ImageBitmap?>(null) }
+    var made by remember { mutableStateOf(0uL) }
+    LaunchedEffect(version, pw, ph) {
+        while (true) {
+            val known = made
+            val shown = withContext(Dispatchers.Default) { s.exportPreviewShown(pw.toUInt(), ph.toUInt(), known) }
+            shown.picture?.let { p -> picture = pictureOf(p.width.toInt(), p.height.toInt(), p.pixels) }
+            made = shown.number
+            if (shown.current) break
+            delay(40)
+        }
     }
     Canvas(Modifier.offset(l.pictureX.dp, l.pictureY.dp).size(l.pictureW.dp, l.pictureH.dp)) {
         val cell = 8f * density
@@ -828,7 +841,7 @@ private fun Preview(s: Session, vm: CanvasViewModel, l: io.github.artcraftandroi
             j++
         }
     }
-    Image(picture, null, Modifier.offset(l.pictureX.dp, l.pictureY.dp).size(l.pictureW.dp, l.pictureH.dp), contentScale = ContentScale.FillBounds)
+    picture?.let { Image(it, null, Modifier.offset(l.pictureX.dp, l.pictureY.dp).size(l.pictureW.dp, l.pictureH.dp), contentScale = ContentScale.FillBounds) }
     val x0 = l.previewX + 18f
     val sw = l.previewW - 36f
     Box(Modifier.offset((x0 + 1f).dp, (l.frameLabelY - 12f).dp).size(sw.dp, 24.dp), contentAlignment = Alignment.CenterStart) {

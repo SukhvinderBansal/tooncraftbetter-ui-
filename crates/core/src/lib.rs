@@ -33,6 +33,7 @@ mod effects_api;
 pub mod export;
 mod export_api;
 mod export_frames;
+mod export_preview;
 mod fonts_api;
 mod gesture_api;
 mod gradient_api;
@@ -142,8 +143,9 @@ pub use effects_api::{EFFECT_GROUP_ROW, EFFECT_LIST_TOP, EFFECT_ROW, EffectPage,
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
-    ExportPreviewFrame, ExportRowKind, ExportSizes, ExportTabInfo, SaveChoice, SaveTarget, export_fits_gallery,
-    export_gallery_folder, export_layout, export_overlay, export_save_choices, export_sizes, export_tabs, zip_folder,
+    ExportPreviewFrame, ExportPreviewShown, ExportRowKind, ExportSizes, ExportTabInfo, SaveChoice, SaveTarget,
+    export_fits_gallery, export_gallery_folder, export_layout, export_overlay, export_save_choices, export_sizes,
+    export_tabs, zip_folder,
 };
 pub use fonts_api::{
     FontImport, InterfaceFace, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, interface_fallback,

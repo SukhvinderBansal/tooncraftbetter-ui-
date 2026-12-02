@@ -234,6 +234,16 @@ pub struct ExportPreviewFrame {
     pub frames: u32,
 }
 
+/// The preview as made so far (see [`Session::export_preview_shown`]): the last picture made,
+/// when it isn't the one the interface has (none when it is, or none is made yet); its number;
+/// and whether it shows the page as it is now (else the one that does is being drawn).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ExportPreviewShown {
+    pub picture: Option<Thumbnail>,
+    pub number: u64,
+    pub current: bool,
+}
+
 /// The tabs, in order, with their icons.
 #[uniffi::export]
 pub fn export_tabs() -> Vec<ExportTabInfo> {
@@ -356,9 +366,40 @@ pub(crate) struct ExportState {
     pub(crate) codecs: AlphaCodecs,
     /// When the job under way started (for the log).
     pub(crate) started: Option<std::time::Instant>,
+    /// The page's preview, drawn away from the interface's thread.
+    pub(crate) previews: crate::export_preview::Previews,
 }
 
 impl State {
+    /// What the page's preview shows now, `width` × `height` (within 2048 a side), and the project
+    /// it is drawn from (borrowed while it is the open one).
+    fn preview_wanted(&mut self, width: u32, height: u32) -> (crate::export_preview::PreviewKey, Cow<'_, Project>) {
+        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+        let frames = self.export_total();
+        let single = self.export_prefs.tab.single_frame(self.export_prefs.psd.mode);
+        let sheet = self.sheet_or_open();
+        sheet.clamp(frames);
+        let n = if single { sheet.frame } else { sheet.preview };
+        let range = sheet.range;
+        let clip = self.export_clip();
+        let revision = self.editor.revision();
+        let p = self.export_prefs;
+        let (project, scene) = self.export_source(range);
+        let spans = export::spans(&project, range, scene);
+        let key = crate::export_preview::PreviewKey {
+            revision,
+            clip,
+            scene,
+            at: frames::locate(&spans, n),
+            width: w,
+            height: h,
+            resampling: p.resampling,
+            aa: p.antialiasing(),
+            gif: (p.tab == ExportTab::Gif).then(|| p.gif_options()),
+        };
+        (key, project)
+    }
+
     /// The export's clip: the one it opened on, else the open one.
     fn export_clip(&self) -> Option<Id> {
         let project = &self.editor.project;
@@ -1025,6 +1066,7 @@ impl Session {
             st.export.sheet = None;
             st.export.clip = None;
             st.export.subset = None;
+            st.export.previews.forget();
             if let Some(job) = st.export.job.take() {
                 job.cancel();
             }
@@ -1114,31 +1156,29 @@ impl Session {
     }
 
     /// The preview's frame drawn `width` × `height` pixels, premultiplied RGBA; for a GIF, as the
-    /// GIF shows it (its colours cut by the tab's settings).
+    /// GIF shows it (its colours cut by the tab's settings). Drawn here and now, which can take
+    /// seconds: the interfaces ask for [`Session::export_preview_shown`] instead.
     pub fn export_preview(&self, width: u32, height: u32) -> Thumbnail {
-        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        let (project, at, resampling, gif) = self.with(|st| {
-            let frames = st.export_total();
-            let single = st.export_prefs.tab.single_frame(st.export_prefs.psd.mode);
-            let sheet = st.sheet_or_open();
-            sheet.clamp(frames);
-            let n = if single { sheet.frame } else { sheet.preview };
-            let range = sheet.range;
-            let (project, scene) = st.export_source(range);
-            let spans = export::spans(&project, range, scene);
-            let at = frames::locate(&spans, n);
-            let p = &st.export_prefs;
-            let gif = (p.tab == ExportTab::Gif).then(|| p.gif_options());
-            (project.into_owned(), at, (p.resampling, p.antialiasing()), gif)
+        let job = self.with(|st| {
+            let (key, project) = st.preview_wanted(width, height);
+            crate::export_preview::PreviewJob { key, project: project.into_owned() }
         });
-        let mut pixels = match at {
-            Some(at) => export::draw(&project, at, w, h, resampling.0, resampling.1),
-            None => vec![0; w as usize * h as usize * 4],
-        };
-        if let Some(opts) = gif {
-            pixels = tooncraft_engine::export::gif::as_shown(&pixels, w, opts);
-        }
-        Thumbnail { width: w, height: h, pixels }
+        crate::export_preview::draw(&job)
+    }
+
+    /// The preview as made so far, `width` × `height` pixels, never drawn on the caller's thread
+    /// (nor with the session held while drawn): the last picture made unless it is the one
+    /// numbered `known` (the one the interface has), and whether it shows the page as it is now.
+    /// When it doesn't, the one that does is being drawn: the interface asks again a little later
+    /// (and shows what it has meanwhile).
+    pub fn export_preview_shown(&self, width: u32, height: u32, known: u64) -> ExportPreviewShown {
+        let shown = self.with(|st| {
+            let previews = st.export.previews.clone();
+            let (key, project) = st.preview_wanted(width, height);
+            let job = || Some(crate::export_preview::PreviewJob { key: key.clone(), project: project.into_owned() });
+            previews.shown(&key, known, job)
+        });
+        ExportPreviewShown { picture: shown.picture, number: shown.number, current: shown.current }
     }
 
     /// Starts exporting into `folder` (an empty folder of the app's own; the result is made

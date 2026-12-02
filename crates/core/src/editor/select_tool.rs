@@ -353,13 +353,14 @@ impl Editor {
     // ---- the More menu ----
 
     /// What the More menu offers now: Copy; Cut with a layer to cut from; Paste with something
-    /// copied; Invert and Soft Edge with a selection of at least one area.
+    /// copied (layers here, or a picture another app copied since); Invert and Soft Edge with a
+    /// selection of at least one area.
     pub fn selection_actions(&self) -> Vec<SelectionAction> {
         let mut out = vec![SelectionAction::Copy];
         if self.current_drawing().is_some_and(|d| d.layers.get(self.selected_drawing_layer()).is_some()) {
             out.push(SelectionAction::Cut);
         }
-        if self.can_paste_layers() {
+        if self.can_paste_layers() || self.system_picture_first() {
             out.push(SelectionAction::Paste);
         }
         if self.sel.area.as_ref().is_some_and(|a| !a.areas.is_empty()) {
@@ -634,6 +635,23 @@ mod tests {
         assert!(!e.has_selection());
         assert!(e.undo());
         assert!(e.has_selection());
+    }
+
+    #[test]
+    fn the_more_menu_offers_paste_for_a_picture_another_app_copied() {
+        // on the Legion as a phone: a picture copied in a browser, nothing copied here: the menu
+        // offered only Copy and Cut, though its Paste takes such a picture
+        let mut e = editor();
+        e.pick_tool(Tool::Selection);
+        assert!(!e.selection_actions().contains(&SelectionAction::Paste));
+        e.note_system_picture(Some(41));
+        assert!(e.selection_actions().contains(&SelectionAction::Paste));
+        // its Paste asks the interface for the picture (nothing put in yet, the ask waiting)
+        assert!(!e.selection_action(SelectionAction::Paste));
+        assert!(e.system_paste_waiting() && e.take_system_paste() && !e.system_paste_waiting());
+        // the picture gone from the system's clipboard: no Paste again
+        e.note_system_picture(None);
+        assert!(!e.selection_actions().contains(&SelectionAction::Paste));
     }
 
     #[test]

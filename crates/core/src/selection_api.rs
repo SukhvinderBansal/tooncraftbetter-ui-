@@ -161,8 +161,9 @@ impl Session {
     }
 
     pub fn paste(&self) -> bool {
-        let done = self.edit(|e| e.paste());
-        if !done {
+        let (done, waiting) = self.edit(|e| (e.paste(), e.system_paste_waiting()));
+        // (a picture another app copied is read in by the interface, then pasted)
+        if !done && !waiting {
             crate::applog::work::told(
                 "clipboard",
                 true,

@@ -2312,8 +2312,9 @@ impl Session {
 
     /// Pastes the copied layers into the current drawing (a new one on an empty frame).
     pub fn paste_layers(&self) -> bool {
-        let done = self.edit(|e| e.paste_layers());
-        if !done {
+        let (done, waiting) = self.edit(|e| (e.paste_layers(), e.system_paste_waiting()));
+        // (a picture another app copied is read in by the interface, then pasted)
+        if !done && !waiting {
             applog::work::told("clipboard", true, "paste layers: nothing put in (none copied, or the row takes none)");
         }
         done

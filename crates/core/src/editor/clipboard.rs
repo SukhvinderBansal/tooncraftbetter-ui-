@@ -353,6 +353,12 @@ impl Editor {
         std::mem::take(&mut self.system_paste_wanted)
     }
 
+    /// A Paste asked for the system's picture and the interface hasn't taken it yet (a Paste that
+    /// put nothing in itself still pastes, once the picture is read in).
+    pub(crate) fn system_paste_waiting(&self) -> bool {
+        self.system_paste_wanted
+    }
+
     /// A picture from the system's clipboard as a new pixel layer right above the selected one
     /// (on an empty frame, in a new drawing made there), centred and shrunk to fit the canvas,
     /// selected, with the transform tool picked. One undo step.

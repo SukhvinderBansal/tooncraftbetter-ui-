@@ -1069,7 +1069,7 @@ impl<'a> Job<'a, '_, '_> {
                 let (w, h) = fit_within(inner.width, inner.height, LIMIT, LIMIT);
                 let id = self.project.new_clip(&name, (w, h), fps_of(&inner));
                 let mut clip = match self.project.symbol(id) {
-                    Some(s) => s.clip.clone(),
+                    Some(s) => (*s.clip).clone(),
                     None => continue,
                 };
                 clip.layers.clear();
@@ -1078,7 +1078,7 @@ impl<'a> Job<'a, '_, '_> {
                 self.shared.depth -= 1;
                 result?;
                 if let Some(s) = self.project.symbol_mut(id) {
-                    s.clip = clip;
+                    s.clip = clip.into();
                 }
                 id
             } else {

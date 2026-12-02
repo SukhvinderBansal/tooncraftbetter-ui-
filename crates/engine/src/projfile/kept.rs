@@ -584,7 +584,7 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
     let uuid = |id: Option<Id>| id.map(|id| ids.uuid(Kind::Object, id));
     // a clip's id there stands for its paper's row
     let clips: std::collections::HashSet<Id> =
-        p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)).map(|c| c.id).collect();
+        p.scenes.iter().chain(p.symbols.iter().map(|s| &*s.clip)).map(|c| c.id).collect();
     let row_uuid = |id: Id| ids.uuid(if clips.contains(&id) { Kind::Background } else { Kind::Object }, id);
     let tracks = |list: &[(Id, Vec<super::KeptTrack>)]| -> Vec<(String, Vec<(String, String)>)> {
         let mut out: Vec<(String, Vec<(String, String)>)> = list

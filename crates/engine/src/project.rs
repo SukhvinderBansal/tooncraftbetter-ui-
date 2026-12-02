@@ -885,7 +885,7 @@ impl Project {
     pub fn drawing_layers(&self) -> impl Iterator<Item = &DrawingLayer> {
         self.scenes
             .iter()
-            .chain(self.symbols.iter().map(|s| &s.clip))
+            .chain(self.symbols.iter().map(|s| &*s.clip))
             .flat_map(|clip| clip.layers.iter())
             .flat_map(|row| row.drawings.iter())
             .flat_map(|d| d.layers.iter())
@@ -982,7 +982,7 @@ impl Project {
             name: self.name.clone(),
             width: s.width,
             height: s.height,
-            scenes: vec![s.clip.clone()],
+            scenes: vec![(*s.clip).clone()],
             symbols: self.symbols.clone(),
             sounds: self.sounds.clone(),
             videos: self.videos.clone(),
@@ -995,7 +995,7 @@ impl Project {
 
     /// The clip `id`, a scene or a symbol clip.
     pub fn any_clip(&self, id: Id) -> Option<&Clip> {
-        self.scenes.iter().chain(self.symbols.iter().map(|s| &s.clip)).find(|c| c.id == id)
+        self.scenes.iter().chain(self.symbols.iter().map(|s| &*s.clip)).find(|c| c.id == id)
     }
 
     /// A new id, unique in this project.

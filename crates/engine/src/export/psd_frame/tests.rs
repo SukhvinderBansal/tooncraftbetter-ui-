@@ -456,7 +456,7 @@ fn a_video_clips_video_and_sound_rows_and_a_camera_leave_nothing() {
     let mut p = Project::new("t", 20, 10, 24);
     let id = p.add_video("beach", std::sync::Arc::new(Vec::new()), (20, 10), 24.0, 1.0).unwrap();
     let clip_id = p.new_video_clip(id, true).unwrap();
-    let mut clip = p.symbol(clip_id).unwrap().clip.clone();
+    let mut clip = (*p.symbol(clip_id).unwrap().clip).clone();
     // the video row's picture as the deck gives it
     clip.layers[0].drawings[0].layers[0].pixels.paste(0, 0, 2, 2, &RED.repeat(4));
     let mut camera = p.new_camera_row((20, 10));

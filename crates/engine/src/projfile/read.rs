@@ -2783,7 +2783,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
                     clip.name = format!("Symbol {}", i + 1);
                 }
                 r.canvas = head.size;
-                r.project.symbols.push(Symbol { clip, width: size.0, height: size.1 });
+                r.project.symbols.push(Symbol { clip: clip.into(), width: size.0, height: size.1 });
                 symbols_read.push(uuid.clone());
             }
             Err(ClipError::Newer) => r.skip("symbol from a newer version"),

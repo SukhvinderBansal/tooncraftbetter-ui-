@@ -203,7 +203,7 @@ impl Editor {
     /// Each group's folding in the open project, by its id.
     pub(crate) fn foldings(&self) -> Vec<(Id, bool)> {
         let mut out = Vec::new();
-        for clip in self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &s.clip)) {
+        for clip in self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &*s.clip)) {
             for r in &clip.layers {
                 out.extend(r.group.map(|g| (r.id, g.collapsed)));
                 for l in r.drawings.iter().flat_map(|d| &d.layers) {
@@ -216,17 +216,37 @@ impl Editor {
 
     /// Folds each group as `foldings` says (undo leaves the folding as it is).
     pub(crate) fn refold(&mut self, foldings: &[(Id, bool)]) {
+        let want = |id: Id| foldings.iter().find(|(f, _)| *f == id).map(|(_, c)| *c);
         let fold = |id: Id, g: &mut Option<Group>| {
-            if let (Some(g), Some((_, c))) = (g.as_mut(), foldings.iter().find(|(f, _)| *f == id)) {
-                g.collapsed = *c;
+            if let (Some(g), Some(c)) = (g.as_mut(), want(id)) {
+                g.collapsed = c;
             }
         };
-        for clip in self.project.scenes.iter_mut().chain(self.project.symbols.iter_mut().map(|s| &mut s.clip)) {
+        let refold = |clip: &mut tooncraft_engine::project::Clip| {
             for r in &mut clip.layers {
                 fold(r.id, &mut r.group);
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
                     fold(l.id, &mut l.group);
                 }
+            }
+        };
+        // (a symbol clip only where a group of it folds otherwise: the others stay shared)
+        let differs = |id: Id, g: &Option<Group>| g.is_some_and(|g| want(id).is_some_and(|c| c != g.collapsed));
+        let refolds = |clip: &tooncraft_engine::project::Clip| {
+            clip.layers.iter().any(|r| {
+                differs(r.id, &r.group) || r.drawings.iter().flat_map(|d| &d.layers).any(|l| differs(l.id, &l.group))
+            })
+        };
+        self.project.scenes.iter_mut().for_each(&refold);
+        let changing: Vec<usize> = (0..self.project.symbols.len())
+            .filter(|&i| self.project.symbols.get(i).is_some_and(|s| refolds(&s.clip)))
+            .collect();
+        if changing.is_empty() {
+            return;
+        }
+        for i in changing {
+            if let Some(s) = self.project.symbols.get_mut(i) {
+                refold(&mut s.clip);
             }
         }
     }

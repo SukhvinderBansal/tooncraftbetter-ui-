@@ -368,7 +368,8 @@ struct Drag {
     from: Vec2,
     time: Option<f64>,
     moved: bool,
-    before: Snapshot,
+    /// The editor as the press found it (shared: each move takes a copy of the drag).
+    before: std::sync::Arc<Snapshot>,
     /// It holds lifted pixels, not the layer.
     lift: bool,
     /// It holds the box round several things.
@@ -1347,6 +1348,26 @@ impl Editor {
 
     /// The transform tool goes down at screen point `at`: takes hold of a handle, the pivot (with
     /// pivot editing on), the rotation handle, or the layer. False when there's nothing to move.
+    /// The open clip put back as it is in `before` (the project as a press found it): only that
+    /// clip, so that the rest of the project stays as it is. (Copying the whole project back at
+    /// each move of a drag copied every symbol clip again at each move once a symbol clip was
+    /// open: seconds a move with hundreds of clips in the Library.)
+    fn restore_open_clip(&mut self, before: &tooncraft_engine::project::Project) {
+        let open = self.entered.last().map(|e| e.clip);
+        let was = crate::editor::open_clip_of(before, self.scene, open);
+        match (was, super::open_clip(&mut self.project, self.scene, open)) {
+            (Some(was), Some(slot)) => slot.clone_from(was),
+            _ => self.project = before.clone(),
+        }
+    }
+
+    /// Whether the open clip is other than it is in `before` (only it can change during a drag).
+    fn open_clip_changed_since(&self, before: &tooncraft_engine::project::Project) -> bool {
+        let open = self.entered.last().map(|e| e.clip);
+        crate::editor::open_clip_of(&self.project, self.scene, open)
+            != crate::editor::open_clip_of(before, self.scene, open)
+    }
+
     pub(super) fn transform_begin(&mut self, at: Vec2) -> bool {
         if self.peg_edited().is_some() {
             return self.peg_begin(at);
@@ -1447,7 +1468,7 @@ impl Editor {
             from: at,
             time: self.pen_time,
             moved: false,
-            before: self.snapshot(),
+            before: std::sync::Arc::new(self.snapshot()),
             lift: f.lift,
             multi: f.multi,
             points: f.points,
@@ -1529,11 +1550,11 @@ impl Editor {
             self.changed();
             return;
         }
-        // each move starts again from the project as the press found it (what snapping pulls to
+        // each move starts again from the open clip as the press found it (what snapping pulls to
         // stays where it was then)
         // (a cut is written again whole from what it kept)
         if !drag.lift && !drag.cut {
-            self.project = drag.before.project.clone();
+            self.restore_open_clip(&drag.before.project);
         }
         let new = self.dragged(&drag, at, density);
         if drag.lift {
@@ -1680,7 +1701,7 @@ impl Editor {
             self.changed();
             return;
         }
-        if self.project != drag.before.project {
+        if self.open_clip_changed_since(&drag.before.project) {
             self.recentre_after(drag.target);
             if drag.points
                 && let Some((t, id)) = self.xf.points.as_ref().map(|b| (b.transform, b.layer))
@@ -1694,7 +1715,7 @@ impl Editor {
                     self.keep_multi(t);
                 }
             }
-            self.record_step(Step::Transform, drag.before);
+            self.record_step(Step::Transform, std::sync::Arc::unwrap_or_clone(drag.before));
             self.merging = None;
         }
         self.changed();
@@ -1734,12 +1755,13 @@ impl Editor {
                 return;
             }
             let chosen = self.current_drawing().and_then(|d| d.layers.get(self.selected_drawing_layer())).map(|l| l.id);
+            let before = std::sync::Arc::unwrap_or_clone(drag.before);
             if drag.cut {
                 // the cut, the selection and the copies made as they were
-                self.xf.cut = drag.before.boxes.0.clone();
-                self.set_selection(drag.before.selection.clone());
+                self.xf.cut = before.boxes.0.clone();
+                self.set_selection(before.selection.clone());
             }
-            self.project = drag.before.project;
+            self.project = before.project;
             if let Some(k) = chosen.and_then(|id| self.current_drawing()?.layers.iter().position(|l| l.id == id)) {
                 self.drawing_layer = k;
             }
@@ -2576,6 +2598,77 @@ mod tests {
         e.stroke_to(from.lerp(to, 0.5), 1.0);
         e.stroke_to(to, 1.0);
         e.stroke_end();
+    }
+
+    /// A drag inside a symbol clip of a project holding hundreds of clips (a Library imported),
+    /// on a 2312 × 1479 canvas showing 38 pictures, the symbol list held elsewhere too (as a
+    /// frame's pictures hold it): each move puts back and changes the open clip alone, every other
+    /// clip still the one the held list has, so a move costs little (here a median under 1 ms and
+    /// none over 20 ms, a debug build on a loaded machine); the drag is one undo step.
+    #[test]
+    fn a_drag_inside_a_symbol_among_hundreds_of_clips_copies_no_other_clip() {
+        let mut e = Editor::new(Project::new("t", 2312, 1479, 24));
+        e.set_viewport(Viewport { width: 2400.0, height: 1600.0, density: 1.0, insets: [0.0; 4] });
+        let square: Vec<u8> = [0, 0, 0, 255].repeat(200 * 200);
+        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
+            l.pixels.paste(100, 100, 200, 200, &square);
+            l.settle_pivot();
+        }
+        e.tap_tool(Tool::Pointer);
+        e.set_transform_snapping(false);
+        e.set_pixel_edit_switching(false);
+        let id = e.current_drawing_id().unwrap();
+        assert!(e.create_symbol_from_drawing(0, id));
+        // 37 more pictures in the clip, 38 in all
+        for k in 0..37u32 {
+            let mut row = e.project.new_animation_layer(&format!("P{k}"));
+            let mut d = e.project.new_drawing(1, 1);
+            d.layers[0].pixels.paste(400 + 50 * k as i32, 300 + 25 * k as i32, 200, 200, &square);
+            row.drawings = vec![d];
+            e.project.symbols[0].clip.layers.push(row);
+        }
+        // 400 more clips, each three rows of four drawings (what copying them whole cost)
+        for i in 0..400 {
+            let rows = (0..3)
+                .map(|r| {
+                    let mut row = e.project.new_animation_layer(&format!("R{r}"));
+                    row.drawings = (0..4).map(|k| e.project.new_drawing(1 + k * 2, 2)).collect();
+                    row
+                })
+                .collect();
+            e.project.new_symbol(&format!("C{i}"), (200, 100), 24, rows);
+        }
+        assert!(e.edit_clip(0));
+        e.view = tooncraft_engine::view::View::from_affine(Affine::IDENTITY);
+        let held = e.project.symbols.clone();
+        let open = e.open_symbol().unwrap();
+        let place = |e: &Editor| layer(e).transform.matrix().apply(Vec2::new(200.0, 200.0));
+        let start = place(&e);
+        let (from, to) = (Vec2::new(200.0, 200.0), Vec2::new(260.0, 230.0));
+        assert!(e.stroke_begin(from, 1.0));
+        let mut times = Vec::new();
+        for k in 1..=60 {
+            let t = std::time::Instant::now();
+            e.stroke_to(from.lerp(to, k as f32 / 60.0), 1.0);
+            times.push(t.elapsed());
+            // every other clip is still the held list's: none copied
+            assert!(
+                e.project.symbols.iter().zip(held.iter()).all(|(a, b)| a.clip.id == open || a.clip.shares(&b.clip)),
+                "a clip copied at move {k}"
+            );
+        }
+        e.stroke_end();
+        times.sort();
+        println!(
+            "moves inside a symbol of 38 pictures among 401 clips, 2312 × 1479: median {:?}, slowest {:?}",
+            times[30], times[59]
+        );
+        assert!(times[30] < std::time::Duration::from_millis(1), "{:?}", times[30]);
+        assert!(times[59] < std::time::Duration::from_millis(20), "{:?}", times[59]);
+        assert_eq!(place(&e), start + (to - from));
+        assert!(e.project.symbols.iter().zip(held.iter()).all(|(a, b)| a.clip.id == open || a.clip.shares(&b.clip)));
+        e.undo();
+        assert_eq!(place(&e), start);
     }
 
     #[test]

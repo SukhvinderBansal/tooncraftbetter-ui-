@@ -423,7 +423,7 @@ impl Editor {
     pub fn redraw_texts(&mut self) {
         let p = &mut self.project;
         let mut any = false;
-        for clip in p.scenes.iter_mut().chain(p.symbols.iter_mut().map(|s| &mut s.clip)) {
+        for clip in p.scenes.iter_mut().chain(p.symbols.iter_mut().map(|s| &mut *s.clip)) {
             for row in &mut clip.layers {
                 for d in &mut row.drawings {
                     for l in d.layers.iter_mut().filter(|l| l.is_text()) {

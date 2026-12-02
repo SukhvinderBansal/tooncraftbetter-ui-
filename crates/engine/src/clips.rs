@@ -158,7 +158,7 @@ impl Project {
         };
         let (w, h) = size;
         let side = |v: u32| v.clamp(crate::project::MIN_SIDE, crate::project::MAX_SIDE);
-        self.symbols.push(Symbol { clip, width: side(w), height: side(h) });
+        self.symbols.push(Symbol { clip: clip.into(), width: side(w), height: side(h) });
         id
     }
 

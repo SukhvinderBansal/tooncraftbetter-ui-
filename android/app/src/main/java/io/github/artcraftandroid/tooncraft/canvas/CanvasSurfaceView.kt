@@ -18,6 +18,7 @@ import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.PenButtonOutcome
 import io.github.artcraftandroid.tooncraft.core.Phase
 import io.github.artcraftandroid.tooncraft.core.PointerKind
+import io.github.artcraftandroid.tooncraft.core.PointerSample
 import io.github.artcraftandroid.tooncraft.core.PredictedPoint
 import io.github.artcraftandroid.tooncraft.core.SessionException
 import io.github.artcraftandroid.tooncraft.core.Shortcut
@@ -188,18 +189,26 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until e.pointerCount) {
                     if (penStrokes.summing && e.getPointerId(i) == summedPointer) sumPressures(e, i)
-                    // the samples gathered since the last event first, for smooth strokes
+                    // the samples gathered since the last event, then the event's own, in one go:
+                    // the core takes every one for a smooth stroke (within a frame's budget), the
+                    // last alone for the transform tool, and never keeps this thread waiting on a
+                    // frame for them
+                    val pen = kind(e, i) == PointerKind.PEN
+                    val samples = ArrayList<PointerSample>(e.historySize + 1)
                     for (h in 0 until e.historySize) {
-                        val pen = kind(e, i) == PointerKind.PEN
-                        vm.session.pointerNow(
-                            e.getPointerId(i).toULong(), Phase.MOVE, kind(e, i),
+                        samples += PointerSample(
                             e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
                             e.getHistoricalTouchMajor(i, h) / 2f,
                             if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else 0f,
                             if (pen) e.getHistoricalOrientation(i, h) else 0f,
                         )
                     }
-                    send(e, i, Phase.MOVE)
+                    samples += PointerSample(
+                        e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
+                        if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f,
+                        if (pen) e.getOrientation(i) else 0f,
+                    )
+                    vm.session.pointerMoves(e.getPointerId(i).toULong(), kind(e, i), samples)
                 }
                 // the system's guesses of where they go next, drawn ahead until the next event
                 predict()

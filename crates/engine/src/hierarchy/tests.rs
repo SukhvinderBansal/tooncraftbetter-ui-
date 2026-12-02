@@ -237,7 +237,7 @@ fn a_duplicated_clip_s_hierarchy_links_its_own_copies() {
     clip.id = p.new_id();
     clip.hierarchy.add(t, None, 0);
     clip.hierarchy.add(r, Some(t), 0);
-    p.symbols.push(crate::symbol::Symbol { clip: clip.clone(), width: 200, height: 100 });
+    p.symbols.push(crate::symbol::Symbol { clip: clip.clone().into(), width: 200, height: 100 });
     let copy = p.duplicate_symbol(clip.id).unwrap();
     let c = &p.symbol(copy).unwrap().clip;
     let (t2, r2) = (c.layers[0].id, c.layers[1].id);

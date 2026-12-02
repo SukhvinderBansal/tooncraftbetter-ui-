@@ -42,9 +42,53 @@ pub const MAX_TIME_SLIDER: u32 = 100;
 /// A symbol clip and its canvas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Symbol {
-    pub clip: Clip,
+    pub clip: SharedClip,
     pub width: u32,
     pub height: u32,
+}
+
+/// A symbol clip shared by the copies of its project (the undo steps', a frame's, an open drag's)
+/// until one of them changes it: only that clip is copied then. A project with hundreds of clips
+/// in its Library changes one clip without copying every other.
+#[derive(Clone, Debug)]
+pub struct SharedClip(Arc<Clip>);
+
+impl SharedClip {
+    /// The clip, its own (copied when still shared).
+    pub fn into_clip(self) -> Clip {
+        Arc::unwrap_or_clone(self.0)
+    }
+
+    /// Whether `other` is the same clip, shared (neither changed since one was copied).
+    pub fn shares(&self, other: &SharedClip) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<Clip> for SharedClip {
+    fn from(clip: Clip) -> SharedClip {
+        SharedClip(Arc::new(clip))
+    }
+}
+
+impl std::ops::Deref for SharedClip {
+    type Target = Clip;
+
+    fn deref(&self) -> &Clip {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedClip {
+    fn deref_mut(&mut self) -> &mut Clip {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for SharedClip {
+    fn eq(&self, other: &SharedClip) -> bool {
+        self.shares(other) || *self.0 == *other.0
+    }
 }
 
 /// What a symbol layer shows: which clip, and how its frames run.
@@ -660,7 +704,7 @@ impl Project {
             markers: Vec::new(),
         };
         let (width, height) = size;
-        self.symbols.push(Symbol { clip, width, height });
+        self.symbols.push(Symbol { clip: clip.into(), width, height });
         id
     }
 
@@ -1093,7 +1137,7 @@ fn laid_frame(
 ) -> Option<Arc<Nested>> {
     let canvas = (s.width.max(1), s.height.max(1));
     let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
-    let mut clip = s.clip.clone();
+    let mut clip = (*s.clip).clone();
     // its paper on its page (or its camera's frame); one filling everything goes under it instead
     let (shows, everywhere) = paper_in_symbol(&s.clip, frame);
     clip.background_visible = shows && !everywhere;
@@ -1227,7 +1271,7 @@ fn clip_frame(
         return Raster::new(canvas.0, canvas.1);
     }
     let (w, h) = framing(&s.clip, frame).unwrap_or(canvas);
-    let mut clip = s.clip.clone();
+    let mut clip = (*s.clip).clone();
     // its paper on its page (or its camera's frame); one filling everything goes under it instead
     let (shows, everywhere) = paper_in_symbol(&s.clip, frame);
     clip.background_visible = shows && !everywhere;
@@ -1345,7 +1389,7 @@ impl Project {
                     if unpack {
                         unpack_laid(&clip, frame);
                     }
-                    s.clip = clip;
+                    s.clip = clip.into();
                 }
             }
         }
@@ -1403,8 +1447,8 @@ impl Project {
     fn open_symbol_shown(&self, id: Id, frame: u32, pictures: &mut SymbolPictures) -> Option<Clip> {
         let s = self.symbol(id)?;
         let canvas = (s.width, s.height);
-        let mut clip = s.clip.clone();
-        pictures.open = Some(Symbol { clip: empty_clip(id), width: s.width, height: s.height });
+        let mut clip = (*s.clip).clone();
+        pictures.open = Some(Symbol { clip: empty_clip(id).into(), width: s.width, height: s.height });
         if pictures.gpu && !pictures.only_kept {
             pictures.sources = Some(self.sources(pictures.open.clone()));
         }
@@ -1465,10 +1509,10 @@ impl Project {
             let Some(s) = self.symbols.get_mut(i) else { continue };
             let canvas = (s.width, s.height);
             let id = s.clip.id;
-            let mut clip = std::mem::replace(&mut s.clip, empty_clip(id));
+            let mut clip = std::mem::replace(&mut s.clip, empty_clip(id).into()).into_clip();
             show_first_frames(&self.symbols, &mut clip, canvas, &mut pictures);
             if let Some(s) = self.symbols.get_mut(i) {
-                s.clip = clip;
+                s.clip = clip.into();
             }
         }
     }

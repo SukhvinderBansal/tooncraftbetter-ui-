@@ -45,7 +45,7 @@ fn source(fps: u32) -> Project {
 /// Every id the project's clips hold (clips, rows, drawings, layers), each once.
 fn every_id(p: &Project) -> Vec<Id> {
     let mut out = Vec::new();
-    for c in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
+    for c in p.scenes.iter().chain(p.symbols.iter().map(|s| &*s.clip)) {
         out.push(c.id);
         for r in &c.layers {
             out.push(r.id);

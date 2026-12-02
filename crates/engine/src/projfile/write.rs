@@ -822,7 +822,7 @@ impl Packs {
         let mut out = Packs::default();
         let mut todo: Vec<(u64, &crate::raster::Raster)> = Vec::new();
         let mut wanted = HashSet::new();
-        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
+        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &*s.clip)) {
             for l in clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers) {
                 let stamp = l.pixels.stamp();
                 if !l.is_pixel() || stamp == 0 || !wanted.insert(stamp) {
@@ -913,7 +913,7 @@ impl<'a> Writer<'a> {
         w.skip_uuids = w.skip.iter().map(|id| ids.uuid(Kind::Object, *id)).collect();
         w.alive.sounds.extend(p.sounds.iter().map(|s| s.id));
         w.alive.videos.extend(p.videos.iter().map(|v| v.id));
-        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &s.clip)) {
+        for clip in p.scenes.iter().chain(p.symbols.iter().map(|s| &*s.clip)) {
             w.alive.scenes.insert(clip.id);
             w.alive.layers.extend(clip.paper.effects.iter().map(|e| e.id));
             for row in clip.layers.iter().filter(|r| !w.skip.contains(&r.id)) {
@@ -1004,7 +1004,7 @@ impl<'a> Writer<'a> {
                     if *r == row && *start == d.start && *length == d.length
                         && layers.iter().eq(d.layers.iter().map(|l| &l.id)))
         };
-        for clip in self.p.scenes.iter().chain(self.p.symbols.iter().map(|s| &s.clip)) {
+        for clip in self.p.scenes.iter().chain(self.p.symbols.iter().map(|s| &*s.clip)) {
             for row in &clip.layers {
                 let same_row = row.drawings.iter().all(|d| same_drawing(d, row.id))
                     && row.effects.is_empty()
@@ -3148,7 +3148,7 @@ impl<'a> Writer<'a> {
             .scenes
             .iter()
             .map(|c| (c, (p.width, p.height), false))
-            .chain(p.symbols.iter().map(|s| (&s.clip, (s.width, s.height), true)));
+            .chain(p.symbols.iter().map(|s| (&*s.clip, (s.width, s.height), true)));
         for ((clip, size, symbol), uuid) in clips.zip(scenes.iter().chain(&symbols)) {
             let (db, changed) = self.scene(clip, size)?;
             files.insert(format!("Animations/{uuid}.tsanim"), Some(Cow::Owned(db)));
@@ -3248,7 +3248,7 @@ impl<'a> Writer<'a> {
 /// The project's frame rate: its first scene's, else (a part of a project, with no scene) its
 /// first clip's.
 fn project_fps(p: &Project) -> u32 {
-    p.scenes.first().or_else(|| p.symbols.first().map(|s| &s.clip)).map_or(crate::project::DEFAULT_FPS, |c| c.fps)
+    p.scenes.first().or_else(|| p.symbols.first().map(|s| &*s.clip)).map_or(crate::project::DEFAULT_FPS, |c| c.fps)
 }
 
 /// A scene's thumbnail size: its canvas fitted into [`THUMBNAIL`] square.

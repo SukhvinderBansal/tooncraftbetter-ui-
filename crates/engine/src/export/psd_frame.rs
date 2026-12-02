@@ -117,7 +117,7 @@ impl<'a> Job<'a> {
     /// camera's picture, when it has a camera), the paper hidden, no flattened picture.
     fn symbol_psd(&self, s: &Symbol, frame: u32) -> Vec<u8> {
         let canvas = (s.width.max(1), s.height.max(1));
-        let mut clip = s.clip.clone();
+        let mut clip = (*s.clip).clone();
         let mut pictures = self.src.pictures.clone();
         show_symbols(self.src.symbols, &mut clip, frame, canvas, &mut pictures);
         let size = psd_canvas(&clip, canvas);

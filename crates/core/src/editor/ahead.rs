@@ -105,7 +105,7 @@ impl Editor {
             near.sort_by_key(|d| distance(d, self.frame));
             order.extend(near);
         }
-        let rest = self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &s.clip));
+        let rest = self.project.scenes.iter().chain(self.project.symbols.iter().map(|s| &*s.clip));
         for clip in rest.filter(|c| open.is_none_or(|o: &Clip| o.id != c.id)) {
             order.extend(clip.layers.iter().flat_map(|r| &r.drawings));
         }

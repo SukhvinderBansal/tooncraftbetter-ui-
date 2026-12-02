@@ -957,7 +957,7 @@ enum ViewOf {
 /// The clip open in an editor: scene `scene`, or the symbol clip `symbol` entered.
 pub(crate) fn open_clip(project: &mut Project, scene: usize, symbol: Option<Id>) -> Option<&mut Clip> {
     match symbol {
-        Some(id) => project.symbol_mut(id).map(|s| &mut s.clip),
+        Some(id) => project.symbol_mut(id).map(|s| &mut *s.clip),
         None => project.scenes.get_mut(scene),
     }
 }
@@ -965,7 +965,7 @@ pub(crate) fn open_clip(project: &mut Project, scene: usize, symbol: Option<Id>)
 /// See [`open_clip`].
 pub(crate) fn open_clip_of(project: &Project, scene: usize, symbol: Option<Id>) -> Option<&Clip> {
     match symbol {
-        Some(id) => project.symbol(id).map(|s| &s.clip),
+        Some(id) => project.symbol(id).map(|s| &*s.clip),
         None => project.scenes.get(scene),
     }
 }

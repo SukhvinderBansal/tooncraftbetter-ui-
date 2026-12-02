@@ -22,10 +22,14 @@ impl Session {
     }
 
     /// Seconds until a pointer held on the canvas wants [`Session::touch_tick`] (to take the
-    /// pipette up, or to turn a stroke into its shape), none while none waits.
+    /// pipette up, or to turn a stroke into its shape), none while none waits. While the session
+    /// is held elsewhere (a frame being gathered), as the last pointer event left it.
     pub fn touch_due(&self) -> Option<f64> {
         let now = self.shared.now();
-        self.with(|st| {
+        let Some(mut st) = self.shared.state.try_lock() else {
+            return self.shared.touch_due_at.lock().map(|at| (at - now).max(0.0));
+        };
+        self.held(&mut st, |st| {
             // or when a pen resting at its stroke's end turns the stroke into a shape
             let due = [st.touches.due(), st.editor.shape_assist_due()].into_iter().flatten().reduce(f64::min)?;
             Some((due - (now + st.touches.time_offset)).max(0.0))

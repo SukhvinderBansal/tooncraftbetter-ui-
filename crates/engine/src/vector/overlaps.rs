@@ -453,7 +453,7 @@ pub fn cut_group(layers: &mut [DrawingLayer], g: usize) -> bool {
 /// Every scene and clip of `project` gone through: each vector layer and each group of path
 /// layers cut where its outlines meet. How many layers and groups changed.
 pub fn remove_partial_overlaps(project: &mut Project) -> usize {
-    let clips = project.scenes.iter_mut().chain(project.symbols.iter_mut().map(|s| &mut s.clip));
+    let clips = project.scenes.iter_mut().chain(project.symbols.iter_mut().map(|s| &mut *s.clip));
     let mut changed = 0;
     for d in clips.flat_map(|c| c.layers.iter_mut()).flat_map(|r| r.drawings.iter_mut()) {
         for i in 0..d.layers.len() {

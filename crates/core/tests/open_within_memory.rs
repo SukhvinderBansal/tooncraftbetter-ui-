@@ -192,7 +192,7 @@ mod open_within_memory {
             let unpacked = {
                 let bytes = std::fs::read(&path).unwrap();
                 let opened = projfile::read(&bytes).unwrap();
-                let clips = opened.project.scenes.iter().chain(opened.project.symbols.iter().map(|s| &s.clip));
+                let clips = opened.project.scenes.iter().chain(opened.project.symbols.iter().map(|s| &*s.clip));
                 let layers = clips.flat_map(|c| &c.layers).flat_map(|r| &r.drawings).flat_map(|d| &d.layers);
                 let mut n = 0;
                 for l in layers {

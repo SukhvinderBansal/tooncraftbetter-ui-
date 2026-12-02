@@ -246,7 +246,7 @@ impl Project {
             hierarchy: Default::default(),
             markers: Vec::new(),
         };
-        self.symbols.push(Symbol { clip, width: size.0, height: size.1 });
+        self.symbols.push(Symbol { clip: clip.into(), width: size.0, height: size.1 });
         let name = format!("{}/{}", self.file.uuid(Kind::Object, video), random_uuid());
         self.file.assign(Kind::Object, id, name);
         Some(id)

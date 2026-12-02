@@ -130,7 +130,7 @@ fn in_a_scene_the_video_plays_at_its_own_rate_from_the_current_frame() {
     let shown = p.with_symbols_at(&scene, 29, (64, 48));
     assert_eq!(shown.layers[row].drawings[0].layers[0].pixels.pixel(16, 12)[0], 30);
     // inside its clip, past the video's 60 frames: nothing
-    let inside = p.symbol(clip).unwrap().clip.clone();
+    let inside = (*p.symbol(clip).unwrap().clip).clone();
     let shown = p.with_symbols_at(&inside, 61, (32, 24));
     assert!(shown.layers[0].drawings[0].layers[0].pixels.is_clear());
     assert_eq!(shown.layers[0].video, Some(v));

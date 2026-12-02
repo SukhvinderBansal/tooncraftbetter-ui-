@@ -216,6 +216,18 @@ pub struct FillFlash {
     pub alpha: f32,
 }
 
+/// One place a pointer moved through (see [`Session::pointer_moves`]): screen units, its pressure
+/// (0..1), the touch's larger radius, a pen's tilt and orientation (as [`PointerEvent`] has them).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PointerSample {
+    pub x: f32,
+    pub y: f32,
+    pub pressure: f32,
+    pub radius: f32,
+    pub tilt: f32,
+    pub orientation: f32,
+}
+
 /// A place the system expects a pointer to reach next, and its pressure then.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PredictedPoint {
@@ -1043,6 +1055,13 @@ pub(crate) struct Shared {
     /// The last frame's times: holding the session, making its pictures away from it, and
     /// sending and drawing it.
     last_frame: Mutex<FrameTimes>,
+    /// Pointer moves that came while the session was held elsewhere (a frame being gathered),
+    /// taken in by the next to hold it, in order (see [`take_moves`]): the interface's thread
+    /// never waits on a frame for a move.
+    moves: Mutex<Vec<PointerEvent>>,
+    /// When (the session's clock) a held pointer or a resting pen is next due to do something, as
+    /// last worked out: told while the session is held elsewhere (see [`Session::touch_due`]).
+    pub(crate) touch_due_at: Mutex<Option<f64>>,
 }
 
 /// A frame's times (see [`Session::last_frame_times`]).
@@ -1110,11 +1129,18 @@ impl Session {
 
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         let mut st = self.shared.state.lock();
-        let out = f(&mut st);
+        self.held(&mut st, f)
+    }
+
+    /// `f` with the session held (`st`): the moves waiting taken in first, what follows every
+    /// change after.
+    fn held<T>(&self, st: &mut State, f: impl FnOnce(&mut State) -> T) -> T {
+        take_moves(&self.shared, st);
+        let out = f(st);
         let scrub = st.prefs.on(settings::Pref::ScrubbingAudio);
         let State { sound, editor, .. } = &mut *st;
         sound.sync(editor, scrub);
-        video_api::Media::keep(&mut st, &Arc::downgrade(&self.shared));
+        video_api::Media::keep(st, &Arc::downgrade(&self.shared));
         self.shared.wake.notify_all();
         out
     }
@@ -1433,6 +1459,66 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
     gather_frame(st, time, None).0
 }
 
+/// Pointer event `event` handled with the session held (`now`: the session's clock).
+fn pointer_held(shared: &Shared, st: &mut State, now: f64, event: PointerEvent) -> Option<TouchOutcome> {
+    st.editor.set_now(now);
+    // the interface's clock may not be the session's: a held pointer's time is kept in its
+    st.touches.time_offset = event.time - now;
+    let transforming = st.editor.tool() == Tool::Pointer;
+    if transforming && event.phase == Phase::Down {
+        st.transform_probe = st.pixel_layer_place();
+    }
+    let outcome = st.touches.handle(&mut st.editor, event);
+    let stroking = st.editor.stroking();
+    st.cursor.follow(&event, stroking);
+    // the first time the transform tool moves a pixel layer itself, its guide comes
+    if transforming && matches!(event.phase, Phase::Up) {
+        let before = st.transform_probe.take();
+        let after = st.pixel_layer_place();
+        if let (Some(b), Some(a)) = (before, after)
+            && b.0 == a.0
+            && b.1 == a.1
+            && b.2 != a.2
+        {
+            st.offer_guide(quick_guides::QuickGuide::PixelLayer, now);
+        }
+    }
+    // a pipette pick adds a recent colour; a held fill's threshold is kept
+    colour_api::keep_recent(st);
+    if matches!(event.phase, Phase::Up | Phase::Cancel) {
+        settings_api::keep_settings(st);
+    }
+    // (when a held pointer is next due, for asks while the session is held elsewhere)
+    let due = [st.touches.due(), st.editor.shape_assist_due()].into_iter().flatten().reduce(f64::min);
+    *shared.touch_due_at.lock() = due.map(|d| d - st.touches.time_offset);
+    outcome
+}
+
+/// The budget a run of a pointer's moves is taken within (see [`input_budget`]): the transform
+/// tool goes only by where the pointer is, so a run is taken as its last move alone; a tool that
+/// draws takes every place while within a frame's budget for moves.
+fn moves_budget(st: &State) -> input_budget::FrameInput {
+    let spend = if st.editor.tool() == Tool::Pointer { std::time::Duration::ZERO } else { input_budget::MOVE_BUDGET };
+    input_budget::FrameInput::new(spend)
+}
+
+/// The pointer moves that came while the session was held elsewhere taken in, in order (a run of
+/// a pointer's moves within [`moves_budget`]).
+pub(crate) fn take_moves(shared: &Shared, st: &mut State) {
+    let moves = std::mem::take(&mut *shared.moves.lock());
+    if moves.is_empty() {
+        return;
+    }
+    let now = shared.now();
+    let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|e| Some((e.id, e.phase == Phase::Move))).collect();
+    let budget = moves_budget(st);
+    for (event, later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
+        if !budget.skips(later) {
+            pointer_held(shared, st, now, event);
+        }
+    }
+}
+
 /// Gathers the frame the session shows with its heavy pictures (effects, symbols' frames, keyed
 /// paths and text, the Liquify and lift previews) made away from it (see `editor::frame_work`):
 /// the session is held only to take what they are made from, then to take them in and gather the
@@ -1449,6 +1535,8 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
         if !ok(&st) {
             return None;
         }
+        // (the moves that came meanwhile first: the frame shows where they went)
+        take_moves(shared, &mut st);
         st.editor.frame_work()
     };
     let taken = started.elapsed();
@@ -1707,6 +1795,8 @@ impl Session {
                 shown: Mutex::new(applog::interface::Shown::default()),
                 gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
                 last_frame: Mutex::new(FrameTimes::default()),
+                moves: Mutex::new(Vec::new()),
+                touch_due_at: Mutex::new(None),
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -1772,39 +1862,54 @@ impl Session {
         self.edit(|e| e.gesture(Vec2::new(pivot_x, pivot_y), Vec2::new(pan_x, pan_y), scale, rotation));
     }
 
-    /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas.
+    /// A pointer event on the canvas; returns what it did beyond drawing and moving the canvas. A
+    /// move that comes while the session is held elsewhere (a frame being gathered) waits beside
+    /// it and is taken in by the next to hold it (it does nothing else a caller hears of).
     pub fn pointer(&self, event: PointerEvent) -> Option<TouchOutcome> {
         let now = self.shared.now();
-        self.with(|st| {
-            st.editor.set_now(now);
-            // the interface's clock may not be the session's: a held pointer's time is kept in its
-            st.touches.time_offset = event.time - now;
-            let transforming = st.editor.tool() == Tool::Pointer;
-            if transforming && event.phase == Phase::Down {
-                st.transform_probe = st.pixel_layer_place();
-            }
-            let outcome = st.touches.handle(&mut st.editor, event);
-            let stroking = st.editor.stroking();
-            st.cursor.follow(&event, stroking);
-            // the first time the transform tool moves a pixel layer itself, its guide comes
-            if transforming && matches!(event.phase, Phase::Up) {
-                let before = st.transform_probe.take();
-                let after = st.pixel_layer_place();
-                if let (Some(b), Some(a)) = (before, after)
-                    && b.0 == a.0
-                    && b.1 == a.1
-                    && b.2 != a.2
-                {
-                    st.offer_guide(quick_guides::QuickGuide::PixelLayer, now);
+        if event.phase == Phase::Move {
+            let Some(mut st) = self.shared.state.try_lock() else {
+                self.shared.moves.lock().push(event);
+                return None;
+            };
+            return self.held(&mut st, |st| pointer_held(&self.shared, st, now, event));
+        }
+        self.with(|st| pointer_held(&self.shared, st, now, event))
+    }
+
+    /// The places pointer `id` (of `kind`) moved through since its last event, stamped with the
+    /// session's clock, in one go: the session held once for them all. A tool that goes only by
+    /// where the pointer is (the transform tool) takes the last alone; one that draws, every one
+    /// while within a frame's budget for moves ([`input_budget::MOVE_BUDGET`]), then the last.
+    /// While the session is held elsewhere they wait beside it (see [`Session::pointer`]).
+    pub fn pointer_moves(&self, id: u64, kind: PointerKind, samples: Vec<PointerSample>) {
+        let now = self.shared.now();
+        let events = samples.into_iter().map(|p| PointerEvent {
+            id,
+            phase: Phase::Move,
+            kind,
+            x: p.x,
+            y: p.y,
+            pressure: p.pressure,
+            radius: p.radius,
+            tilt: p.tilt,
+            orientation: p.orientation,
+            time: now,
+        });
+        let Some(mut st) = self.shared.state.try_lock() else {
+            self.shared.moves.lock().extend(events);
+            return;
+        };
+        self.held(&mut st, |st| {
+            let events: Vec<PointerEvent> = events.collect();
+            let last = events.len().saturating_sub(1);
+            let budget = moves_budget(st);
+            for (k, event) in events.into_iter().enumerate() {
+                if !budget.skips(k < last) {
+                    pointer_held(&self.shared, st, now, event);
                 }
             }
-            // a pipette pick adds a recent colour; a held fill's threshold is kept
-            colour_api::keep_recent(st);
-            if matches!(event.phase, Phase::Up | Phase::Cancel) {
-                settings_api::keep_settings(st);
-            }
-            outcome
-        })
+        });
     }
 
     /// A pointer event stamped with the session's clock (`tilt` and `orientation` as
@@ -1827,9 +1932,12 @@ impl Session {
 
     /// Where the system expects pointer `id` to be next (its motion prediction): the stroke it
     /// draws reaches on to them for showing only, replaced at the pointer's next event.
+    /// (Left out while the session is held elsewhere: they are only shown, and the next event
+    /// brings new ones.)
     pub fn pointer_predicted(&self, id: u64, kind: PointerKind, points: Vec<PredictedPoint>) {
         let points: Vec<(Vec2, f32)> = points.iter().map(|p| (Vec2::new(p.x, p.y), p.pressure)).collect();
-        self.with(|st| st.touches.predict(&mut st.editor, id, kind, &points));
+        let Some(mut st) = self.shared.state.try_lock() else { return };
+        self.held(&mut st, |st| st.touches.predict(&mut st.editor, id, kind, &points));
     }
 
     pub fn set_gesture_settings(&self, settings: GestureSettings) {
@@ -2934,6 +3042,8 @@ pub fn core_version() -> String {
 mod frame_tests;
 #[cfg(test)]
 mod playback_tests;
+#[cfg(test)]
+mod pointer_tests;
 
 #[cfg(test)]
 mod tests {

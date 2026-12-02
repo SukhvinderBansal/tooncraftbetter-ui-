@@ -119,7 +119,7 @@ pub(crate) fn context_picture(
         let Some((layer, to_parent)) = e.through else { break };
         map = to_parent.inverse().unwrap_or(to_parent).then(map);
         let parent = match k.checked_sub(1).and_then(|j| entered.get(j)) {
-            Some(outer) => project.symbol(outer.clip).map(|s| (&s.clip, (s.width, s.height))),
+            Some(outer) => project.symbol(outer.clip).map(|s| (&*s.clip, (s.width, s.height))),
             None => project.scenes.get(scene).map(|c| (c, (project.width, project.height))),
         };
         let Some((clip, size)) = parent else { break };
@@ -810,7 +810,7 @@ mod tests {
         let mut e = editor();
         assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
         let _ = e.render_frame();
-        let original = e.project.symbols[0].clip.clone();
+        let original = (*e.project.symbols[0].clip).clone();
         // in the same project, paste shows the same clip
         assert!(e.copy_layers(0));
         assert!(e.paste_layers());

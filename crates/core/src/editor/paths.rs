@@ -432,7 +432,7 @@ impl Editor {
         self.step(Step::VectorGroupsConverted, |e| {
             let p = &mut e.project;
             let mut clips: Vec<tooncraft_engine::project::Clip> = std::mem::take(&mut p.scenes);
-            let symbols: Vec<tooncraft_engine::project::Clip> = p.symbols.iter().map(|s| s.clip.clone()).collect();
+            let symbols: Vec<tooncraft_engine::project::Clip> = p.symbols.iter().map(|s| (*s.clip).clone()).collect();
             let scenes = clips.len();
             clips.extend(symbols);
             for clip in &mut clips {
@@ -448,7 +448,7 @@ impl Editor {
             let symbols = clips.split_off(scenes);
             p.scenes = clips;
             for (s, clip) in p.symbols.iter_mut().zip(symbols) {
-                s.clip = clip;
+                s.clip = clip.into();
             }
             made > 0
         });

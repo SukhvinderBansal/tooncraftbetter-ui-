@@ -63,7 +63,7 @@ impl Project {
         let as_scenes = (src.width, src.height) == (self.width, self.height) && fps_of(&src) == fps_of(self);
         let mut ids = Ids { map: HashMap::new() };
         // every clip's id first, so links between clips find them whatever the order
-        for c in src.scenes.iter().chain(src.symbols.iter().map(|s| &s.clip)) {
+        for c in src.scenes.iter().chain(src.symbols.iter().map(|s| &*s.clip)) {
             ids.of(self, c.id);
         }
         for v in &src.videos {
@@ -106,12 +106,14 @@ impl Project {
             clip
         };
         let mut scenes: Vec<Clip> = scenes.into_iter().map(|c| renew(self, &mut ids, c)).collect();
-        let mut symbols: Vec<Symbol> =
-            symbols.into_iter().map(|s| Symbol { clip: renew(self, &mut ids, s.clip), ..s }).collect();
+        let mut symbols: Vec<Symbol> = symbols
+            .into_iter()
+            .map(|s| Symbol { clip: renew(self, &mut ids, s.clip.into_clip()).into(), ..s })
+            .collect();
         // bones bound to layers name them by their file names: the new layers' now
         let named: HashMap<String, String> =
             layer_uuids.iter().map(|(old, new)| (old.clone(), self.file.uuid(Kind::Object, *new))).collect();
-        for clip in scenes.iter_mut().chain(symbols.iter_mut().map(|s| &mut s.clip)) {
+        for clip in scenes.iter_mut().chain(symbols.iter_mut().map(|s| &mut *s.clip)) {
             for row in &mut clip.layers {
                 let layers =
                     row.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()).flat_map(|l| l.effects.iter_mut());
@@ -161,14 +163,14 @@ impl Project {
         // the clips: the scenes after this project's own, or as clips of the source's size
         let came: Vec<(Id, Id)> = scenes
             .iter()
-            .chain(symbols.iter().map(|s| &s.clip))
+            .chain(symbols.iter().map(|s| &*s.clip))
             .filter_map(|c| Some((*ids.map.iter().find(|(_, n)| **n == c.id)?.0, c.id)))
             .collect();
         if as_scenes {
             out.scenes = scenes.len();
             self.scenes.extend(scenes);
         } else {
-            symbols.splice(0..0, scenes.into_iter().map(|clip| Symbol { clip, width, height }));
+            symbols.splice(0..0, scenes.into_iter().map(|clip| Symbol { clip: clip.into(), width, height }));
         }
         out.clips = came.len() - out.scenes;
         self.symbols.extend(symbols);

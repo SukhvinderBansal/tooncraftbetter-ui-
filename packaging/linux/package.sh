@@ -9,7 +9,7 @@
 #
 # NAME is the files' stem (default tooncraft-<version>); VERSION the packages' version (default
 # tooncraft.version in android/gradle.properties). Needs cargo, ALSA's headers (libasound2-dev),
-# python3 (it draws the icon), nfpm for the .deb (https://nfpm.goreleaser.com) and appimagetool
+# nfpm for the .deb (https://nfpm.goreleaser.com) and appimagetool
 # for the AppImage (downloaded into the target folder if missing). Build on an old distro (CI:
 # Ubuntu 22.04) so the binary runs on newer ones.
 set -euo pipefail
@@ -50,22 +50,12 @@ rm -rf "$WORK"
 install -Dm755 "$TARGET_DIR/release/tooncraft" "$STAGE/usr/bin/tooncraft"
 strip "$STAGE/usr/bin/tooncraft" 2>/dev/null || true
 install -Dm644 "$HERE/tooncraft.desktop" "$STAGE/usr/share/applications/tooncraft.desktop"
-# the placeholder icon (a plain black tile, as the window's and the Android app's) until the app
-# has its own: a 256 × 256 PNG (an AppImage's .DirIcon must be one)
+# the app's icon at the sizes desktops look up (drawn by tools/app-icon/make_icon.py); an AppImage's
+# .DirIcon is the 256 × 256 one
 ICON="$STAGE/usr/share/icons/hicolor/256x256/apps/tooncraft.png"
-mkdir -p "$(dirname "$ICON")"
-python3 - "$ICON" <<'PY'
-import struct, sys, zlib
-side = 256
-def chunk(kind, data):
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-# each row: filter none, then opaque black pixels
-rows = (bytes(1) + bytes([0, 0, 0, 255]) * side) * side
-header = struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
-with open(sys.argv[1], "wb") as f:
-    f.write(bytes([137, 80, 78, 71, 13, 10, 26, 10]))
-    f.write(chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
-PY
+mkdir -p "$STAGE/usr/share/icons"
+cp -R "$ROOT/assets/app-icon/hicolor" "$STAGE/usr/share/icons/"
+[ -f "$ICON" ] || { echo "error: no app icon at $ICON: run tools/app-icon/make_icon.py" >&2; exit 1; }
 for f in LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md; do
   install -Dm644 "$ROOT/$f" "$STAGE/usr/share/doc/tooncraft/$f"
 done

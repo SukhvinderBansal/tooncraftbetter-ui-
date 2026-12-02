@@ -84,27 +84,10 @@ Copy-Item $Exe (Join-Path $Stage 'tooncraft.exe')
 foreach ($f in 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md') { Copy-Item (Join-Path $Root $f) $Stage }
 
 # ---- icon ---------------------------------------------------------------------------------------
-# The installer's Start menu shortcut and its entry in Installed apps: the placeholder icon (a
-# plain black tile, as the window's and the Android app's) until the app has its own. One 32 × 32
-# image, 32 bits a pixel: the icon header, its one entry, the bitmap's header, the pixels (bottom
-# row first, blue green red alpha) and the transparency mask (none).
-$Icon = Join-Path $Work 'tooncraft.ico'
-$side = 32
-$pixels = $side * $side * 4
-$mask = $side * $side / 8
-$ico = New-Object System.IO.MemoryStream
-$w = New-Object System.IO.BinaryWriter($ico)
-$w.Write([UInt16] 0); $w.Write([UInt16] 1); $w.Write([UInt16] 1)
-$w.Write([byte] $side); $w.Write([byte] $side); $w.Write([byte] 0); $w.Write([byte] 0)
-$w.Write([UInt16] 1); $w.Write([UInt16] 32); $w.Write([UInt32] (40 + $pixels + $mask)); $w.Write([UInt32] 22)
-$w.Write([UInt32] 40); $w.Write([Int32] $side); $w.Write([Int32] ($side * 2)); $w.Write([UInt16] 1); $w.Write([UInt16] 32)
-$w.Write([UInt32] 0); $w.Write([UInt32] ($pixels + $mask)); $w.Write([Int32] 0); $w.Write([Int32] 0); $w.Write([UInt32] 0); $w.Write([UInt32] 0)
-$black = [byte[]] (0, 0, 0, 255)
-for ($i = 0; $i -lt $side * $side; $i++) { $w.Write($black) }
-$w.Write((New-Object byte[] $mask))
-$w.Flush()
-[System.IO.File]::WriteAllBytes($Icon, $ico.ToArray())
-$w.Dispose()
+# The installer's Start menu shortcut and its entry in Installed apps: the app's icon at every size
+# Windows shows (drawn by tools/app-icon/make_icon.py; the .exe carries the same one).
+$Icon = [IO.Path]::Combine($Root, 'assets', 'app-icon', 'tooncraft.ico')
+if (-not (Test-Path $Icon)) { throw "no app icon at ${Icon}: run tools/app-icon/make_icon.py" }
 
 # ---- MSI ----------------------------------------------------------------------------------------
 $Msi = Join-Path $Dist "$Name-windows-$Arch.msi"

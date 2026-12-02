@@ -506,7 +506,7 @@ impl ApplicationHandler for App {
         }
         let attributes = Window::default_attributes()
             .with_title("ToonCraft")
-            .with_window_icon(blank_icon())
+            .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(LogicalSize::new(
                 tooncraft_core::interface_size::LEAST_ROOM_LONG,
@@ -757,9 +757,36 @@ impl App {
     }
 }
 
-/// The window's icon for now: a plain black square, until the app has its own.
-fn blank_icon() -> Option<winit::window::Icon> {
-    const SIDE: u32 = 32;
-    let pixels = [0u8, 0, 0, 255].repeat((SIDE * SIDE) as usize);
-    winit::window::Icon::from_rgba(pixels, SIDE, SIDE).ok()
+/// The window's icon: the app's.
+fn window_icon() -> Option<winit::window::Icon> {
+    let (pixels, width, height) = app_icon_rgba()?;
+    winit::window::Icon::from_rgba(pixels, width, height).ok()
+}
+
+/// The app's icon at 256 × 256 (assets/app-icon, drawn by tools/app-icon/make_icon.py), as RGBA
+/// (straight alpha, rows top first), its width and its height.
+fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    let file: &[u8] = include_bytes!("../../assets/app-icon/tooncraft-256.png");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(file));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    pixels.truncate(info.buffer_size());
+    Some((pixels, info.width, info.height))
+}
+
+#[cfg(test)]
+#[test]
+fn the_windows_icon_is_the_apps_icon_whole() {
+    let (pixels, width, height) = app_icon_rgba().unwrap();
+    assert_eq!((width, height), (256, 256));
+    assert_eq!(pixels.len(), 256 * 256 * 4);
+    // the tile's rounded corners clear, its middle opaque
+    assert_eq!(pixels[3], 0);
+    assert_eq!(pixels[(128 * 256 + 128) * 4 + 3], 255);
+    assert!(window_icon().is_some());
 }

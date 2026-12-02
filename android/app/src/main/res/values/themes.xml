@@ -2,8 +2,6 @@
 <resources>
     <!-- dark, so nothing flashes before the first frame -->
     <color name="window_background">#FF000000</color>
-    <!-- the placeholder icon's tile -->
-    <color name="ic_launcher_background">#FF000000</color>
 
     <style name="Base.Theme.ToonCraft" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>

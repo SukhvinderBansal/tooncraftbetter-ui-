@@ -146,9 +146,10 @@ android {
     }
 
     androidResources {
-        // aapt's own pattern, and the icons' masters and slots (assets/icons): the sources of the
-        // icons the core holds, never read by the app
-        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:<dir>icons"
+        // aapt's own pattern; the icons' masters and slots (assets/icons), the sources of the
+        // icons the core holds; and the app icon's sizes for the desktop and its packages
+        // (assets/app-icon; the launcher's layers are in res): none read by the app
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:<dir>icons:<dir>app-icon"
     }
 
     signingConfigs {

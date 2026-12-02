@@ -85,12 +85,18 @@ object Look {
     fun follow(session: Session) {
         checkerThumbnails = session.appearance().checkerThumbnails
         val now = session.lightTheme()
-        if (now != light) {
+        // a plugin's accent (its ui.look), shaded as the theme shades its own
+        val plugin = session.pluginLook().accent
+        if (now != light || plugin != accent) {
             light = now
-            theme = themeFor(now)
+            accent = plugin
+            theme = if (plugin != null) io.github.artcraftandroid.tooncraft.core.pluginTheme(now, plugin) else themeFor(now)
             projects = projectsColoursFor(now)
         }
     }
+
+    /** A plugin's accent as the session last said (none: the theme's own). */
+    private var accent: UInt? = null
 
     /** Inter (regular, medium, semibold, bold), from the app's assets; the system's until loaded. */
     var family: FontFamily = FontFamily.Default

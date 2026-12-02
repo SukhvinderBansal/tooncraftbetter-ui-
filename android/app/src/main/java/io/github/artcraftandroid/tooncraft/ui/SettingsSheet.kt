@@ -274,6 +274,9 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
         val shown = picker
         if (shown != null) {
             Picker(s, vm, shown, k.CARD_X, contentTop, cardW, contentH) { picker = null }
+        } else if (tab == SettingsTab.PLUGINS) {
+            // the plugins' own cards
+            PluginsPage(vm, k.CARD_X, contentTop, cardW, contentH, w, h)
         } else {
             val page = remember(vm.version, tab) { s.settingsPage(tab) }
             val scroll = rememberScrollState()

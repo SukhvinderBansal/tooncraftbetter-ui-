@@ -404,6 +404,10 @@ pub fn show(ui: &mut Ui, library: &Arc<ProjectLibrary>, st: &mut ProjectsUi) -> 
     {
         st.message = None;
     }
+    // safe mode's question, after a start that followed a crash with plugins on
+    if let Some(plugins) = st.session.as_ref().and_then(|s| s.plugins()) {
+        crate::plugins_ui::safe_mode(ui, &plugins, screen);
+    }
     // files dropped on the window: taken in as Import takes the files picked
     if !modal {
         let dropped: Vec<std::path::PathBuf> =

@@ -42,6 +42,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.resumeAutosave()
+        // safe mode's note: plugins running in front
+        vm.plugins.setForeground(true)
         clipboard?.addPrimaryClipChangedListener(clipChanged)
     }
 
@@ -75,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         MainThreadWatch.stop()
+        vm.plugins.setForeground(false)
         vm.save()
     }
 
@@ -145,15 +148,8 @@ class MainActivity : ComponentActivity() {
             }
             return super.onKeyDown(keyCode, event)
         }
-        when (shortcut) {
-            Shortcut.Fullscreen -> vm.fullscreen = !vm.fullscreen
-            Shortcut.Settings -> vm.openSettings(toFill = false)
-            Shortcut.Export -> vm.openExport()
-            Shortcut.Library -> vm.openLibrary()
-            // the editor's own: its panels, the colour picker, the menu on top
-            Shortcut.ColourPicker, Shortcut.DrawingLayerList, Shortcut.Properties, Shortcut.CloseMenu -> vm.panelKey(shortcut)
-            else -> {}
-        }
+        // the editor's own: its pages, its panels, the colour picker, the menu on top
+        vm.interfaceShortcut(shortcut)
         vm.changed()
         return true
     }

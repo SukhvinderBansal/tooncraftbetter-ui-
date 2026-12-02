@@ -421,6 +421,8 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         }
         if (sheet) NewProjectSheet(vm, w, h) { sheet = false }
         vm.message?.let { m -> Alert(w, h, "Something went wrong", m, listOf("OK" to false)) { vm.message = null } }
+        // safe mode's question after a start that followed a crash with plugins on
+        SafeModeAsk(vm, w, h)
         ImportSheet(vm, lib, w, h)
         // a project being read (a large one takes a while): over everything, until the editor comes on
         if (vm.opening) ProgressOverlay(w, h, openingTitle(), null, null)

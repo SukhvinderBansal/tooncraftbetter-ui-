@@ -96,6 +96,8 @@ pub struct SettingsUi {
     confirm: Option<(String, String, String, bool, SettingsButton)>,
     /// A button closed the sheet (Crop).
     close: bool,
+    /// The Plugins tab's own state.
+    plugins: crate::plugins_ui::PluginsPage,
 }
 
 impl SettingsUi {
@@ -332,6 +334,11 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     }
     if st.curve {
         curve_page(ui, session, st, &p, Rect::from_min_max(pos2(x + CONTENT_X, top), sheet.max));
+        return true;
+    }
+    if tab == SettingsTab::Plugins {
+        // the plugins' own cards
+        crate::plugins_ui::page(ui, session, &mut st.plugins, content, screen);
         return true;
     }
     let pc = p.with_clip_rect(content);

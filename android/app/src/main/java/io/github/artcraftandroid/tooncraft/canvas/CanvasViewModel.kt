@@ -44,6 +44,51 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** The project open in the editor. */
     val session: Session = Session()
 
+    /**
+     * The plugins (crates/core plugins.rs), kept in the app's own files (`plugins/`), working on the
+     * session: woken from a plugin's thread when one changed something the interface shows, read
+     * again on the main thread then.
+     */
+    val plugins: io.github.artcraftandroid.tooncraft.core.Plugins =
+        io.github.artcraftandroid.tooncraft.core.Plugins(File(app.filesDir, "plugins").absolutePath).also { p ->
+            session.usePlugins(p)
+            p.usePlatform(AndroidPluginPlatform { Handler(Looper.getMainLooper()).post { pluginsWoke() } })
+        }
+
+    /** Moves on whenever the plugins may have changed what the interface shows. */
+    var pluginsVersion by mutableIntStateOf(0)
+        private set
+
+    /** The plugins' list or a card changed here: read again. */
+    fun pluginsChanged() {
+        pluginsVersion++
+        // a plugin may have set the interface's colours
+        Look.follow(session)
+        changed()
+    }
+
+    /** A plugin changed something: the commands only the interface can do done, as their keys do them. */
+    private fun pluginsWoke() {
+        for (shortcut in plugins.takeCommands()) interfaceShortcut(shortcut)
+        pluginsChanged()
+    }
+
+    /** What the interface does itself for [shortcut] (a key, or a plugin's command): its pages, panels and fullscreen. */
+    fun interfaceShortcut(shortcut: io.github.artcraftandroid.tooncraft.core.Shortcut) {
+        when (shortcut) {
+            io.github.artcraftandroid.tooncraft.core.Shortcut.Fullscreen -> fullscreen = !fullscreen
+            io.github.artcraftandroid.tooncraft.core.Shortcut.Settings -> openSettings(toFill = false)
+            io.github.artcraftandroid.tooncraft.core.Shortcut.Export -> openExport()
+            io.github.artcraftandroid.tooncraft.core.Shortcut.Library -> openLibrary()
+            io.github.artcraftandroid.tooncraft.core.Shortcut.ColourPicker,
+            io.github.artcraftandroid.tooncraft.core.Shortcut.DrawingLayerList,
+            io.github.artcraftandroid.tooncraft.core.Shortcut.Properties,
+            io.github.artcraftandroid.tooncraft.core.Shortcut.CloseMenu,
+            -> panelKey(shortcut)
+            else -> {}
+        }
+    }
+
     /** The projects screen's library (the project file kept before it joins it). */
     val library: ProjectLibrary = ProjectLibrary(File(app.filesDir, "projects").absolutePath)
 
@@ -554,6 +599,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        plugins.stopAll()
         pauseAutosave()
         saver.shutdown()
         session.detachWindow()

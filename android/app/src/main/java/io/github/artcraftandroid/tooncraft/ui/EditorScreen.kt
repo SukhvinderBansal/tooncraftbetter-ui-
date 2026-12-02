@@ -507,11 +507,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             vm.changed()
         }
         QuickGuideCard(s, vm, w, h)
+        // a plugin's panel or a filter's, and safe mode's question after a start that followed a crash
+        PluginPanelView(vm, w, h)
+        SafeModeAsk(vm, w, h)
 
         notice?.let { (n, count) -> NoticeBox(n, count) { notice = null } }
 
         when (popover) {
-            Popover.MENU -> MenuPopover(s.guideMenu(), w, onPick = { item ->
+            Popover.MENU -> MenuPopover(s.guideMenu(), w, pluginMenuRows(vm), onPick = { item ->
                 when (item) {
                     "Projects" -> vm.toProjects()
                     "Library" -> vm.openLibrary()
@@ -1055,15 +1058,17 @@ fun Scrim(onClose: () -> Unit) {
  * screen ([w] across) under Actions, without Projects and Library: each row's icon and label.
  */
 @Composable
-private fun MenuPopover(words: GuideMenu, w: Float, onPick: (String) -> Unit, onClose: () -> Unit) {
+private fun MenuPopover(words: GuideMenu, w: Float, plugins: List<Pair<String, () -> Unit>>, onPick: (String) -> Unit, onClose: () -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     Scrim(onClose)
     val wide = w > z.wideScreen
     val tipX = if (wide) wideBarWords().last().let { it.x + it.width / 2f } else z.button / 2f
     val tip = Offset(tipX, z.topBar)
-    val rows = editorMenu(wide)
-    val card = editorMenuCard(tip.x, tip.y, w, wide)
+    // the plugins' rows after the app's own, a group of their own
+    val own = editorMenu(wide).size
+    val rows = io.github.artcraftandroid.tooncraft.core.editorMenuWith(wide, plugins.map { it.first })
+    val card = io.github.artcraftandroid.tooncraft.core.editorMenuCardWith(tip.x, tip.y, w, wide, plugins.size.toUInt())
     // the guides' and the ruler's rows say what a tap does now (the core's words)
     val shown = { item: String -> if (item == "Enable Guides") words.guides else if (item == "Enable Ruler") words.ruler else item }
     Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).popoverCard().blockTouches())
@@ -1092,7 +1097,17 @@ private fun MenuPopover(words: GuideMenu, w: Float, onPick: (String) -> Unit, on
             y += 2 * z.menuGap + 1f
         }
         val top = y
-        Box(Modifier.offset(card.x.dp, top.dp).size(card.width.dp, z.menuRow.dp).clickable { onPick(row.label) })
+        Box(
+            Modifier.offset(card.x.dp, top.dp).size(card.width.dp, z.menuRow.dp).clickable {
+                val plugin = plugins.getOrNull(i - own)
+                if (plugin != null) {
+                    plugin.second()
+                    onClose()
+                } else {
+                    onPick(row.label)
+                }
+            },
+        )
         At(card.x + z.editorMenuIconX - row.iconBox / 2f, top + z.menuRow / 2f - row.iconBox / 2f, row.iconBox, row.iconBox) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(row.icon, rgb(t.menuLabel), rgb(t.background3)) }
         }

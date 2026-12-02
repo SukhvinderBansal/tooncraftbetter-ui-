@@ -36,6 +36,7 @@ mod menu_guard;
 mod mesh;
 mod paths;
 mod pen;
+mod plugins_ui;
 mod popovers;
 mod projects;
 mod properties;
@@ -146,6 +147,11 @@ fn brushes_folder() -> PathBuf {
 /// The settings' folder, beside the brushes.
 fn settings_folder() -> PathBuf {
     projects_folder().with_file_name("settings")
+}
+
+/// The plugins' folder, beside the settings.
+fn plugins_folder() -> PathBuf {
+    projects_folder().with_file_name("plugins")
 }
 
 /// The palettes' folder (with the recent colours), beside the brushes.
@@ -458,6 +464,10 @@ impl ApplicationHandler for App {
     /// A pen read by the app itself (on Wayland) did something: its touches and hovering handed on
     /// as winit's would come, its lean beside them; a barrel button as the pen's button.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        // (a plugin woke the app: what it changed is drawn)
+        if let Some(screen) = self.screen.as_ref() {
+            screen.window.request_redraw();
+        }
         let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) else { return };
         // pens the system lifted: a touch whose lift never came ends
         for (pen_id, when) in pen::take_lifted() {
@@ -483,6 +493,10 @@ impl ApplicationHandler for App {
     /// The loop ends: the pens stop being read before winit closes their connection.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         pen::stop();
+        // the plugins stopped, as the app closes as it should (safe mode's note cleared)
+        if let Some(plugins) = self.session.as_ref().and_then(|s| s.plugins()) {
+            plugins.stop_all();
+        }
     }
 
     /// A frame asked for later (the text caret's next blink) is due.
@@ -531,6 +545,11 @@ impl ApplicationHandler for App {
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
         session.set_palette_folder(palettes_folder().to_string_lossy().into_owned());
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
+        // the plugins, kept beside the settings, woken through the event loop
+        let plugins = tooncraft_core::plugins::Plugins::new(plugins_folder().to_string_lossy().into_owned());
+        plugins.use_platform(Arc::new(plugins_ui::DesktopPlatform { wake: self.wake.clone() }));
+        plugins.set_foreground(true);
+        session.use_plugins(plugins);
         // the fonts text layers can name: those imported, then the system's (only their names
         // are read now), before a project is opened
         session.set_font_folder(fonts_folder().to_string_lossy().into_owned());

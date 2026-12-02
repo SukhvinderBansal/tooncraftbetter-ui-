@@ -3,6 +3,8 @@
 
     <!-- the Audio Recording sheet -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- plugins' requests (http.request in docs/plugins.md); the app itself makes none -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"

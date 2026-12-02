@@ -27,11 +27,30 @@ static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// change shows on the next frame.
 pub fn follow_theme(session: &Session) {
     LIGHT.store(session.light_theme(), std::sync::atomic::Ordering::Relaxed);
+    let accent = session.plugin_look().accent.unwrap_or(NO_ACCENT);
+    ACCENT.store(accent, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The colours of the theme Settings picks.
+/// A plugin's accent (`ui.look`) as the session last said; [`NO_ACCENT`] for the theme's own.
+static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(NO_ACCENT);
+const NO_ACCENT: u32 = u32::MAX;
+
+/// The colours of the theme Settings picks, with a plugin's accent if one sets it (each theme and
+/// accent made once and kept: a handful at most).
 pub fn theme() -> &'static Theme {
-    chrome::theme_of(light())
+    let accent = ACCENT.load(std::sync::atomic::Ordering::Relaxed);
+    if accent == NO_ACCENT {
+        return chrome::theme_of(light());
+    }
+    static MADE: std::sync::Mutex<Vec<((bool, u32), &'static Theme)>> = std::sync::Mutex::new(Vec::new());
+    let key = (light(), accent);
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, t)) = made.iter().find(|(k, _)| *k == key) {
+        return t;
+    }
+    let t: &'static Theme = Box::leak(Box::new(tooncraft_core::plugins::plugin_theme(key.0, Some(accent))));
+    made.push((key, t));
+    t
 }
 
 /// Whether Settings' Theme is Light.
@@ -675,6 +694,10 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     {
         state.log_trouble = None;
     }
+    // the plugins: a panel of theirs, safe mode's question, and what they handed the interface
+    for shortcut in crate::plugins_ui::frame(ui, session, screen) {
+        interface_shortcut(session, state, shortcut);
+    }
     crate::guides_card::show(ui, session, screen);
     crate::help_pages::show(ui, screen, &mut state.help);
     state.transform_menu = crate::transform::menu(ui, session);
@@ -1231,9 +1254,18 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             // the core's rows and card: hung by its arrow under the burger (or, wide, Actions)
             let mut picked = None;
             let wide = screen.width() > chrome::WIDE_SCREEN;
-            let rows = tooncraft_core::chrome::editor_menu(wide);
+            // the plugins' rows after the app's own, a group of their own
+            let own = tooncraft_core::chrome::editor_menu(wide).len();
+            let extra = crate::plugins_ui::menu_rows(session);
+            let rows = tooncraft_core::chrome::editor_menu_with(wide, extra.clone());
             let tip = state.menu_anchor;
-            let b = chrome::editor_menu_card(tip.x - screen.left(), tip.y - screen.top(), screen.width(), wide);
+            let b = tooncraft_core::chrome::editor_menu_card_with(
+                tip.x - screen.left(),
+                tip.y - screen.top(),
+                screen.width(),
+                wide,
+                extra.len() as u32,
+            );
             let r = Rect::from_min_size(screen.min + vec2(b.x, b.y), vec2(b.width, b.height));
             popover_card(&p, r);
             let half = chrome::EDITOR_MENU_ARROW_HALF;
@@ -1276,7 +1308,13 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                     .order(egui::Order::Foreground)
                     .fixed_pos(line.min);
                 if area.show(ui.ctx(), |ui| ui.allocate_rect(line, Sense::click()).clicked()).inner {
-                    picked = Some(row.label.clone());
+                    match i.checked_sub(own) {
+                        Some(at) => {
+                            crate::plugins_ui::menu_pick(session, at);
+                            state.popover = None;
+                        }
+                        None => picked = Some(row.label.clone()),
+                    }
                 }
                 y += chrome::MENU_ROW;
             }
@@ -1675,27 +1713,35 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
             let refused = session.settings_keys_refused();
             state.settings.outcome(ui, refused);
         }
-        match shortcut {
-            Some(tooncraft_core::Shortcut::Fullscreen) => state.fullscreen = !state.fullscreen,
-            Some(tooncraft_core::Shortcut::Settings) => {
-                state.settings.open(session.settings_tab(), false);
-                state.popover = Some(Popover::Settings);
-            }
-            Some(tooncraft_core::Shortcut::Export) => state.export.open(session),
-            Some(tooncraft_core::Shortcut::Library) => {
-                state.clip_library.open(session);
-                state.popover = Some(Popover::Library);
-            }
-            Some(tooncraft_core::Shortcut::EditDrawingGuides) => state.properties_open = true,
-            Some(tooncraft_core::Shortcut::ColourPicker) => {
-                state.popover = Some(Popover::Colour);
-                state.popover_anchor = state.colour_anchor;
-            }
-            Some(tooncraft_core::Shortcut::DrawingLayerList) => state.layers_open = !state.layers_open,
-            Some(tooncraft_core::Shortcut::Properties) => state.properties_open = !state.properties_open,
-            Some(tooncraft_core::Shortcut::CloseMenu) => close_top_menu(state),
-            _ => {}
+        if let Some(shortcut) = shortcut {
+            interface_shortcut(session, state, shortcut);
         }
+    }
+}
+
+/// What the interface does itself for `shortcut` (a key, or a plugin's command): its pages,
+/// panels, menus and fullscreen.
+pub(crate) fn interface_shortcut(session: &Session, state: &mut UiState, shortcut: tooncraft_core::Shortcut) {
+    match shortcut {
+        tooncraft_core::Shortcut::Fullscreen => state.fullscreen = !state.fullscreen,
+        tooncraft_core::Shortcut::Settings => {
+            state.settings.open(session.settings_tab(), false);
+            state.popover = Some(Popover::Settings);
+        }
+        tooncraft_core::Shortcut::Export => state.export.open(session),
+        tooncraft_core::Shortcut::Library => {
+            state.clip_library.open(session);
+            state.popover = Some(Popover::Library);
+        }
+        tooncraft_core::Shortcut::EditDrawingGuides => state.properties_open = true,
+        tooncraft_core::Shortcut::ColourPicker => {
+            state.popover = Some(Popover::Colour);
+            state.popover_anchor = state.colour_anchor;
+        }
+        tooncraft_core::Shortcut::DrawingLayerList => state.layers_open = !state.layers_open,
+        tooncraft_core::Shortcut::Properties => state.properties_open = !state.properties_open,
+        tooncraft_core::Shortcut::CloseMenu => close_top_menu(state),
+        _ => {}
     }
 }
 

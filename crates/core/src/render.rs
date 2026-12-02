@@ -107,7 +107,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         if gpu.watch.is_lost() {
             return Ended::Lost;
         }
-        let size = {
+        let (size, total) = {
             let mut st = shared.state.lock();
             while !st.stop && !st.reconfigure && !reconfigure && st.drawn == st.editor.revision() {
                 // pictures being unpacked: drawn again as they come (a clear one in each's place
@@ -132,7 +132,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                 return Ended::Stopped;
             }
             reconfigure |= std::mem::replace(&mut st.reconfigure, false);
-            st.window_size
+            (st.window_size, st.memory.gpu_total())
         };
         if gpu.watch.is_lost() {
             return Ended::Lost;
@@ -144,16 +144,17 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
             if let Some(c) = config.as_ref()
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
             {
-                let mut r = Renderer::new(&gpu.device, c.format);
-                // the GPU shares the device's memory: its layer textures within a share of it
-                r.set_layer_budget(tooncraft_gpu::layer_budget_for(crate::editor::memory_total()));
-                renderer = Some(r);
+                renderer = Some(Renderer::new(&gpu.device, c.format));
             }
         }
         let (Some(c), Some(r)) = (config.as_ref(), renderer.as_mut()) else {
             std::thread::sleep(Duration::from_millis(16));
             continue;
         };
+        // the GPU shares the device's memory: its pictures' textures and its symbol frames'
+        // composites within shares of it (as the device's memory is told now)
+        r.set_layer_budget(tooncraft_gpu::layer_budget_for(total));
+        r.set_nested_budget(tooncraft_gpu::nested_budget_for(total));
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) => f,
             wgpu::CurrentSurfaceTexture::Suboptimal(f) => {

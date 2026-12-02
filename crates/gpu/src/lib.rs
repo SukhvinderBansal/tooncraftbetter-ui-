@@ -80,6 +80,25 @@ pub fn layer_budget_for(total: Option<u64>) -> u64 {
     total.map_or(LAYER_BUDGET, |t| (t / 6).clamp(LAYER_BUDGET_LEAST, LAYER_BUDGET_MOST))
 }
 
+/// The least and the most of [`frames_budget_for`].
+pub const FRAMES_BUDGET_LEAST: u64 = 64 << 20;
+pub const FRAMES_BUDGET_MOST: u64 = 1 << 30;
+
+/// The most bytes of symbol frames' composites the canvas lays at once on a device of `total`
+/// bytes of memory (its GPU shares it), the symbol layers past it drawn on the processor as
+/// before (see `tooncraft_engine::symbol::SymbolPictures::set_frames_budget`): a sixteenth of it,
+/// between [`FRAMES_BUDGET_LEAST`] and [`FRAMES_BUDGET_MOST`]; the most where it isn't known.
+pub fn frames_budget_for(total: Option<u64>) -> u64 {
+    total.map_or(FRAMES_BUDGET_MOST, |t| (t / 16).clamp(FRAMES_BUDGET_LEAST, FRAMES_BUDGET_MOST))
+}
+
+/// The symbol frames' composites kept beyond those a render lays or shows (see
+/// [`Renderer::set_nested_budget`]) on a device of `total` bytes: a quarter of
+/// [`frames_budget_for`], [`NESTED_BUDGET`] at most.
+pub fn nested_budget_for(total: Option<u64>) -> u64 {
+    (frames_budget_for(total) / 4).min(NESTED_BUDGET)
+}
+
 /// The most bytes the composite (with its smaller copies), the groups' scratch textures, the copy
 /// under a blend mode and the picture kept under the item changing take together: the composite
 /// reaches no further past the page than they fit (the page always whole, as the device allows).
@@ -839,6 +858,19 @@ impl PassTextures {
         }
     }
 
+    /// As [`PassTextures::ready`] for a pass drawing `size` in their top left: kept while as large
+    /// as that, else made again as large as the largest asked (rounded up to whole tiles).
+    fn ready_within(&mut self, device: &wgpu::Device, planned: &[Planned], size: (u32, u32)) {
+        let have = self.scratch.first().or(self.backdrop.as_ref()).map(|s| (s.texture.width(), s.texture.height()));
+        let round = |v: u32| v.div_ceil(TILE).max(1) * TILE;
+        let want = match have {
+            Some((w, h)) if w >= size.0 && h >= size.1 => (w, h),
+            Some((w, h)) => (round(w.max(size.0)), round(h.max(size.1))),
+            None => (round(size.0), round(size.1)),
+        };
+        self.ready(device, planned, want);
+    }
+
     fn bytes(&self) -> u64 {
         let side = |s: &Scratch| u64::from(s.texture.width()) * u64::from(s.texture.height()) * 4;
         self.scratch.iter().map(side).sum::<u64>() + self.backdrop.as_ref().map_or(0, side)
@@ -1139,6 +1171,16 @@ fn blends(items: &[Planned]) -> bool {
 struct Target<'t> {
     texture: &'t wgpu::Texture,
     view: &'t wgpu::TextureView,
+    /// What is drawn of it (its top left; a scratch texture shared by symbol frames' passes may be
+    /// larger than the frame drawn in it).
+    size: (u32, u32),
+}
+
+impl<'t> Target<'t> {
+    /// All of `texture`.
+    fn whole(texture: &'t wgpu::Texture, view: &'t wgpu::TextureView) -> Target<'t> {
+        Target { texture, view, size: (texture.width(), texture.height()) }
+    }
 }
 
 /// What a pass draws: a slot laid over (a layer, a group's composite) or written in place (blended,
@@ -1205,7 +1247,7 @@ pub struct Renderer {
     /// The symbol frames' composites kept, by the frames' numbers; the textures their passes lay
     /// groups and blend modes with, by size; their pictures' parameters.
     nested: HashMap<u64, NestedTex>,
-    nested_pass: HashMap<(u32, u32), PassTextures>,
+    nested_pass: PassTextures,
     nested_params: wgpu::Buffer,
     nested_capacity: u64,
     composed: Option<u64>,
@@ -1502,7 +1544,7 @@ impl Renderer {
             canvas: None,
             pass: PassTextures::default(),
             nested: HashMap::new(),
-            nested_pass: HashMap::new(),
+            nested_pass: PassTextures::default(),
             nested_params: params_buffer(device, params_capacity),
             nested_capacity: params_capacity,
             composed: None,
@@ -1555,8 +1597,7 @@ impl Renderer {
         });
         let scratch = |s: &Scratch| side(s.texture.width(), s.texture.height());
         let composite = canvas + self.pass.bytes() + self.below.as_ref().map_or(0, |b| scratch(&b.scratch));
-        let nested = self.nested.values().map(NestedTex::bytes).sum::<u64>()
-            + self.nested_pass.values().map(PassTextures::bytes).sum::<u64>();
+        let nested = self.nested.values().map(NestedTex::bytes).sum::<u64>() + self.nested_pass.bytes();
         TextureBytes { layers, composite, nested }
     }
 
@@ -1814,12 +1855,13 @@ impl Renderer {
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i });
-            let pass = self.nested_pass.entry(size).or_default();
-            pass.ready(device, &planned, size);
-            pass.used = renders;
-            if let (Some(tex), Some(pass)) = (self.nested.get(&n.key), self.nested_pass.get(&size)) {
+            // (one set of scratch textures for every frame's pass, as large as the largest)
+            self.nested_pass.ready_within(device, &planned, size);
+            self.nested_pass.used = renders;
+            if let Some(tex) = self.nested.get(&n.key) {
+                let pass = &self.nested_pass;
                 let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
-                let target = Target { texture: &tex.texture, view: &tex.view };
+                let target = Target::whole(&tex.texture, &tex.view);
                 self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
             }
             self.note_nested_peak();
@@ -1891,7 +1933,9 @@ impl Renderer {
             total -= t.bytes();
             self.nested.remove(&key);
         }
-        self.nested_pass.retain(|_, p| p.used + 1 >= renders);
+        if self.nested_pass.used + 1 < renders {
+            self.nested_pass = PassTextures::default();
+        }
     }
 
     /// Where the texture of picture `id` (`pixels`) is to lie: where it lies, while that still
@@ -2216,7 +2260,7 @@ impl Renderer {
         {
             copy(&mut encoder, &b.scratch.texture, &texture);
         }
-        let target = Target { texture: &texture, view: &level0 };
+        let target = Target::whole(&texture, &level0);
         let mut i = kept;
         loop {
             // this turn's items: as many as the room left takes (one at least), ending where the
@@ -2321,7 +2365,7 @@ impl Renderer {
         let binds = self.binds_for(device, &planned, count, paper, &self.layer_params, &self.pass);
         let Some(canvas) = self.canvas.as_ref() else { return };
         if let Some(level0) = canvas.levels.first() {
-            let target = Target { texture: &canvas.texture, view: level0 };
+            let target = Target::whole(&canvas.texture, level0);
             self.draw_list(encoder, &planned, &binds, target, true, Some(0), &self.pass);
         }
         self.mips(device, encoder);
@@ -2406,8 +2450,8 @@ impl Renderer {
                 Planned::Group { slot, depth, base, show_base, members, blend } => {
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                     if let (Some(group), Some(mask)) = (pass.scratch.get(2 * depth), pass.scratch.get(2 * depth + 1)) {
-                        let group = Target { texture: &group.texture, view: &group.view };
-                        let mask = Target { texture: &mask.texture, view: &mask.view };
+                        let group = Target { texture: &group.texture, view: &group.view, size: target.size };
+                        let mask = Target { texture: &mask.texture, view: &mask.view, size: target.size };
                         let mut group_clear = true;
                         if let Some(base) = base {
                             self.draw_list(encoder, base, binds, mask, true, None, pass);
@@ -2444,8 +2488,8 @@ impl Renderer {
         part: Option<[u32; 4]>,
     ) {
         let Some(backdrop) = pass.backdrop.as_ref() else { return };
-        let (w, h) = (backdrop.texture.width(), backdrop.texture.height());
-        if (target.texture.width(), target.texture.height()) != (w, h) {
+        let (w, h) = target.size;
+        if backdrop.texture.width() < w || backdrop.texture.height() < h {
             return;
         }
         let [x, y, pw, ph] = part.unwrap_or([0, 0, w, h]);
@@ -2485,6 +2529,12 @@ impl Renderer {
         }
         let load = if *cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
         let mut pass = begin(encoder, "compose", target.view, load);
+        let (tw, th) = target.size;
+        if (target.texture.width(), target.texture.height()) != (tw, th) {
+            // (a scratch texture larger than what is drawn: only its top left)
+            pass.set_viewport(0.0, 0.0, tw as f32, th as f32, 0.0, 1.0);
+            pass.set_scissor_rect(0, 0, tw, th);
+        }
         if let Some([x, y, w, h]) = part {
             pass.set_scissor_rect(x, y, w, h);
         }

@@ -103,7 +103,7 @@ fn the_named_project_draws_in_time() {
         view_formats: &[],
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut renderer = Renderer::new(&gpu.device, format);
+    let mut renderer = within_the_tablets_budgets(Renderer::new(&gpu.device, format));
     // the screen read back, hashed (the rows 256-byte aligned: 1920 × 4 is)
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
@@ -208,6 +208,14 @@ fn the_named_project_draws_in_time() {
         mb(nested_gpu),
         mb(composite_gpu)
     );
+    println!(
+        "  the tablet's budgets ({:.0} MB): pictures {:.0} MB, symbol frames shown {:.0} MB and kept {:.0} MB; at most          {:.0} MB in all on the GPU",
+        mb(TOTAL),
+        mb(tooncraft_gpu::layer_budget_for(Some(TOTAL))),
+        mb(tooncraft_gpu::frames_budget_for(Some(TOTAL))),
+        mb(tooncraft_gpu::nested_budget_for(Some(TOTAL))),
+        mb(layers_gpu + nested_gpu + composite_gpu)
+    );
     let steady: Vec<f64> = memory.iter().map(|m| mb(m.bytes)).collect();
     let once: Vec<f64> = memory.iter().map(|m| mb(m.once)).collect();
     let (lo, hi) = (steady.iter().copied().fold(f64::MAX, f64::min), steady.iter().copied().fold(0.0, f64::max));
@@ -250,6 +258,14 @@ fn the_named_projects_frames_are_drawn_alike() {
     );
 }
 
+/// `r` keeping its textures within the budgets the app gives it on the tablet ([`TOTAL`]), as the
+/// session keeps its symbol frames on the GPU within theirs.
+fn within_the_tablets_budgets(mut r: Renderer) -> Renderer {
+    r.set_layer_budget(tooncraft_gpu::layer_budget_for(Some(TOTAL)));
+    r.set_nested_budget(tooncraft_gpu::nested_budget_for(Some(TOTAL)));
+    r
+}
+
 /// One screen drawn by a session: its renderer, target and a buffer to read it back in.
 struct Screen {
     renderer: Renderer,
@@ -277,7 +293,7 @@ impl Screen {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        Screen { renderer: Renderer::new(&gpu.device, format), target, readback }
+        Screen { renderer: within_the_tablets_budgets(Renderer::new(&gpu.device, format)), target, readback }
     }
 
     /// `s`'s canvas drawn, waited for and read back (the rows 256-byte aligned: 1920 × 4 is).

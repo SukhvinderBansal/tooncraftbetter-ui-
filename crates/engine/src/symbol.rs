@@ -299,6 +299,12 @@ pub struct SymbolPictures {
     laid_bytes: u64,
     /// What the pictures given with layouts are drawn from, when one is drawn (made once a pass).
     sources: Option<Arc<Sources>>,
+    /// The most bytes of laid-out frames the shown clip's symbol layers may take on the GPU at
+    /// once (their frames' areas), none for no limit: the layers past it are drawn on the
+    /// processor, as without the GPU. And what this pass's layers take, by the frames' numbers.
+    frames_budget: Option<u64>,
+    frames_taken: u64,
+    frames_counted: HashSet<u64>,
 }
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
@@ -364,6 +370,28 @@ impl SymbolPictures {
     /// These, laying symbols out for the screen's GPU (see [`SymbolPictures::gpu`]) or not.
     pub fn with_gpu(self, on: bool) -> SymbolPictures {
         SymbolPictures { gpu: on, ..self }
+    }
+
+    /// Lays out the shown clip's symbol layers for the GPU only while their frames take `bytes`
+    /// at most there (none: no limit); those past it are drawn on the processor.
+    pub fn set_frames_budget(&mut self, bytes: Option<u64>) {
+        self.frames_budget = bytes;
+    }
+
+    /// Whether frame `n`, laid out for a layer of the shown clip, fits the frames' budget with
+    /// those of this pass before it (`taken`: counted as shown whatever it takes, it shows
+    /// already); counted when it does (a frame two layers show, once).
+    fn frame_fits(&mut self, n: &Nested, taken: bool) -> bool {
+        if self.frames_counted.contains(&n.key) {
+            return true;
+        }
+        let bytes = u64::from(n.area.width()) * u64::from(n.area.height()) * 4;
+        let fits = self.frames_budget.is_none_or(|most| self.frames_taken + bytes <= most);
+        if fits || taken {
+            self.frames_taken += bytes;
+            self.frames_counted.insert(n.key);
+        }
+        fits
     }
 
     /// Forgets every picture (what symbols hold has changed, or the layers' pictures were put
@@ -897,15 +925,21 @@ pub(crate) fn show_drawing(
         let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
         let want = (u.clip, at, canvas);
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
-            // (its frame stays kept while it shows)
+            // (its frame stays kept while it shows, and takes its share of the frames' budget)
             pictures.touch_frame(u.clip, at);
             pictures.touch_layout(u.clip, at, canvas);
+            if let Some(n) = u.nested.as_ref().filter(|_| top) {
+                pictures.frame_fits(n, true);
+            }
             continue;
         }
         // made away from the project for what it shows now
         if pictures.only_kept
             && let Some(m) = pictures.ready.remove(&l.id).filter(|m| m.want == want)
         {
+            if let Some(n) = m.nested.as_ref().filter(|_| top) {
+                pictures.frame_fits(n, true);
+            }
             if let Some(u) = l.symbol.as_mut() {
                 u.framed = m.framed;
                 u.fills = m.fills;
@@ -923,14 +957,14 @@ pub(crate) fn show_drawing(
         }
         // only what is made already: a frame drawn of its canvas's size (anything else is left)
         if pictures.only_kept {
+            let drawn = |pictures: &SymbolPictures, s: &Symbol| {
+                pictures.frames.get(&(s.clip.id, at)).is_some_and(|k| (k.pixels.width(), k.pixels.height()) == canvas)
+            };
             let kept = match found {
                 Some(s) if !chain.contains(&u.clip) && pictures.gpu => {
-                    pictures.laid.contains_key(&(s.clip.id, at, canvas))
+                    pictures.laid.contains_key(&(s.clip.id, at, canvas)) || drawn(pictures, s)
                 }
-                Some(s) if !chain.contains(&u.clip) => pictures
-                    .frames
-                    .get(&(s.clip.id, at))
-                    .is_some_and(|k| (k.pixels.width(), k.pixels.height()) == canvas),
+                Some(s) if !chain.contains(&u.clip) => drawn(pictures, s),
                 _ => true,
             };
             if !kept {
@@ -941,7 +975,25 @@ pub(crate) fn show_drawing(
         let was = std::mem::replace(&mut pictures.pending, false);
         let (picture, nested) = match found {
             Some(s) if !chain.contains(&u.clip) && pictures.gpu => {
-                laid_frame_cut(symbols, s, at, canvas, pictures, chain)
+                let (picture, nested) = laid_frame_cut(symbols, s, at, canvas, pictures, chain);
+                // (the shown clip's layers past the frames' budget: drawn on the processor)
+                match nested {
+                    Some(n) if top && !pictures.frame_fits(&n, false) => {
+                        // (giving only what is made: a frame not drawn yet is left for the next pass)
+                        let drawn = pictures.kept_cut(s.clip.id, at, canvas).is_some()
+                            || pictures
+                                .frames
+                                .get(&(s.clip.id, at))
+                                .is_some_and(|k| (k.pixels.width(), k.pixels.height()) == canvas);
+                        if pictures.only_kept && !drawn {
+                            pictures.pending = was;
+                            pictures.skipped = true;
+                            continue;
+                        }
+                        (clip_frame_cut(symbols, s, at, canvas, pictures, chain), None)
+                    }
+                    nested => (picture, nested),
+                }
             }
             Some(s) if !chain.contains(&u.clip) => (clip_frame_cut(symbols, s, at, canvas, pictures, chain), None),
             _ => (Raster::new(canvas.0, canvas.1), None),
@@ -1307,6 +1359,8 @@ impl Project {
         pictures.videos.clone_from(&self.videos);
         pictures.wait = false;
         pictures.pending = false;
+        pictures.frames_taken = 0;
+        pictures.frames_counted.clear();
         if !pictures.only_kept {
             pictures.trim_frames();
             pictures.trim_layouts();
@@ -2049,6 +2103,34 @@ mod tests {
         again.show_symbols(0, None, 1, &mut more);
         let m = again.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().and_then(|u| u.nested.clone());
         assert!(m.is_some_and(|m| Arc::ptr_eq(&m, &n)));
+    }
+
+    /// With a frames' budget smaller than the shown symbol's frame takes on the GPU, the symbol
+    /// layer is drawn on the processor as without the GPU (its picture made, no layout), the same
+    /// pixels; with room for it, laid out.
+    #[test]
+    fn a_symbol_past_the_frames_budget_is_drawn_on_the_processor() {
+        let p = rig();
+        let mut cpu = p.clone();
+        cpu.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        let want = cpu.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+        let laid = |budget: u64| {
+            let mut gpu = p.clone();
+            let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+            pictures.set_frames_budget(Some(budget));
+            gpu.show_symbols(0, None, 1, &mut pictures);
+            let l = gpu.scenes[0].layers[0].drawings[0].layers[0].clone();
+            (l, pictures.frames_taken)
+        };
+        let (l, taken) = laid(1024);
+        assert!(l.symbol.as_ref().is_some_and(|u| u.nested.is_none()));
+        assert!(!l.pixels.is_undrawn());
+        assert_eq!(taken, 0);
+        assert_eq!(l.pixels.read_rect(l.pixels.bounds()), want.read_rect(want.bounds()));
+        let (l, taken) = laid(1 << 20);
+        let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+        assert!(l.pixels.is_undrawn());
+        assert_eq!(taken, u64::from(n.area.width()) * u64::from(n.area.height()) * 4);
     }
 
     /// A point looked up in a symbol's frame laid out gives the picture's pixel under it where

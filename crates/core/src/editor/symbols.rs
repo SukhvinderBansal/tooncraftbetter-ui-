@@ -182,6 +182,13 @@ impl Editor {
         }
     }
 
+    /// The most bytes the shown clip's symbol frames may take on the GPU at once (none: no
+    /// limit); the symbol layers past it are drawn on the processor (see
+    /// `tooncraft_engine::symbol::SymbolPictures::set_frames_budget`).
+    pub(crate) fn set_symbol_frames_budget(&mut self, bytes: Option<u64>) {
+        self.symbol_pictures.set_frames_budget(bytes);
+    }
+
     /// What symbols hold may have changed: their pictures are made again.
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();

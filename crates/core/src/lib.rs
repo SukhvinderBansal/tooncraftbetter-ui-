@@ -849,6 +849,24 @@ impl MemoryFacts {
     fn pictures_budget(&self) -> u64 {
         editor::ahead::pictures_budget(self.total, self.available, self.app)
     }
+
+    /// The device's memory the GPU's budgets are made from: as told, else as the system says.
+    pub(crate) fn gpu_total(&self) -> Option<u64> {
+        self.total.or_else(editor::memory_total)
+    }
+
+    /// The most bytes the shown clip's symbol frames take on the GPU at once (see
+    /// `tooncraft_gpu::frames_budget_for`).
+    fn gpu_frames_budget(&self) -> u64 {
+        tooncraft_gpu::frames_budget_for(self.gpu_total())
+    }
+}
+
+/// An editor on `project`, its symbol frames on the GPU within the budget `memory` gives.
+fn editor_within(project: Project, memory: &MemoryFacts) -> Editor {
+    let mut e = Editor::new(project);
+    e.set_symbol_frames_budget(Some(memory.gpu_frames_budget()));
+    e
 }
 
 /// How many frames ahead of the one shown their pictures are unpacked while playing.
@@ -1636,7 +1654,7 @@ impl Session {
         let memory = MemoryFacts::read();
         tooncraft_engine::unpack::set_budget(memory.pictures_budget());
         let state = State {
-            editor: Editor::new(project),
+            editor: editor_within(project, &memory),
             touches: touch::Touches::default(),
             window_size: (1, 1),
             reconfigure: true,
@@ -2774,7 +2792,10 @@ impl Session {
         let known = |n: u64| (n > 0).then_some(n);
         let facts = MemoryFacts { total: known(total), available: known(available), app: known(app) };
         let budget = facts.pictures_budget();
-        self.with(|st| st.memory = facts);
+        self.with(|st| {
+            st.memory = facts;
+            st.editor.set_symbol_frames_budget(Some(facts.gpu_frames_budget()));
+        });
         tooncraft_engine::unpack::set_budget(budget);
         log::info!(
             "memory: {} MB, {} MB free, the app's share {} MB: pictures unpacked within {} MB",

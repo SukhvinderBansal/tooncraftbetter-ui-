@@ -509,6 +509,9 @@ pub enum Pick<A: Copy> {
     Plugin(usize),
 }
 
+/// A menu's groups of rows, each a pick and its label.
+pub type MenuGroups<A> = Vec<Vec<(Pick<A>, String)>>;
+
 /// The app's menu `groups` (labelled by `label`) with the rows plugins put in `place` after them, a
 /// group of their own; and those rows, to run the one picked.
 pub fn with_plugin_rows<A: Copy>(
@@ -516,8 +519,8 @@ pub fn with_plugin_rows<A: Copy>(
     groups: Vec<Vec<A>>,
     label: impl Fn(A) -> String,
     place: PluginPlace,
-) -> (Vec<Vec<(Pick<A>, String)>>, Vec<tooncraft_core::plugins::PluginAction>) {
-    let mut out: Vec<Vec<(Pick<A>, String)>> =
+) -> (MenuGroups<A>, Vec<tooncraft_core::plugins::PluginAction>) {
+    let mut out: MenuGroups<A> =
         groups.into_iter().map(|g| g.into_iter().map(|a| (Pick::App(a), label(a))).collect()).collect();
     let extra = session.plugins().map(|p| p.actions_in(place)).unwrap_or_default();
     if !extra.is_empty() {

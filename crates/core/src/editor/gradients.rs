@@ -443,7 +443,7 @@ impl Editor {
     /// nearest within its box and the room round it, or the line).
     pub fn gradient_press(&mut self, at: Vec2) -> bool {
         let Some(gizmo) = self.gradient_gizmo() else { return false };
-        let reach = GIZMO_HANDLE / 2.0 + GIZMO_PADDING;
+        let reach = (GIZMO_HANDLE / 2.0 + GIZMO_PADDING) * self.touch_growth();
         let near = gizmo
             .handles
             .iter()

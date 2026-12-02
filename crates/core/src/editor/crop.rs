@@ -274,7 +274,7 @@ impl Editor {
     pub(super) fn crop_press_begin(&mut self, at: Vec2) -> bool {
         let Some(w) = self.crop_window() else { return false };
         let Some(pressed) = self.canvas_at(at) else { return false };
-        let density = self.viewport.density.max(1e-3);
+        let reach_density = self.reach_density();
         let pad = if self.shorter_on_screen(w) >= BIG_HITS_FROM { HIT_PADDING } else { 0.0 };
         let grab = self
             .shown_handles(w)
@@ -282,8 +282,8 @@ impl Editor {
             .find(|&k| {
                 let centre = Editor::crop_screen(&self.view, Editor::handle_at(w, k));
                 let (hw, hh) = Editor::handle_size(k);
-                (at.x - centre.x).abs() <= (hw / 2.0 + pad) * density
-                    && (at.y - centre.y).abs() <= (hh / 2.0 + pad) * density
+                (at.x - centre.x).abs() <= (hw / 2.0 + pad) * reach_density
+                    && (at.y - centre.y).abs() <= (hh / 2.0 + pad) * reach_density
             })
             .map(Grab::Handle)
             .or_else(|| {

@@ -1378,10 +1378,12 @@ impl Editor {
         let density = self.viewport.density.max(1e-3);
         let pl = places(full, b, pivot, density);
         let near = |p: Vec2, reach: f32| (at.x - p.x).abs() <= reach && (at.y - p.y).abs() <= reach;
-        let half = HANDLE / 2.0 * density;
+        // how far a press reaches the handles (grown on a screen where small targets grow)
+        let rd = self.reach_density();
+        let half = HANDLE / 2.0 * rd;
         let handle = (0..8)
             .filter(|i| *i < 4 || pl.edges)
-            .find(|i| pl.handles.get(*i).is_some_and(|p| near(*p, half + pl.padding * density)));
+            .find(|i| pl.handles.get(*i).is_some_and(|p| near(*p, half + pl.padding * rd)));
         let on_box = full.inverse().map(|inv| inv.apply(at)).is_some_and(|q| {
             let [x0, y0, x1, y1] = b;
             q.x >= x0.min(x1) && q.x <= x0.max(x1) && q.y >= y0.min(y1) && q.y <= y0.max(y1)
@@ -1400,9 +1402,9 @@ impl Editor {
             Grab::Move { on_box }
         } else if let Some(i) = handle {
             Grab::Handle(i)
-        } else if pivot_moves && pl.pivot_shown && near(pl.pivot, half + HIT_PADDING * density) {
+        } else if pivot_moves && pl.pivot_shown && near(pl.pivot, half + HIT_PADDING * rd) {
             Grab::Pivot
-        } else if near(pl.rotation, half + HIT_PADDING * density) {
+        } else if near(pl.rotation, half + HIT_PADDING * rd) {
             Grab::Rotate
         } else {
             Grab::Move { on_box }
@@ -1468,9 +1470,8 @@ impl Editor {
     /// point `at`.
     fn bent_grab(&self, f: &Framed, at: Vec2) -> Option<Grab> {
         let (b, t, d) = self.bent_parts(f.lift, f.cut, f.points)?;
-        let density = self.viewport.density.max(1e-3);
         let full = t.matrix().then(f.parent);
-        let reach = (HANDLE / 2.0 + HIT_PADDING) * density;
+        let reach = (HANDLE / 2.0 + HIT_PADDING) * self.reach_density();
         // the nearest handle within reach
         let nearest = |points: Vec<(usize, Vec2)>| {
             points

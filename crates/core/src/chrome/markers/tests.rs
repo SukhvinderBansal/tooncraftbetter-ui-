@@ -82,20 +82,20 @@ fn markers_off_the_shown_frames_are_left_out_unless_their_comment_may_reach_in()
 fn a_tap_on_the_ruler_reaches_the_cursor_then_a_marker_then_a_frame() {
     let views = marker_strip(vec![marker(0, 2, 2, ""), marker(1, 3, 5, "")], vec![0.0, 0.0], 80.0, 0.0, 800.0);
     // the current frame 4: its tab from 240 to 322, under the strip (from 20)
-    assert_eq!(ruler_tap(250.0, 30.0, 4, 80.0, 0.0, true, views.clone()), RulerTap::Cursor);
+    assert_eq!(ruler_tap(250.0, 30.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Cursor);
     // in the strip over the tab: the bracket of 3–5 (153 … 401)
-    assert_eq!(ruler_tap(250.0, 10.0, 4, 80.0, 0.0, true, views.clone()), RulerTap::Marker { index: 1 });
+    assert_eq!(ruler_tap(250.0, 10.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Marker { index: 1 });
     // where the pin of 2 (73–161) and the bracket (153–) meet, the later one is on top
-    assert_eq!(ruler_tap(155.0, 10.0, 4, 80.0, 0.0, true, views.clone()), RulerTap::Marker { index: 1 });
-    assert_eq!(ruler_tap(100.0, 10.0, 4, 80.0, 0.0, true, views.clone()), RulerTap::Marker { index: 0 });
+    assert_eq!(ruler_tap(155.0, 10.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Marker { index: 1 });
+    assert_eq!(ruler_tap(100.0, 10.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Marker { index: 0 });
     // past the markers in the strip, and in the numbers' row off the tab: frames
-    assert_eq!(ruler_tap(500.0, 10.0, 4, 80.0, 0.0, true, views.clone()), RulerTap::Frame { frame: 7 });
-    assert_eq!(ruler_tap(100.0, 30.0, 4, 80.0, 0.0, true, views), RulerTap::Frame { frame: 2 });
+    assert_eq!(ruler_tap(500.0, 10.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Frame { frame: 7 });
+    assert_eq!(ruler_tap(100.0, 30.0, 4, 80.0, 0.0, true, views, 1.0), RulerTap::Frame { frame: 2 });
     // markers scrolled out of sight: the strip is still there, the cursor under it
-    assert_eq!(ruler_tap(250.0, 5.0, 4, 80.0, 0.0, true, Vec::new()), RulerTap::Frame { frame: 4 });
+    assert_eq!(ruler_tap(250.0, 5.0, 4, 80.0, 0.0, true, Vec::new(), 1.0), RulerTap::Frame { frame: 4 });
     // no markers: the cursor fills the ruler's height
-    assert_eq!(ruler_tap(250.0, 5.0, 4, 80.0, 0.0, false, Vec::new()), RulerTap::Cursor);
-    assert_eq!(ruler_tap(330.0, 5.0, 4, 80.0, 0.0, false, Vec::new()), RulerTap::Frame { frame: 5 });
+    assert_eq!(ruler_tap(250.0, 5.0, 4, 80.0, 0.0, false, Vec::new(), 1.0), RulerTap::Cursor);
+    assert_eq!(ruler_tap(330.0, 5.0, 4, 80.0, 0.0, false, Vec::new(), 1.0), RulerTap::Frame { frame: 5 });
 }
 
 #[test]
@@ -184,4 +184,31 @@ fn the_loops_band_spans_its_frames_over_the_numbers_under_the_strip() {
     e.cursor_action(crate::editor::markers::CursorAction::Start);
     let tl = e.timeline();
     assert!(tl.looping && tl.loop_first == 3 && tl.loop_last == tl.length);
+}
+
+#[test]
+fn on_a_phone_the_cursor_and_the_markers_take_taps_round_them_after_those_on_them() {
+    // the tester's phone at 72 %: small targets grow 1.363 times
+    let g = crate::interface_size::touch_growth(1.26, 280.0);
+    let views = marker_strip(vec![marker(0, 2, 2, ""), marker(1, 6, 8, "")], vec![0.0, 0.0], 80.0, 0.0, 800.0);
+    // the current frame 4: its tab 240–322 (82 wide, middle 281); grown, 225.1–336.9
+    assert_eq!(ruler_tap(230.0, 30.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Frame { frame: 3 });
+    assert_eq!(ruler_tap(230.0, 30.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Cursor);
+    assert_eq!(ruler_tap(336.0, 30.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Cursor);
+    assert_eq!(ruler_tap(338.0, 30.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Frame { frame: 5 });
+    // the strip's 20 units grown to 27.3 about its middle: a tap 3 under the strip, on the pin of
+    // 2 (73–161), takes it on the phone and is frame 2's on a tablet
+    assert_eq!(ruler_tap(100.0, 23.0, 4, 80.0, 0.0, true, views.clone(), 1.0), RulerTap::Frame { frame: 2 });
+    assert_eq!(ruler_tap(100.0, 23.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Marker { index: 0 });
+    // a tap on something as drawn is always that one, never a grown neighbour's: the cursor's own
+    // tab under the strip, and the bracket's own box beside the pin's grown one
+    assert_eq!(ruler_tap(245.0, 30.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Cursor);
+    let pin = views[0].hit;
+    let bracket = views[1].hit;
+    assert!(bracket.x > pin.right());
+    assert_eq!(ruler_tap(bracket.x + 1.0, 10.0, 4, 80.0, 0.0, true, views.clone(), g), RulerTap::Marker { index: 1 });
+    // no growth below 1 and none from a number that isn't one
+    for bad in [0.5, f32::NAN] {
+        assert_eq!(ruler_tap(230.0, 30.0, 4, 80.0, 0.0, true, views.clone(), bad), RulerTap::Frame { frame: 3 });
+    }
 }

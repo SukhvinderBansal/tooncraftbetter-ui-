@@ -335,3 +335,40 @@ fn loop_keys_each_row_over_the_selected_frames() {
     assert_eq!((looped(&e, OPACITY), looped(&e, ROTATION)), ((6, EaseKind::Loop, 1), (6, EaseKind::Loop, 1)));
     assert_eq!(selected(&e), []);
 }
+
+#[test]
+fn on_a_phone_a_press_just_beside_a_key_takes_it_and_one_further_off_does_not() {
+    // the tester's phone at 72 % (1.26 pixels a unit, 280 to the inch): small targets grow 1.363
+    // times, so a key's cell (40 × 30 units here) takes presses 27.3 across and 20.4 up or down
+    // from its middle; on a tablet at 100 % only its own cell
+    let fx = |f: u32| chrome::frame_x(f, FW, 0.0);
+    let opacity_middle = chrome::TIMELINE_ROW + 3.0 * chrome::KEY_ROW + 15.0;
+    let beside = Vec2::new(fx(5) + 5.0, opacity_middle);
+    let further = Vec2::new(fx(5) + 8.0, opacity_middle);
+    let above = Vec2::new(fx(4) + 20.0, opacity_middle - 19.0);
+    for (density, ppi, grows) in [(1.26, 280.0, true), (2.5, 344.4, false)] {
+        let mut e = editor();
+        e.set_viewport(Viewport { width: 720.0, height: 1604.0, density, insets: [0.0; 4] });
+        e.set_screen_ppi(ppi);
+        assert_eq!(e.touch_growth() > 1.0, grows);
+        // 5 units into frame 5 (no key), 25 from frame 4's key: taken on the phone (on the tablet
+        // the empty frame's tap: the keys let go)
+        tap(&mut e, beside, 0.0);
+        let picked = if grows { vec![(3, vec![4])] } else { vec![] };
+        assert_eq!(selected(&e), picked, "{density}");
+        // 28 from it: past the grown cell, the empty frame's tap
+        tap(&mut e, further, 1.0);
+        assert_eq!(selected(&e), vec![]);
+        // 4 units into the Scale row above (no keys there): Opacity's key on the phone
+        tap(&mut e, above, 2.0);
+        assert_eq!(selected(&e), picked, "{density}");
+        // a key in the cell pressed is always that one, never a nearer grown neighbour's
+        assert_eq!(tap(&mut e, at(3, 7), 3.0), None);
+        assert_eq!(selected(&e), [(3, vec![7])]);
+        // a tap on the timeline row's cells just over the property rows never takes a key below
+        // (the keys picked stay as they were: a cell's tap lets only the rows go)
+        let on_cell = Vec2::new(fx(1) + 20.0, chrome::TIMELINE_ROW - 2.0);
+        tap(&mut e, on_cell, 4.0);
+        assert_eq!(selected(&e), [(3, vec![7])], "{density}");
+    }
+}

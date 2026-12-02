@@ -332,3 +332,94 @@ fn the_size_keys_are_listed_with_the_shortcuts_and_yield_keys_an_older_file_gave
     assert_eq!(map.combo(Shortcut::LargerInterface), None);
     assert_eq!(map.combo(Shortcut::SmallerInterface).map(crate::KeyCombo::text).as_deref(), Some("\u{21E7}\u{2318}-"));
 }
+
+/// How far `units` interface units reach on a screen of `ppi` pixels to the inch drawn at
+/// `density` pixels a unit, in millimetres.
+fn mm(units: f32, density: f32, ppi: f32) -> f32 {
+    units * density / ppi * 25.4
+}
+
+#[test]
+fn small_touch_targets_reach_as_far_in_millimetres_as_on_the_measured_screen() {
+    // a timeline grip's reach: its 12 handle and 6 round it, 24 units; on the measured screen 24
+    // points at 163 to the inch, 3.74 mm
+    let reach = crate::chrome::GRIP_HANDLE + 2.0 * crate::chrome::GRIP_REACH;
+    let measured = mm(reach, 1.0, MEASURED_POINTS_PER_INCH);
+    assert!((measured - 3.74).abs() < 0.01, "{measured}");
+    // the tester's phone (720 × 1604 pixels, 280 to the inch, 1.75 pixels a dp): Automatic draws
+    // the interface at 72 %, 1.26 pixels a unit; the grip's 24 units were 2.74 mm under a finger
+    let s = interface_scale_for(720.0, 1604.0, 1.75, PHONE, None);
+    assert!(near(s.factor, 0.72) && near(s.density, 1.26));
+    assert!((mm(reach, s.density, 280.0) - 2.74).abs() < 0.01);
+    // now grown 1.363 times: 32.7 units, 3.74 mm, the measured screen's reach
+    let g = touch_growth(s.density, 280.0);
+    assert!((g - 280.0 / (1.26 * 163.0)).abs() < 1e-5 && (g - 1.363).abs() < 0.001, "{g}");
+    assert!(mm(reach * g, s.density, 280.0) >= measured - 1e-4);
+    // a tablet at 100 % (the Legion: 1600 × 2560 at 2.5, 344 pixels to the inch): a unit is
+    // already larger than a measured point (0.185 mm against 0.156): nothing grows
+    let s = interface_scale_for(1600.0, 2560.0, 2.5, TABLET, Some(100));
+    assert!(near(s.factor, 1.0));
+    assert_eq!(touch_growth(s.density, 344.4), 1.0);
+    assert!(mm(reach, s.density, 344.4) > measured);
+    // the Legion at Automatic (640 × 1024 dp: 85 %): a unit 0.157 mm, still not under a point
+    let s = interface_scale_for(1600.0, 2560.0, 2.5, TABLET, None);
+    assert!(near(s.factor, 0.85));
+    assert_eq!(touch_growth(s.density, 344.4), 1.0);
+    // nor on a 160-dp tablet at its own density, nor on the measured screen itself
+    assert_eq!(touch_growth(1.0, 149.0), 1.0);
+    assert!(near(touch_growth(2.0, 326.0), 1.0));
+    // every phone and size Settings offers: never under the measured reach, never more than
+    // needed (a whole target grown exactly to it where it was short)
+    for (ppi, dp) in [(280.0, 1.75), (420.0, 2.625), (460.0, 3.0), (401.0, 2.75), (264.0, 1.65)] {
+        for factor in [0.72, 0.75, 0.9, 1.0, 1.1, 1.25] {
+            let density = dp * factor;
+            let g = touch_growth(density, ppi);
+            let reached = mm(reach * g, density, ppi);
+            assert!(reached >= measured - 1e-4, "{ppi} {dp} {factor}: {reached}");
+            if g > 1.0 {
+                assert!((reached - measured).abs() < 1e-3, "{ppi} {dp} {factor}: {reached}");
+            }
+        }
+    }
+    // numbers that can't be a screen's grow nothing; a wild one grows at most three times
+    for (d, p) in [(0.0, 280.0), (1.26, 0.0), (f32::NAN, 280.0), (1.26, f32::INFINITY), (-1.0, 280.0)] {
+        assert_eq!(touch_growth(d, p), 1.0, "{d} {p}");
+    }
+    assert_eq!(touch_growth(0.1, 9000.0), MOST_TOUCH_GROWTH);
+}
+
+#[test]
+fn the_screens_pixels_to_the_inch_come_from_the_panels_own_unless_made_up() {
+    // the panel's own, both ways (the Legion's 344.4 and 342.2 at a 400 bucket)
+    assert!((screen_ppi(344.406, 342.231, 400.0, 1600.0, 1600.0) - 343.3185).abs() < 1e-3);
+    // a system's made-up numbers (none, or far from its bucket): the bucket
+    assert_eq!(screen_ppi(0.0, 0.0, 280.0, 720.0, 720.0), 280.0);
+    assert_eq!(screen_ppi(1200.0, 1200.0, 280.0, 720.0, 720.0), 280.0);
+    assert_eq!(screen_ppi(100.0, 100.0, 280.0, 720.0, 720.0), 280.0);
+    assert_eq!(screen_ppi(f32::NAN, 300.0, 280.0, 720.0, 720.0), 280.0);
+    // no bucket either: 160
+    assert_eq!(screen_ppi(f32::NAN, f32::NAN, 0.0, 0.0, 0.0), 160.0);
+    // a size set over the panel's (the Legion as a 720 × 1604 phone): each drawn pixel is 1600 /
+    // 720 of the panel's, so 155 to the inch
+    assert!((screen_ppi(344.406, 342.231, 280.0, 720.0, 1600.0) - 343.3185 * 0.45).abs() < 1e-3);
+    // a larger size than the panel (or none told) changes nothing
+    assert!((screen_ppi(344.406, 342.231, 400.0, 2000.0, 1600.0) - 343.3185).abs() < 1e-3);
+    assert!((screen_ppi(344.406, 342.231, 400.0, 0.0, 1600.0) - 343.3185).abs() < 1e-3);
+}
+
+#[test]
+fn the_session_grows_small_targets_once_the_screens_pixels_to_the_inch_are_told() {
+    let s = Session::new();
+    s.set_viewport(720.0, 1604.0, 1.26, 0.0, 0.0, 0.0, 0.0);
+    // not told yet: nothing grows
+    assert_eq!(s.touch_growth(), 1.0);
+    s.set_screen_ppi(280.0);
+    assert!((s.touch_growth() - 1.3633).abs() < 1e-3);
+    // a number that can't be one is ignored
+    s.set_screen_ppi(f32::NAN);
+    s.set_screen_ppi(-3.0);
+    assert!((s.touch_growth() - 1.3633).abs() < 1e-3);
+    // the interface drawn at 100 % on the same phone (1.75 pixels a unit): 0.98, nothing grows
+    s.set_viewport(720.0, 1604.0, 1.75, 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(s.touch_growth(), 1.0);
+}

@@ -289,9 +289,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     let cell_rect = |i: usize, start: u32, length: u32| {
         Rect::from_min_size(pos2(x_of(start), y_of(i)), vec2(chrome::cell_width(length, fw), chrome::TIMELINE_ROW))
     };
-    // each end's handle and a little round it (the core's), where a group cell's grip mark is drawn
+    // each end's handle and a little round it (the core's, as drawn: not grown for a finger), where
+    // a group cell's grip mark is drawn
     let grips = |d: Rect| {
-        let hits = chrome::grip_hits(d.left(), d.width(), d.top());
+        let hits = chrome::grip_hits(d.left(), d.width(), d.top(), 1.0);
         let rect = |b: Option<&tooncraft_core::alert::Bounds>| {
             b.map_or(Rect::NOTHING, |b| Rect::from_min_size(pos2(b.x, b.y), vec2(b.width, b.height)))
         };

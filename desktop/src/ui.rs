@@ -1049,7 +1049,8 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> BarSlide {
     if down && grip.is_none() {
         let origin = ui.input(|i| i.pointer.press_origin()).or(at);
         if let Some(o) = origin {
-            let g = bar_slider_grip(rect.width(), value, o.x - rect.left(), o.y - y, now);
+            // (a desktop's point is larger than the measured screen's: the knob's reach as measured)
+            let g = bar_slider_grip(rect.width(), value, o.x - rect.left(), o.y - y, now, 1.0);
             out.value = Some(g.t);
             out.pressed = true;
             grip = Some((g, o));

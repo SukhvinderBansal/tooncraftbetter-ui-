@@ -533,8 +533,7 @@ impl Editor {
     /// touch square holds it.
     fn point_grab(&self, i: usize, at: Vec2) -> Option<PointGrab> {
         let (subs, to, _) = self.path_on_screen(i)?;
-        let density = self.viewport.density.max(1e-3);
-        let reach = (POINT_BOX / 2.0 + POINT_PADDING) * density;
+        let reach = (POINT_BOX / 2.0 + POINT_PADDING) * self.reach_density();
         let mut best: Option<(f32, PointGrab)> = None;
         let mut consider = |p: Vec2, g: PointGrab| {
             if (at.x - p.x).abs() <= reach && (at.y - p.y).abs() <= reach {
@@ -569,8 +568,7 @@ impl Editor {
         let (subs, to, _) = self.path_on_screen(i)?;
         let l = self.current_drawing()?.layers.get(i)?;
         let corners = &l.path.as_ref()?.corners;
-        let density = self.viewport.density.max(1e-3);
-        let reach = OUTLINE_REACH * density;
+        let reach = OUTLINE_REACH * self.reach_density();
         let scale = to.scale_factor();
         for (s, sub) in subs.iter().enumerate() {
             let n = sub.points.len();

@@ -157,17 +157,21 @@ pub fn slider_value_at(width: f32, x: f32) -> f32 {
 
 /// A press on a slider of a card `width` wide set at `t` (0 … 1), `x` from the card's left and `y`
 /// from the track's middle: the knob taken at once, held this far right of its middle (0: it jumps
-/// to the finger), or none when the press waits for the way it goes ([`slider_drag`]).
+/// to the finger), or none when the press waits for the way it goes ([`slider_drag`]). On a screen
+/// where small targets grow (`growth` past 1, see [`crate::interface_size::touch_growth`]) the knob
+/// and its grab box take presses that much further round them; the knob is drawn as it is.
 #[uniffi::export]
-pub fn slider_press(width: f32, t: f32, x: f32, y: f32) -> Option<f32> {
+pub fn slider_press(width: f32, t: f32, x: f32, y: f32, growth: f32) -> Option<f32> {
     if !(x.is_finite() && y.is_finite()) {
         return None;
     }
+    let g = if growth.is_finite() { growth.max(1.0) } else { 1.0 };
     let off = x - slider_knob_x(width, t);
-    let half = SLIDER_KNOB / 2.0;
+    let half = SLIDER_KNOB / 2.0 * g;
+    let grab = SLIDER_GRAB * g;
     if off.abs() <= half && y.abs() <= half {
         Some(off)
-    } else if off.abs() <= SLIDER_GRAB && y.abs() <= SLIDER_GRAB {
+    } else if off.abs() <= grab && y.abs() <= grab {
         Some(0.0)
     } else {
         None
@@ -435,15 +439,15 @@ mod tests {
         let width = 286.0;
         let knob = slider_knob_x(width, 0.66);
         // on the knob: held where it was taken (no jump), the panel never scrolls
-        assert_eq!(slider_press(width, 0.66, knob + 4.0, -3.0), Some(4.0));
+        assert_eq!(slider_press(width, 0.66, knob + 4.0, -3.0, 1.0), Some(4.0));
         assert!((slider_value_held(width, knob + 4.0, 4.0) - 0.66).abs() < 1e-5);
         // beside it, within the grab box: taken at once, jumping to the finger
-        assert_eq!(slider_press(width, 0.66, knob + 20.0, 2.0), Some(0.0));
-        assert_eq!(slider_press(width, 0.66, knob - 22.5, 0.0), Some(0.0));
+        assert_eq!(slider_press(width, 0.66, knob + 20.0, 2.0, 1.0), Some(0.0));
+        assert_eq!(slider_press(width, 0.66, knob - 22.5, 0.0, 1.0), Some(0.0));
         // further off: it waits
-        assert_eq!(slider_press(width, 0.66, knob - 23.0, 0.0), None);
-        assert_eq!(slider_press(width, 0.66, 60.0, 0.0), None);
-        assert_eq!(slider_press(width, 0.66, f32::NAN, 0.0), None);
+        assert_eq!(slider_press(width, 0.66, knob - 23.0, 0.0, 1.0), None);
+        assert_eq!(slider_press(width, 0.66, 60.0, 0.0, 1.0), None);
+        assert_eq!(slider_press(width, 0.66, f32::NAN, 0.0, 1.0), None);
         // under 10 points of movement nothing is decided (let go, a tap: the knob jumps there)
         assert_eq!(slider_drag(6.0, 7.0, true), SliderDrag::Undecided);
         // up or down: the panel scrolls (seen: Blur Radius stayed 20px while the cards moved up);
@@ -454,6 +458,28 @@ mod tests {
         assert_eq!(slider_drag(11.0, 3.0, true), SliderDrag::Slider);
         assert_eq!(slider_drag(-8.0, 8.0, true), SliderDrag::Slider);
         assert_eq!(slider_drag(f32::NAN, 30.0, true), SliderDrag::Undecided);
+    }
+
+    #[test]
+    fn on_a_phone_a_sliders_knob_and_grab_box_reach_further_than_drawn() {
+        // the tester's phone at 72 %: small targets grow 1.363 times (the knob drawn 12 as ever)
+        let g = crate::interface_size::touch_growth(1.26, 280.0);
+        let width = 286.0;
+        let knob = slider_knob_x(width, 0.66);
+        // on the knob: within 8.2 of its middle it is held where taken
+        assert_eq!(slider_press(width, 0.66, knob + 8.0, 0.0, g), Some(8.0));
+        assert_eq!(slider_press(width, 0.66, knob + 8.0, 0.0, 1.0), Some(0.0));
+        // its grab box: 30.7 round it
+        assert_eq!(slider_press(width, 0.66, knob - 30.0, 0.0, g), Some(0.0));
+        assert_eq!(slider_press(width, 0.66, knob - 30.0, 0.0, 1.0), None);
+        assert_eq!(slider_press(width, 0.66, knob - 31.0, 0.0, g), None);
+        assert_eq!(slider_press(width, 0.66, knob, 30.0, g), Some(0.0));
+        // in millimetres on the phone the grab box is the measured screen's 45 points across
+        let mm = 2.0 * SLIDER_GRAB * g * 1.26 / 280.0 * 25.4;
+        assert!((mm - 2.0 * SLIDER_GRAB / 163.0 * 25.4).abs() < 1e-3, "{mm}");
+        // no growth below 1 or from a number that isn't one
+        assert_eq!(slider_press(width, 0.66, knob - 30.0, 0.0, 0.5), None);
+        assert_eq!(slider_press(width, 0.66, knob - 30.0, 0.0, f32::NAN), None);
     }
 
     #[test]

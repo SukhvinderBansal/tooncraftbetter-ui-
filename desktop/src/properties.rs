@@ -195,7 +195,9 @@ pub(crate) fn slider_row(
         && held.is_none()
         && let Some(o) = origin.or(at)
     {
-        match k::slider_press(r.width(), t, o.x - r.left(), o.y - middle) {
+        // (a desktop's point, 96 to the inch or more at its scale, is larger than the measured
+        // screen's: no touch target grows here)
+        match k::slider_press(r.width(), t, o.x - r.left(), o.y - middle, 1.0) {
             // on the knob: taken at once, held where it was taken (or jumped to, close by)
             Some(taken) => {
                 let start = k::slider_value_held(r.width(), o.x - r.left(), taken);

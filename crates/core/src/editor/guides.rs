@@ -859,7 +859,7 @@ impl Editor {
 
     /// The handle (or the ruler's band) a press at screen point `at` takes, if any.
     fn guide_handle_at(&self, at: Vec2) -> Option<Handle> {
-        let reach = HANDLE_REACH * self.viewport.density.max(1e-3);
+        let reach = HANDLE_REACH * self.reach_density();
         let handle = self
             .guide_handles()
             .into_iter()

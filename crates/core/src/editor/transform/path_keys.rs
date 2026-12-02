@@ -182,8 +182,7 @@ impl Editor {
     /// it among those whose touch square holds it.
     pub(super) fn path_grab(&self, t: Target, at: Vec2) -> Option<Grab> {
         let pp = self.path_points(t)?;
-        let density = self.viewport.density.max(1e-3);
-        let reach = (PATH_POINT_BOX / 2.0 + HIT_PADDING) * density;
+        let reach = (PATH_POINT_BOX / 2.0 + HIT_PADDING) * self.reach_density();
         let mut best: Option<(f32, Grab)> = None;
         let mut consider = |p: Vec2, g: Grab| {
             if (at.x - p.x).abs() <= reach && (at.y - p.y).abs() <= reach {

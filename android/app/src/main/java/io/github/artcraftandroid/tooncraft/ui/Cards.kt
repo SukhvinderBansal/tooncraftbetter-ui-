@@ -112,8 +112,11 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
     }
     RowLabel(x, y, w, k.sliderLabelMiddle, label)
     RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
-    // the touch area: the card's width and 24 round the track's middle
-    At(x, y + k.sliderTrackMiddle - 12f, w, 24f) {
+    // the touch area: the card's width and 24 round the track's middle (grown with the knob's reach
+    // on a screen where small targets grow, within the row)
+    val growth by rememberUpdatedState(LocalTouchGrowth.current)
+    val touch = (24f * growth).coerceAtMost(2f * (k.sliderRow - k.sliderTrackMiddle))
+    At(x, y + k.sliderTrackMiddle - touch / 2f, w, touch) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(w) {
                 // a press holding the knob: the core's grip follows the finger (finer up or down from
@@ -136,14 +139,15 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val pen = down.type == PointerType.Stylus
                     val u = density
-                    val held = sliderPress(w, now, down.position.x / u, down.position.y / u - 12f)
+                    val middle = size.height / u / 2f
+                    val held = sliderPress(w, now, down.position.x / u, down.position.y / u - middle, growth)
                     down.consume()
                     if (held != null) {
                         val start = sliderValueHeld(w, down.position.x / u, held)
                         var grip = sliderGrip(start, held, nowSeconds())
                         take(start, nowSeconds())
                         val released = drag(down.id) {
-                            grip = sliderFollow(grip, w, it.position.x / u, it.position.y / u - 12f, nowSeconds())
+                            grip = sliderFollow(grip, w, it.position.x / u, it.position.y / u - middle, nowSeconds())
                             change(grip.t)
                             it.consume()
                         }
@@ -175,7 +179,7 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
                                     grip = sliderGrip(start, 0f, nowSeconds())
                                     take(start, nowSeconds())
                                 } else {
-                                    val next = sliderFollow(g, w, c.position.x / u, c.position.y / u - 12f, nowSeconds())
+                                    val next = sliderFollow(g, w, c.position.x / u, c.position.y / u - middle, nowSeconds())
                                     grip = next
                                     change(next.t)
                                 }

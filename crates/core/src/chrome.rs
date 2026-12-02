@@ -1247,13 +1247,21 @@ pub const GRIP_REACH: f32 = 6.0;
 
 /// Where a chosen drawing's grips take a press (the start's, then the end's), for a cell at
 /// `cell_x`, `cell_width` wide, in the row whose top is at `row_top`: each end's handle with
-/// [`GRIP_REACH`] more on both sides, so a finger just past the drawing's end still takes it. The
-/// end's is the one on top where they meet.
+/// [`GRIP_REACH`] more on both sides, so a finger just past the drawing's end still takes it, the
+/// row's height; both grown `growth` times about their middles (see
+/// [`crate::interface_size::touch_growth`]: on a screen where the interface is drawn smaller than
+/// the measured one, so a grip reaches as far under a finger). The end's is the one on top where
+/// they meet.
 #[uniffi::export]
-pub fn grip_hits(cell_x: f32, cell_width: f32, row_top: f32) -> Vec<Bounds> {
+pub fn grip_hits(cell_x: f32, cell_width: f32, row_top: f32, growth: f32) -> Vec<Bounds> {
     let outline = drawing_marks(cell_x, cell_width, row_top).outline;
-    let hit =
-        |x: f32| Bounds { x: x - GRIP_REACH, y: row_top, width: GRIP_HANDLE + 2.0 * GRIP_REACH, height: TIMELINE_ROW };
+    let g = if growth.is_finite() { growth.max(1.0) } else { 1.0 };
+    let (w, h) = ((GRIP_HANDLE + 2.0 * GRIP_REACH) * g, TIMELINE_ROW * g);
+    let middle_y = row_top + TIMELINE_ROW / 2.0;
+    let hit = |x: f32| {
+        let middle_x = x + GRIP_HANDLE / 2.0;
+        Bounds { x: middle_x - w / 2.0, y: middle_y - h / 2.0, width: w, height: h }
+    };
     vec![hit(outline.x), hit(outline.right() - GRIP_HANDLE)]
 }
 
@@ -2244,7 +2252,7 @@ mod tests {
         // frame 1 at 80 wide (the outline 220–302): the handles 220–232 and 290–302, each with 6 more
         // on both sides (the reference's handles take presses on themselves inset by −6 across)
         let x = LAYER_COLUMN + frame_x(1, 80.0, 0.0);
-        let hits = grip_hits(x, cell_width(1, 80.0), 969.0);
+        let hits = grip_hits(x, cell_width(1, 80.0), 969.0, 1.0);
         let hit = |x: f32| Bounds { x, y: 969.0, width: 24.0, height: TIMELINE_ROW };
         assert_eq!(hits, [hit(214.0), hit(284.0)]);
         // the end's reaches 6 past the outline's end: a finger just after the drawing takes it

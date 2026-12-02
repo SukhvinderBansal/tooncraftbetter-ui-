@@ -408,6 +408,45 @@ impl Editor {
         Spot::Paper
     }
 
+    /// The key a press at `at` on the property rows takes (frames `fw` wide): the one in the cell
+    /// under it, else, on a screen where small targets grow ([`Editor::touch_growth`]), the nearest
+    /// key whose cell grown that much about its middle holds `at` (a press beside a key, on an
+    /// empty frame or line of the property rows; never one on a timeline row's cells).
+    pub(crate) fn key_spot(&self, at: Vec2, fw: f32) -> Option<(usize, u32)> {
+        let Spot::Key { key, frame } = self.grid_spot(at, fw) else { return None };
+        if self.key_on(key, frame).is_some() {
+            return Some((key, frame));
+        }
+        let g = self.touch_growth();
+        if g <= 1.0 {
+            return None;
+        }
+        let (half_w, half_h) = (fw * g / 2.0, chrome::KEY_ROW * g / 2.0);
+        let mut best: Option<((usize, u32), f32)> = None;
+        for dy in [-chrome::KEY_ROW, 0.0, chrome::KEY_ROW] {
+            for dx in [-fw, 0.0, fw] {
+                let Spot::Key { key, frame } = self.grid_spot(at + Vec2::new(dx, dy), fw) else { continue };
+                if self.key_on(key, frame).is_none() {
+                    continue;
+                }
+                let middle = Vec2::new(
+                    chrome::frame_x(frame, fw, 0.0) + fw / 2.0,
+                    self.key_row_top(key) + chrome::KEY_ROW / 2.0,
+                );
+                let off = at - middle;
+                if off.x.abs() > half_w || off.y.abs() > half_h {
+                    continue;
+                }
+                // nearest by how far into its grown cell the press is
+                let d = (off.x / half_w).hypot(off.y / half_h);
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some(((key, frame), d));
+                }
+            }
+        }
+        best.map(|(spot, _)| spot)
+    }
+
     /// The drawing at `frame` on row `row`, if any.
     fn drawing_on(&self, row: usize, frame: u32) -> Option<Id> {
         // a video row's one drawing is its pictures': no drawing of its own to act on
@@ -457,9 +496,11 @@ impl Editor {
     /// selected beside it, says where its menu opens (the selection kept).
     pub(crate) fn grid_tap(&mut self, at: Vec2, fw: f32) -> Option<DrawingMenuAt> {
         match self.grid_spot(at, fw) {
-            Spot::Key { key, frame } => {
-                let due =
-                    if self.key_on(key, frame).is_some() { self.tap_key(key, frame) } else { self.tap_key_space(key) };
+            Spot::Key { key, .. } => {
+                let due = match self.key_spot(at, fw) {
+                    Some((key, frame)) => self.tap_key(key, frame),
+                    None => self.tap_key_space(key),
+                };
                 due.map(|key| DrawingMenuAt {
                     frame: self.frame,
                     y: self.key_row_top(key),
@@ -554,10 +595,8 @@ impl Editor {
         });
         let boxing = self.grid.armed || (self.grid.double_tap && near_tap);
         let held = if boxing { None } else { self.held_at(at, fw) };
-        let key = match self.grid_spot(at, fw) {
-            Spot::Key { key, frame } if !boxing && self.key_on(key, frame).is_some() => {
-                Some(KeyDrag { row: key, frame, ..KeyDrag::default() })
-            }
+        let key = match self.key_spot(at, fw) {
+            Some((key, frame)) if !boxing => Some(KeyDrag { row: key, frame, ..KeyDrag::default() }),
             _ => None,
         };
         let grip = if boxing { None } else { self.grip_at(at, fw) };
@@ -581,8 +620,9 @@ impl Editor {
 
     /// The grip of a selected cell under `at` (frames `fw` wide), if any: each end's handle of the
     /// chosen drawings' cells and of the selected group of rows' cell, with its reach round it
-    /// ([`chrome::grip_hits`]). Where two meet, the one drawn last takes it: the lower row's, the
-    /// later cell's, a cell's end over its start.
+    /// ([`chrome::grip_hits`], grown for this screen as [`Editor::touch_growth`] says). Where two
+    /// meet, the one drawn last takes it: the lower row's, the later cell's, a cell's end over its
+    /// start.
     fn grip_at(&self, at: Vec2, fw: f32) -> Option<Gripped> {
         let clip = self.clip()?;
         let (rows, _, _) = self.grid_rows();
@@ -607,7 +647,8 @@ impl Editor {
         let mut found = None;
         for (place, id, start, length) in cells {
             let Some(top) = rows.get(place).map(|r| r.top) else { continue };
-            let hits = chrome::grip_hits(chrome::frame_x(start, fw, 0.0), chrome::cell_width(length, fw), top);
+            let (x, width) = (chrome::frame_x(start, fw, 0.0), chrome::cell_width(length, fw));
+            let hits = chrome::grip_hits(x, width, top, self.touch_growth());
             for (end, hit) in [(false, hits.first()), (true, hits.get(1))] {
                 let inside = hit.is_some_and(|b| at.x >= b.x && at.x < b.right() && at.y >= b.y && at.y < b.bottom());
                 if inside {
@@ -2211,6 +2252,65 @@ mod tests {
         e.grid_move(Vec2::new(end, y + 20.0), 3.05);
         assert_eq!(span(&e), (2, 2));
         e.grid_release(3.1);
+    }
+
+    #[test]
+    fn on_the_testers_phone_a_grip_reaches_as_far_under_a_finger_as_on_the_measured_screen() {
+        let fx = |f: u32| chrome::frame_x(f, FW, 0.0);
+        let y = 25.0;
+        // a drawing on frames 2-4 chosen; its start grip's handle 12 units from the outline's left,
+        // its middle 6 in
+        let outline = fx(2) - 1.0;
+        let middle = outline + chrome::GRIP_HANDLE / 2.0;
+        let taken = |e: &mut Editor, at: Vec2| {
+            e.grid_press(at, FW, WIN, 0.0);
+            let hit = e.grid.press.as_ref().and_then(|p| p.grip).is_some();
+            e.grid_cancel(0.0);
+            hit
+        };
+        // the phone at 72 % (720 × 1604 pixels, 280 to the inch, 1.26 pixels a unit): the reach
+        // grown 1.363 times, 16.4 either side of the handle's middle (3.74 mm across, the measured
+        // screen's 24 points); its row 50 units high grown to 68.2 about its middle
+        let mut e = drawing_at(2, 3);
+        e.go_to_frame(2);
+        e.set_viewport(crate::editor::Viewport { width: 1604.0, height: 720.0, density: 1.26, insets: [0.0; 4] });
+        e.set_screen_ppi(280.0);
+        let g = e.touch_growth();
+        assert!((g - 1.3633).abs() < 1e-3, "{g}");
+        let half = 12.0 * g;
+        let mm = 2.0 * half * 1.26 / 280.0 * 25.4;
+        assert!(mm >= 24.0 / 163.0 * 25.4 - 1e-3, "{mm}");
+        for (dx, hit) in [(-half + 0.3, true), (-half - 0.3, false), (half - 0.3, true), (half + 0.3, false)] {
+            assert_eq!(taken(&mut e, Vec2::new(middle + dx, y)), hit, "{dx}");
+        }
+        // 2.7 mm before (the presses that missed it on the tester's phone landed 7 units further out
+        // than the old reach): 4 units past the old reach's edge now takes it
+        assert!(taken(&mut e, Vec2::new(outline - 10.0, y)));
+        // up and down: 34.1 about the row's middle
+        let mid_y = chrome::TIMELINE_ROW / 2.0;
+        assert!(taken(&mut e, Vec2::new(middle, mid_y + 34.0)));
+        assert!(!taken(&mut e, Vec2::new(middle, mid_y + 34.3)));
+        // and it still retimes as it did: dragged left into frame 1, the first frame is 1
+        e.grid_press(Vec2::new(outline - 10.0, y), FW, WIN, 1.0);
+        e.grid_move(Vec2::new(fx(1) + 10.0, y), 1.05);
+        e.grid_release(1.1);
+        assert_eq!(span(&e), (1, 4));
+        // on a tablet at 100 % (2.5 pixels a unit, 344 to the inch) the reach is the measured one:
+        // 6 round the 12 handle
+        let mut e = drawing_at(2, 3);
+        e.go_to_frame(2);
+        e.set_viewport(crate::editor::Viewport { width: 2560.0, height: 1600.0, density: 2.5, insets: [0.0; 4] });
+        e.set_screen_ppi(344.4);
+        assert_eq!(e.touch_growth(), 1.0);
+        for (x, hit) in [(outline - 6.3, false), (outline - 5.7, true), (outline + 17.7, true), (outline + 18.3, false)]
+        {
+            assert_eq!(taken(&mut e, Vec2::new(x, y)), hit, "{x}");
+        }
+        // nothing told of the screen (the desktop): as measured
+        let mut e = drawing_at(2, 3);
+        e.go_to_frame(2);
+        e.set_viewport(crate::editor::Viewport { width: 1604.0, height: 720.0, density: 1.26, insets: [0.0; 4] });
+        assert!(!taken(&mut e, Vec2::new(outline - 10.0, y)));
     }
 
     #[test]

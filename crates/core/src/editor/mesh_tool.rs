@@ -328,7 +328,7 @@ impl Editor {
         let to = self.mesh_to_screen(host)?;
         let shown = self.mesh_points_shown(host)?;
         let screen: Vec<Vec2> = shown.iter().map(|p| to.apply(*p)).collect();
-        Mesh::nearest(&screen, at, REACH * self.viewport.density.max(1e-3))
+        Mesh::nearest(&screen, at, REACH * self.reach_density())
     }
 
     /// The mesh tool goes down at screen point `at`. False when there's nothing to work on.

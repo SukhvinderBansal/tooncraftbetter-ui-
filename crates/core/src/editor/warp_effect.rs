@@ -285,8 +285,7 @@ impl Editor {
             return false;
         };
         let Some(finger) = self.on_warp_box(host, at) else { return false };
-        let density = self.viewport.density.max(1e-3);
-        let reach = (HANDLE / 2.0 + HIT_PADDING) * density;
+        let reach = (HANDLE / 2.0 + HIT_PADDING) * self.reach_density();
         let screen = |k: usize| {
             let q = w.point(k);
             to.apply(Vec2::new(b[0] + q.x * (b[2] - b[0]), b[1] + q.y * (b[3] - b[1])))

@@ -589,7 +589,8 @@ private fun CurvePage(s: Session, vm: CanvasViewModel, left: Float, top: Float, 
     val side = (width - 2 * k.CURVE_MARGIN).coerceAtMost(room).coerceAtLeast(80f)
     val sqLeft = left + width / 2f - side / 2f
     val sqTop = top + k.CURVE_TOP
-    val reach = k.CURVE_REACH / side
+    // a point's reach, grown on a screen where small targets grow
+    val reach = k.CURVE_REACH / side * LocalTouchGrowth.current
     Canvas(
         Modifier.offset(sqLeft.dp, sqTop.dp).size(side.dp, side.dp).pointerInput(Unit) {
             fun unit(p: Offset) = Pair(p.x / size.width, 1f - p.y / size.height)

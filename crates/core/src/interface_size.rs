@@ -48,6 +48,43 @@ pub const SIZES: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
 /// A touch screen whose shorter side is under this (dp) is a phone's.
 pub const PHONE_SHORTEST: f32 = 600.0;
 
+/// The measured screen's points to the inch (326 pixels an inch, two pixels a point): a size
+/// measured there in points reaches this many to the inch under a finger.
+pub const MEASURED_POINTS_PER_INCH: f32 = 163.0;
+
+/// The most a touch target's reach grows, whatever a screen says of itself.
+pub const MOST_TOUCH_GROWTH: f32 = 3.0;
+
+/// How much a small touch target's reach grows on a screen of `ppi` screen pixels to the inch drawn
+/// at `density` screen pixels an interface unit, so that a press reaches it from as far away, in
+/// millimetres, as it does on the measured screen (where an interface unit is a point): 1 where an
+/// interface unit is as large as a measured point or larger (a tablet at 100 %), more where the
+/// interface is drawn smaller (a phone at 72 %). Only what a press takes grows; nothing drawn does.
+#[uniffi::export]
+pub fn touch_growth(density: f32, ppi: f32) -> f32 {
+    if !(usable(density) && usable(ppi)) {
+        return 1.0;
+    }
+    (ppi / (density * MEASURED_POINTS_PER_INCH)).clamp(1.0, MOST_TOUCH_GROWTH)
+}
+
+/// A touch screen's real pixels to the inch from what the system says of it: `xdpi` and `ydpi`
+/// (the panel's own, both ways), taken while they agree with its bucketed `density_dpi` within a
+/// factor of two (some systems report made-up ones), else `density_dpi`; then, while the screen is
+/// drawn at fewer pixels than its panel has (`drawn_short` of `panel_short` along its shorter side:
+/// a size set over the panel's own), each drawn pixel is that much larger.
+#[uniffi::export]
+pub fn screen_ppi(xdpi: f32, ydpi: f32, density_dpi: f32, drawn_short: f32, panel_short: f32) -> f32 {
+    let bucket = if usable(density_dpi) { density_dpi } else { 160.0 };
+    let own = (xdpi + ydpi) / 2.0;
+    let ppi = if usable(xdpi) && usable(ydpi) && own >= bucket / 2.0 && own <= bucket * 2.0 { own } else { bucket };
+    if usable(drawn_short) && usable(panel_short) && drawn_short < panel_short {
+        ppi * drawn_short / panel_short
+    } else {
+        ppi
+    }
+}
+
 /// What the app runs on, for the automatic size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum DeviceKind {
@@ -299,6 +336,19 @@ impl Session {
     /// is picked, by its row or its keys.
     pub fn interface_size_index(&self) -> u32 {
         self.with(|st| st.prefs.index(Pref::InterfaceSize))
+    }
+
+    /// The screen's real pixels to the inch (see [`screen_ppi`]): small touch targets reach as far
+    /// in millimetres as on the measured screen whatever size the interface is drawn at
+    /// ([`Session::touch_growth`]).
+    pub fn set_screen_ppi(&self, ppi: f32) {
+        self.edit(|e| e.set_screen_ppi(ppi));
+    }
+
+    /// How much small touch targets' reach grows now (see [`touch_growth`]): 1 until the screen's
+    /// pixels to the inch are told.
+    pub fn touch_growth(&self) -> f32 {
+        self.edit(|e| e.touch_growth())
     }
 }
 

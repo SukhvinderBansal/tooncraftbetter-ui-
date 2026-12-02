@@ -506,7 +506,7 @@ impl Editor {
     /// the selected bone unless Select the Closest Bone When Dragging is on.
     fn bone_grab(&self, host: RigHost, at: Vec2) -> Option<(usize, Part)> {
         let screen = self.bones_on_screen(host)?;
-        let r = SPOT_REACH * self.viewport.density.max(1e-3);
+        let r = SPOT_REACH * self.reach_density();
         let only = (!self.bt.closest).then(|| self.selected_bone());
         let considered = |i: usize| only.is_none_or(|s| s == Some(i));
         let mut spot: Option<(f32, usize, Part)> = None;
@@ -743,7 +743,7 @@ impl Editor {
         } else if !press.moved
             && let Some(host) = self.rig_host()
         {
-            let reach = TAP_REACH * self.viewport.density.max(1e-3);
+            let reach = TAP_REACH * self.reach_density();
             match self.nearest_bone(host, press.at) {
                 Some((i, d)) if d <= reach => {
                     if press.selected_before == Some(i) {

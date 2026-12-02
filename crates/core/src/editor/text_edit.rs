@@ -302,7 +302,7 @@ impl Editor {
     /// The text tool's press goes down at screen point `at`: on a width handle of the box being
     /// edited, on a text layer's box, or elsewhere.
     pub(super) fn text_begin(&mut self, at: Vec2) -> bool {
-        let density = self.viewport.density.max(1e-3);
+        let reach = HANDLE_REACH * self.reach_density();
         let mut kind = PressKind::Outside;
         if let Some((_, i)) = self.text_edit_index()
             && let Some((to, back)) = self.box_to_screen(i)
@@ -311,7 +311,7 @@ impl Editor {
         {
             let (w, h) = (t.laid.width, t.laid.height);
             for (left, x) in [(true, 0.0), (false, w)] {
-                if to.apply(Vec2::new(x, h / 2.0)).distance(at) <= HANDLE_REACH * density {
+                if to.apply(Vec2::new(x, h / 2.0)).distance(at) <= reach {
                     kind = PressKind::Width { left, width: w, position: l.transform.position, back };
                     break;
                 }

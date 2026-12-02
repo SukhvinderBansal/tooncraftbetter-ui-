@@ -738,6 +738,8 @@ pub struct Editor {
     player: Player,
     view: View,
     viewport: Viewport,
+    /// The screen's real pixels to the inch, once told (see [`Editor::touch_growth`]).
+    screen_ppi: Option<f32>,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
     /// The view gliding to where a two-finger gesture's end put it (see [`VIEW_GLIDE`]).
@@ -1024,6 +1026,7 @@ impl Editor {
             player: Player::default(),
             view: View::fit((1, 1), (1, 1)),
             viewport: Viewport::default(),
+            screen_ppi: None,
             fitted: true,
             glide: None,
             refit_after_press: false,
@@ -2232,6 +2235,26 @@ impl Editor {
 
     pub fn viewport(&self) -> Viewport {
         self.viewport
+    }
+
+    /// The screen's real pixels to the inch (a number that can't be one is ignored).
+    pub fn set_screen_ppi(&mut self, ppi: f32) {
+        if ppi.is_finite() && ppi > 0.0 {
+            self.screen_ppi = Some(ppi);
+        }
+    }
+
+    /// How much small touch targets' reach grows on this screen at the interface's size, so a
+    /// press takes them from as far away in millimetres as on the measured screen
+    /// ([`crate::interface_size::touch_growth`]): 1 until the screen's pixels to the inch are told.
+    pub fn touch_growth(&self) -> f32 {
+        self.screen_ppi.map_or(1.0, |ppi| crate::interface_size::touch_growth(self.viewport.density, ppi))
+    }
+
+    /// Screen units per interface unit for how far a press reaches a handle on the canvas: the
+    /// interface's density grown by [`Editor::touch_growth`] (what is drawn keeps the plain one).
+    pub(crate) fn reach_density(&self) -> f32 {
+        self.viewport.density.max(1e-3) * self.touch_growth()
     }
 
     /// The screen changed size or the bars moved: a fitted canvas is fitted again.

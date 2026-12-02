@@ -199,8 +199,7 @@ impl Editor {
         else {
             return false;
         };
-        let density = self.viewport.density.max(1e-3);
-        let reach = (HANDLE / 2.0 + HIT_PADDING) * density;
+        let reach = (HANDLE / 2.0 + HIT_PADDING) * self.reach_density();
         let screen = |q: Vec2| to.apply(Vec2::new(b[0] + q.x * (b[2] - b[0]), b[1] + q.y * (b[3] - b[1])));
         let Some(handle) = HANDLES
             .iter()

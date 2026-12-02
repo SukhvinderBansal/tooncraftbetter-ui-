@@ -173,7 +173,7 @@ impl Editor {
     /// The selection tool goes down at screen point `at`.
     pub(super) fn selection_begin(&mut self, at: Vec2) -> bool {
         let Some(p) = self.view.screen_to_canvas(at) else { return false };
-        let density = self.viewport.density.max(1e-3);
+        let reach_density = self.reach_density();
         let lasso = self.sel.mode == SelectionMode::Freehand && self.sel.manual_close;
         if let Some(open) = self.sel.open.as_mut() {
             if let (true, Shape::Freehand(points)) = (lasso, &mut open.shape) {
@@ -182,7 +182,7 @@ impl Editor {
                 open.from = points.len();
                 open.last = None;
                 let start = self.view.to_screen().apply(open.start);
-                if start.distance(at) <= CLOSE_REACH * density {
+                if start.distance(at) <= CLOSE_REACH * reach_density {
                     open.held = Some(at);
                 } else {
                     points.push(p);

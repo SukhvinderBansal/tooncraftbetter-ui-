@@ -903,6 +903,7 @@ fun BarSlider(value: Float, modifier: Modifier, onPress: () -> Unit = {}, onLift
     val pressed by rememberUpdatedState(onPress)
     val lifted by rememberUpdatedState(onLift)
     val now by rememberUpdatedState(value)
+    val growth by rememberUpdatedState(LocalTouchGrowth.current)
     Canvas(
         modifier.pointerInput(Unit) {
             awaitEachGesture {
@@ -911,7 +912,7 @@ fun BarSlider(value: Float, modifier: Modifier, onPress: () -> Unit = {}, onLift
                 val u = density
                 val width = size.width / u
                 val middle = size.height / u / 2f
-                var grip = barSliderGrip(width, now, down.position.x / u, down.position.y / u - middle, nowSeconds())
+                var grip = barSliderGrip(width, now, down.position.x / u, down.position.y / u - middle, nowSeconds(), growth)
                 down.consume()
                 change(grip.t)
                 pressed()

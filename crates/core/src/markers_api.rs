@@ -51,7 +51,8 @@ impl Session {
 
     /// A tap at `x`, `y` on the ruler (from the cells' left and the ruler's top), the strip laid as
     /// [`Session::marker_strip`] lays it: the play cursor (its menu opens), a marker (its info
-    /// opens), or a frame, which the playhead goes to.
+    /// opens), or a frame, which the playhead goes to. The cursor and the markers take taps round
+    /// them as far as [`Session::touch_growth`] says.
     pub fn ruler_tap(
         &self,
         x: f32,
@@ -64,7 +65,8 @@ impl Session {
         self.edit(|e| {
             let markers = !e.markers().is_empty();
             let views = e.marker_strip(frame_width, scroll, width, text_widths);
-            let tap = crate::chrome::markers::ruler_tap(x, y, e.frame(), frame_width, scroll, markers, views);
+            let growth = e.touch_growth();
+            let tap = crate::chrome::markers::ruler_tap(x, y, e.frame(), frame_width, scroll, markers, views, growth);
             if let RulerTap::Frame { frame } = tap {
                 e.go_to_frame(frame);
             }

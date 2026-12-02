@@ -203,9 +203,18 @@ pub enum RulerTap {
     Frame { frame: u32 },
 }
 
+/// `b` grown `g` times about its middle.
+fn grown(b: &Bounds, g: f32) -> Bounds {
+    let (w, h) = (b.width * g, b.height * g);
+    Bounds { x: b.x + (b.width - w) / 2.0, y: b.y + (b.height - h) / 2.0, width: w, height: h }
+}
+
 /// The tap at `x` (from the cells' left), `y` (from the ruler's top) on a ruler whose current frame
 /// is `current`, the scene having frame `markers` (the strip over the numbers) of which `views` show:
 /// the play cursor first, then the markers (the one drawn on top first), else the frame under it.
+/// On a screen where small targets grow (`growth` past 1, see
+/// [`crate::interface_size::touch_growth`]) the cursor's tab and each marker take a tap that far
+/// round themselves too, after every tap on one of them as drawn.
 #[uniffi::export]
 pub fn ruler_tap(
     x: f32,
@@ -215,16 +224,21 @@ pub fn ruler_tap(
     scroll: f32,
     markers: bool,
     views: Vec<MarkerView>,
+    growth: f32,
 ) -> RulerTap {
     let top = ruler_numbers_top(markers);
     let cell = crate::chrome::frame_x(current, frame_width, scroll);
     let tab = current_frame_box(cell, frame_width, top);
     let inside = |b: &Bounds, x: f32, y: f32| x >= b.x && x < b.right() && y >= b.y && y < b.bottom();
-    if y >= top && x >= tab.x && x < tab.right() {
-        return RulerTap::Cursor;
-    }
-    if let Some(v) = views.iter().rev().find(|v| inside(&v.hit, x, y)) {
-        return RulerTap::Marker { index: v.index };
+    let g = if growth.is_finite() { growth.max(1.0) } else { 1.0 };
+    for g in if g > 1.0 { vec![1.0, g] } else { vec![1.0] } {
+        let tab = grown(&tab, g);
+        if y >= top && x >= tab.x && x < tab.right() {
+            return RulerTap::Cursor;
+        }
+        if let Some(v) = views.iter().rev().find(|v| inside(&grown(&v.hit, g), x, y)) {
+            return RulerTap::Marker { index: v.index };
+        }
     }
     RulerTap::Frame { frame: frame_at(x, frame_width, scroll) }
 }

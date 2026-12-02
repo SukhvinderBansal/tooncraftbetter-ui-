@@ -5,8 +5,10 @@ from one drawing. Needs Pillow. Run from anywhere:
     python tools/app-icon/make_icon.py --tile TILE.png --foreground FOREGROUND.png \\
         [--monochrome MONOCHROME.png] [--background BACKGROUND.png | --background '#RRGGBB']
 
-With no inputs it draws its own placeholder (`draw`: a ball bouncing, its earlier places faint as
-onion skin shows them). Given pictures rendered elsewhere (`rendered`), it takes them instead:
+The app's icon, the narwhal, is written from its two pictures in assets/app-icon/source (the command
+in assets/app-icon/SOURCE.md). With no inputs the script draws its old placeholder (`draw`: a ball
+bouncing, its earlier places faint as onion skin shows them). Given pictures rendered elsewhere
+(`rendered`), it takes them:
 - `--tile`: the whole icon, square (1024 px), the mark on its ground; its corners are rounded here as
   the placeholder's tile is (the desktop, Windows, Linux and Mac icons are cut from it);
 - `--foreground`: the mark alone on a clear ground, square (1024 px), placed as on the tile; its

@@ -9,6 +9,7 @@ pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
     ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.tooncraft-plugin")),
     ("interface-look", include_bytes!("../../bundled-plugins/interface-look.tooncraft-plugin")),
     ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.tooncraft-plugin")),
+    ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.tooncraft-plugin")),
 ];
 
 #[cfg(test)]
@@ -137,6 +138,32 @@ mod tests {
         assert_eq!(again.plugins().len(), BUNDLED.len() - 1);
         assert!(again.plugins().iter().all(|p| p.on));
         again.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stamp_brushes_come_into_the_brush_library_once() {
+        let dir = crate::plugins::tests::store("stamps");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        let collections = |s: &crate::Session| s.shared.state.lock().editor.library().collections.len();
+        let before = collections(&session);
+        assert_eq!(plugins.set_on("io.github.artcraftandroid.stamp-brushes".into(), true), None);
+        assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || collections(&session) == before + 1));
+        {
+            let st = session.shared.state.lock();
+            let lib = st.editor.library();
+            let added = lib.collections.last().unwrap();
+            assert_eq!(added.name, "Stamps");
+            assert_eq!(added.brushes.len(), 5);
+        }
+        // a start after: not again
+        plugins.stop_all();
+        assert_eq!(plugins.set_on("io.github.artcraftandroid.stamp-brushes".into(), true), None);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(collections(&session), before + 1);
+        plugins.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

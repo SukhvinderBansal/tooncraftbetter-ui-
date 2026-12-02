@@ -288,7 +288,7 @@ name) or any app command. `place`:
 |---|---|
 | `card` | On its card on the Plugins page. |
 | `menu` | In the editor's menu, a group of its own under the app's rows. |
-| `row`, `drawing`, `layer` | In a timeline row's menu, the drawing menu, the Layers panel's layer menu (offered to the interfaces; see the plugin list in `PLAN.md` for what each app shows yet). |
+| `row`, `drawing`, `layer` | In a timeline row's menu, the drawing menu and the Layers panel's layer menu, a group of its own after the app's rows (the layer menu's layer selected first). |
 
 `ui.remove_menu_item { id }` takes one away.
 
@@ -464,6 +464,7 @@ them.
 | `interface-look` | An accent colour of your own, and the area round the canvas. | settings, the look |
 | `keyboard-shortcuts` | Ready-made keys for rows, layers and turning the view, and a panel to bind any free key to any command. | keys, commands, panels, settings, storage |
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
+| `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 
 ## Add only
 

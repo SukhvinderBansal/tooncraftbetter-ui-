@@ -32,6 +32,13 @@ fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 // The group's colour at target pixel `q`, masked, tinted and at its opacity.
 fn group_colour(q: vec2<i32>) -> vec4<f32> {
+    if (params.mode.w > 0.5) {
+        let g = group_bytes(q);
+        if (params.mode.w < 1.5 && g.a <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        return g / 255.0;
+    }
     var c = textureLoad(group_tex, q, 0);
     if (params.opacity.w > 0.5) {
         let m = textureLoad(mask_tex, q, 0).a;
@@ -40,14 +47,26 @@ fn group_colour(q: vec2<i32>) -> vec4<f32> {
     if (params.tint.a > 0.5) {
         c = vec4<f32>(params.tint.rgb * c.a, c.a);
     }
-    c = c * params.opacity.x;
-    if (params.mode.w > 0.5) {
-        c = floor(c * 255.0 + 0.5) / 255.0;
-        if (params.mode.w < 1.5 && c.a <= 0.0) {
-            return vec4<f32>(0.0);
-        }
+    return c * params.opacity.x;
+}
+
+// With the processor's sums: the group's colour at `q` in bytes, as the processor makes it (each
+// step rounded): kept where its mask covers (each byte by the mask's coverage), else tinted and at
+// its opacity.
+fn group_bytes(q: vec2<i32>) -> vec4<f32> {
+    var g = bytes_of(textureLoad(group_tex, q, 0));
+    if (params.opacity.w > 0.5) {
+        let a = bytes_of(textureLoad(mask_tex, q, 0)).a / 255.0;
+        g = round_bytes(g * select(a, 1.0 - a, params.opacity.z > 0.5));
     }
-    return c;
+    if (params.tint.a > 0.5 || params.opacity.x < 1.0) {
+        var c = g / 255.0;
+        if (params.tint.a > 0.5) {
+            c = vec4<f32>(params.tint.rgb * c.a, c.a);
+        }
+        g = round_bytes(c * params.opacity.x * 255.0);
+    }
+    return g;
 }
 
 @fragment
@@ -58,12 +77,21 @@ fn fs_group(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_group_blend(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let q = vec2<i32>(floor(p.xy));
+    if (params.mode.w > 0.5) {
+        let under = bytes_of(textureLoad(backdrop_tex, q, 0));
+        return lay_bytes(under, group_bytes(q), 1.0, u32(params.mode.x), params.mode.w > 1.5) / 255.0;
+    }
     return blend_onto(textureLoad(backdrop_tex, q, 0), group_colour(q), u32(params.mode.x));
 }
 
 @fragment
 fn fs_opaque(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(group_tex, vec2<i32>(floor(p.xy)), 0);
+    if (params.mode.w > 0.5 && c.a > 0.0) {
+        // (the processor's: each colour over the coverage, rounded)
+        let b = bytes_of(c);
+        return vec4<f32>(round_bytes(vec4<f32>((b.rgb / 255.0) / (b.a / 255.0) * 255.0, 255.0)).rgb / 255.0, 1.0);
+    }
     if (c.a > 0.0) {
         return vec4<f32>(c.rgb / c.a, 1.0);
     }

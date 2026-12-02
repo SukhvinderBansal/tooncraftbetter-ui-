@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use tooncraft_engine::brush::BlendMode;
-use tooncraft_engine::geom::Affine;
+use tooncraft_engine::geom::{Affine, IRect};
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::nested::{Nested, tile_aligned};
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
@@ -613,16 +613,33 @@ fn exact_back_params(transform: [f32; 6], nearest: bool) -> ([f32; 4], [f32; 4])
 /// area's tiles) cover once placed by its map.
 fn exact_clip(layer: &FrameLayer<'_>) -> [f32; 4] {
     let [a, b, c, d, e, f] = layer.transform;
-    let m = Affine { a, b, c, d, e, f };
-    if tooncraft_engine::transform::is_identity(m) {
+    if tooncraft_engine::transform::is_identity(Affine { a, b, c, d, e, f }) {
         return NO_CLIP;
     }
+    let r = exact_reach(layer);
+    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
+}
+
+/// Whether `layer`, laid in a pass doing the processor's sums, is laid by them on bytes onto a copy
+/// of what is under it rather than by the GPU's blending: with a blend mode, or at part strength
+/// (where the sums land on halves the GPU's blending may round the other way). Laid opaque at full
+/// strength, the GPU's blending gives the processor's bytes: the sum is never within a five
+/// hundredth of a half.
+fn by_bytes(layer: &FrameLayer<'_>) -> bool {
+    let o = opacity_param(layer.opacity);
+    layer.blend != BlendMode::Normal || (o > 0.0 && o < 1.0)
+}
+
+/// Where `layer` may change a frame laid with the processor's sums (its painted tiles, or its
+/// symbol frame's area, where placing puts them).
+fn exact_reach(layer: &FrameLayer<'_>) -> IRect {
+    let [a, b, c, d, e, f] = layer.transform;
+    let m = Affine { a, b, c, d, e, f };
     let own = match layer.nested {
         Some(n) => tile_aligned(n.area),
         None => layer.pixels.content_tile_bounds(),
     };
-    let r = tile_aligned(mapped_bounds(m, own));
-    [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32]
+    if tooncraft_engine::transform::is_identity(m) { own } else { tile_aligned(mapped_bounds(m, own)) }
 }
 
 #[repr(C)]
@@ -856,6 +873,9 @@ enum Planned {
         /// A symbol frame's composite in place of the picture's texture (by the frame's number).
         nested: Option<u64>,
         blend: BlendMode,
+        /// Laid with the processor's sums onto a copy of what is under it (see [`by_bytes`]): the
+        /// part of the target it may change, in the target's pixels (x0, y0, x1, y1).
+        bytes: Option<[i32; 4]>,
     },
     Group {
         slot: usize,
@@ -934,7 +954,12 @@ fn plan(
                     mode: [layer.blend.raw() as f32, cx, cy, sums],
                     clip,
                 });
-                Planned::Layer { slot: params.len() - 1, id: layer.id, nested: shown, blend: layer.blend }
+                let bytes = (exact == Exact::Yes && by_bytes(layer)).then(|| {
+                    let r = exact_reach(layer);
+                    let (x, y) = (area[0] as i32, area[1] as i32);
+                    [r.x0.saturating_sub(x), r.y0.saturating_sub(y), r.x1.saturating_sub(x), r.y1.saturating_sub(y)]
+                });
+                Planned::Layer { slot: params.len() - 1, id: layer.id, nested: shown, blend: layer.blend, bytes }
             }
             Layered::Masked { base, show_base, inverted, members, blend } => {
                 let inverted = if *inverted { 1.0 } else { 0.0 };
@@ -1105,7 +1130,7 @@ fn paper_signature(frame: &Frame<'_>) -> u64 {
 /// Whether anything in `items` is laid with a mode other than Normal.
 fn blends(items: &[Planned]) -> bool {
     items.iter().any(|p| match p {
-        Planned::Layer { blend, .. } => *blend != BlendMode::Normal,
+        Planned::Layer { blend, bytes, .. } => *blend != BlendMode::Normal || bytes.is_some(),
         Planned::Group { base, members, blend, .. } => {
             *blend != BlendMode::Normal || base.as_deref().is_some_and(blends) || blends(members)
         }
@@ -2274,10 +2299,23 @@ impl Renderer {
         let mut cleared = !clear;
         for item in items {
             match item {
+                Planned::Layer { slot, bytes: Some(r), .. } => {
+                    // (only where it may change anything: the copy and the draw within that)
+                    let (w, h) = (target.texture.width() as i32, target.texture.height() as i32);
+                    let (x0, y0, x1, y1) = (r[0].clamp(0, w), r[1].clamp(0, h), r[2].clamp(0, w), r[3].clamp(0, h));
+                    if x0 >= x1 || y0 >= y1 {
+                        continue;
+                    }
+                    let part = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
+                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    self.copy_backdrop(encoder, target, pass, Some(part));
+                    pending.push((*slot, Draw::LayerBlend));
+                    self.flush_within(encoder, &mut pending, binds, target, &mut cleared, Some(part));
+                }
                 Planned::Layer { slot, blend, .. } if *blend == BlendMode::Normal => pending.push((*slot, Draw::Layer)),
                 Planned::Layer { slot, .. } => {
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
-                    self.copy_backdrop(encoder, target, pass);
+                    self.copy_backdrop(encoder, target, pass, None);
                     pending.push((*slot, Draw::LayerBlend));
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                 }
@@ -2302,7 +2340,7 @@ impl Renderer {
                     if *blend == BlendMode::Normal {
                         pending.push((*slot, Draw::Group));
                     } else {
-                        self.copy_backdrop(encoder, target, pass);
+                        self.copy_backdrop(encoder, target, pass, None);
                         pending.push((*slot, Draw::GroupBlend));
                         self.flush(encoder, &mut pending, binds, target, &mut cleared);
                     }
@@ -2312,20 +2350,28 @@ impl Renderer {
         self.flush(encoder, &mut pending, binds, target, &mut cleared);
     }
 
-    /// Copies `target` as it is now into the backdrop, for what is laid on it with a blend mode.
-    fn copy_backdrop(&self, encoder: &mut wgpu::CommandEncoder, target: Target<'_>, pass: &PassTextures) {
+    /// Copies `target` as it is now into the backdrop (all of it, or `part`: x, y, width, height),
+    /// for what is laid on it with a blend mode.
+    fn copy_backdrop(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: Target<'_>,
+        pass: &PassTextures,
+        part: Option<[u32; 4]>,
+    ) {
         let Some(backdrop) = pass.backdrop.as_ref() else { return };
         let (w, h) = (backdrop.texture.width(), backdrop.texture.height());
         if (target.texture.width(), target.texture.height()) != (w, h) {
             return;
         }
+        let [x, y, pw, ph] = part.unwrap_or([0, 0, w, h]);
         let at = |texture| wgpu::TexelCopyTextureInfo {
             texture,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin: wgpu::Origin3d { x, y, z: 0 },
             aspect: wgpu::TextureAspect::All,
         };
-        encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(w, h));
+        encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(pw, ph));
     }
 
     /// Draws the slots waiting into `target` in one pass, clearing it first if it isn't yet.
@@ -2337,11 +2383,27 @@ impl Renderer {
         target: Target<'_>,
         cleared: &mut bool,
     ) {
+        self.flush_within(encoder, pending, binds, target, cleared, None);
+    }
+
+    /// As [`Self::flush`], drawing only within `part` (x, y, width, height) when given.
+    fn flush_within(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pending: &mut Vec<(usize, Draw)>,
+        binds: &Binds,
+        target: Target<'_>,
+        cleared: &mut bool,
+        part: Option<[u32; 4]>,
+    ) {
         if *cleared && pending.is_empty() {
             return;
         }
         let load = if *cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
         let mut pass = begin(encoder, "compose", target.view, load);
+        if let Some([x, y, w, h]) = part {
+            pass.set_scissor_rect(x, y, w, h);
+        }
         for (slot, draw) in pending.drain(..) {
             let bind = match draw {
                 Draw::Opaque => binds.opaque.get(&slot),

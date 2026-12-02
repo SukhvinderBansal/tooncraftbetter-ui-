@@ -2,6 +2,36 @@
 // engine's `blending` lays them: the top colour moved toward the mode's result by how opaque the
 // colour under it is, then laid over it. Prepended to the shaders that lay layers with a mode.
 
+// A texel's channels as the bytes they hold (0 to 255).
+fn bytes_of(c: vec4<f32>) -> vec4<f32> {
+    return floor(c * 255.0 + vec4<f32>(0.5));
+}
+
+// Sums on bytes (0 to 255) rounded to bytes as the processor rounds them: a half goes up.
+fn round_bytes(v: vec4<f32>) -> vec4<f32> {
+    let w = floor(v);
+    return clamp(select(w, w + vec4<f32>(1.0), v - w >= vec4<f32>(0.5)), vec4<f32>(0.0), vec4<f32>(255.0));
+}
+
+// Picture `s` (bytes) laid onto `d` (bytes) at opacity `o` with mode `m` by the processor's sums,
+// in bytes: nothing laid where `s` has no coverage (in a group, with the normal mode, only where it
+// has nothing at all), an opaque pixel at full strength its own, else each channel the upper's at
+// the opacity and the lower's at what the upper leaves; another mode's sums on colours (0 to 1).
+fn lay_bytes(d: vec4<f32>, s: vec4<f32>, o: f32, m: u32, in_group: bool) -> vec4<f32> {
+    let nothing = select(s.a <= 0.0, all(s <= vec4<f32>(0.0)), in_group && m == 0u);
+    if (nothing) {
+        return d;
+    }
+    if (m != 0u) {
+        return round_bytes(blend_onto(d / 255.0, s / 255.0 * o, m) * 255.0);
+    }
+    if (s.a >= 255.0 && o >= 1.0) {
+        return s;
+    }
+    let keep = 1.0 - s.a / 255.0 * o;
+    return round_bytes(s * o + d * keep);
+}
+
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }

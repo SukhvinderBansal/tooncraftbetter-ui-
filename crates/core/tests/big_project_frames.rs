@@ -302,7 +302,8 @@ impl Screen {
 /// The named project opened twice as the tester's tablet would, one session compositing its
 /// symbols' frames on the GPU (the canvas's way) and one drawing them on the processor (as before,
 /// and as an export draws them), both drawn at its first frame and then at frames 2 to 49 and read
-/// back: every channel of every screen within a level of the other's, and how many differ.
+/// back: every channel of every screen within a level of the other's, and all but one in ten
+/// thousand the same.
 /// `TC_BIG_PROJECT=… cargo test -p tooncraft-core --test big_project_frames -- --ignored
 /// --nocapture screens_match`.
 #[test]
@@ -354,4 +355,5 @@ fn the_named_projects_screens_match_the_processors_drawing() {
         worst.1
     );
     assert!(most <= 1, "{most} at most");
+    assert!(differ * 10_000 < channels, "{differ} of {channels} differ");
 }

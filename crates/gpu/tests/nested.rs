@@ -172,8 +172,8 @@ fn differences(a: &[u8], b: &[u8]) -> (u8, usize) {
 /// strength, in Multiply) beside pictures in Screen and a group at 70 % whose second layer is
 /// clipped to its first (and an inverted mask), the innermost holding pictures turned and scaled
 /// up past twice their size; and the inner symbol again in the scene, moved by whole pixels. On
-/// the GPU each pixel is within a level of the processor's drawing, and all but a few in a hundred
-/// the same (the blend modes' sums, divided by coverage, round the other way most often).
+/// the GPU each pixel is within a level of the processor's drawing, and all but one in a thousand
+/// the same (where the GPU's sums land a hair the other side of a half).
 #[test]
 fn a_rig_composited_on_the_gpu_shows_what_the_processor_draws_within_a_level() {
     let Some(gpu) = gpu() else { return };
@@ -223,13 +223,13 @@ fn a_rig_composited_on_the_gpu_shows_what_the_processor_draws_within_a_level() {
     );
     assert!(cpu.iter().any(|v| *v > 0), "something is drawn");
     assert!(most <= 1, "{most} at most");
-    assert!(count * 20 < cpu.len(), "{count} differ");
+    assert!(count * 1000 < cpu.len(), "{count} differ");
 }
 
 /// A symbol inside a symbol eight deep, each turned and scaled a little about another point and
-/// moved by part of a pixel, the innermost holding a picture: a sum rounded the other way at one
-/// level is placed again at the next, so the differences grow by a level at most over the eight
-/// (two at most), and stay rare.
+/// moved by part of a pixel, the innermost holding a picture: the differences of one level don't
+/// grow as the frames are laid inside one another (within a level, all but one in a thousand the
+/// same).
 #[test]
 fn symbols_eight_deep_stay_within_a_level_of_the_processors_drawing() {
     let Some(gpu) = gpu() else { return };
@@ -258,7 +258,6 @@ fn symbols_eight_deep_stay_within_a_level_of_the_processors_drawing() {
         count as f64 * 100.0 / cpu.len() as f64
     );
     assert!(cpu.iter().any(|v| *v > 0), "something is drawn");
-    assert!(most <= 2, "{most} at most");
-    assert!(count * 10 < cpu.len(), "{count} differ");
+    assert!(most <= 1, "{most} at most");
+    assert!(count * 1000 < cpu.len(), "{count} differ");
 }
-

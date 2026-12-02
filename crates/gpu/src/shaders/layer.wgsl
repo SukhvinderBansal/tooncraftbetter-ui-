@@ -6,7 +6,8 @@
 // paper is drawn the same way, on the page only (or everywhere). A layer with a blend mode is laid by `fs_layer_blend`
 // onto a copy of what is under it (the backdrop), writing the result in place. In a symbol's frame
 // the processor's sums are done: each pixel's colour rounded to bytes before it is laid, laid only
-// where placing the picture reaches.
+// where placing the picture reaches; laid onto a copy of what is under it (with a mode, or at part
+// strength) by the processor's sums on bytes, so that a sum on a half rounds as it does there.
 
 struct LayerParams {
     // rgb: the tint (the paper's colour for the paper); a: 1 to tint
@@ -56,7 +57,47 @@ fn fs_layer(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_layer_blend(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let under = textureLoad(backdrop_tex, vec2<i32>(floor(p.xy)), 0);
+    if (params.mode.w > 0.5) {
+        let s = placed_bytes(p.xy + params.area.xy);
+        let laid = lay_bytes(bytes_of(under), s, params.opacity.x, u32(params.mode.x), params.mode.w > 1.5);
+        return laid / 255.0;
+    }
     return blend_onto(under, layer_colour(p), u32(params.mode.x));
+}
+
+// The layer's pixel at q (its pixels) as bytes.
+fn fetch_bytes(q: vec2<i32>) -> vec4<f32> {
+    return bytes_of(fetch(q));
+}
+
+// With the processor's sums: the layer's colour at canvas point `at` (a pixel's middle) as placing
+// it on the processor makes it, in bytes: nothing past where placing reaches; unmoved, its own
+// pixel; else the four pixels nearest blended in bytes (or the one under it), rounded, clear where
+// the blend has no coverage at all.
+fn placed_bytes(at: vec2<f32>) -> vec4<f32> {
+    if (at.x < params.clip.x || at.y < params.clip.y || at.x >= params.clip.z || at.y >= params.clip.w) {
+        return vec4<f32>(0.0);
+    }
+    if (params.back_move.z < 0.5) {
+        return fetch_bytes(vec2<i32>(floor(at)));
+    }
+    let m = params.back;
+    let q = vec2<f32>(m.x * at.x + m.z * at.y + params.back_move.x, m.y * at.x + m.w * at.y + params.back_move.y);
+    if (params.back_move.w > 0.5) {
+        return fetch_bytes(vec2<i32>(floor(q)));
+    }
+    let f = q - vec2<f32>(0.5);
+    let whole = floor(f);
+    let i = vec2<i32>(whole);
+    let t = f - whole;
+    let a = fetch_bytes(i);
+    let b = fetch_bytes(i + vec2<i32>(1, 0));
+    let c = fetch_bytes(i + vec2<i32>(0, 1));
+    let d = fetch_bytes(i + vec2<i32>(1, 1));
+    let top = a + (b - a) * t.x;
+    let bottom = c + (d - c) * t.x;
+    let v = top + (bottom - top) * t.y;
+    return select(vec4<f32>(0.0), round_bytes(v), v.a > 0.0);
 }
 
 // The layer's colour at target pixel `p`, at its opacity (premultiplied).
@@ -67,9 +108,13 @@ fn layer_colour(p: vec4<f32>) -> vec4<f32> {
         let page = at.x >= 0.0 && at.y >= 0.0 && at.x < params.area.z && at.y < params.area.w;
         return select(vec4<f32>(0.0), vec4<f32>(params.tint.rgb, 1.0), page || params.opacity.z > 0.5);
     }
-    let sums = params.mode.w > 0.5;
-    if (sums && (at.x < params.clip.x || at.y < params.clip.y || at.x >= params.clip.z || at.y >= params.clip.w)) {
-        return vec4<f32>(0.0);
+    if (params.mode.w > 0.5) {
+        // (rounded to no coverage: nothing laid on the frame itself, its colour still in a group)
+        let s = placed_bytes(at);
+        if (params.mode.w < 1.5 && s.a <= 0.0) {
+            return vec4<f32>(0.0);
+        }
+        return s / 255.0 * params.opacity.x;
     }
     var c: vec4<f32>;
     if (params.back_move.z < 0.5) {
@@ -86,13 +131,6 @@ fn layer_colour(p: vec4<f32>) -> vec4<f32> {
             let top = mix(fetch(i), fetch(i + vec2<i32>(1, 0)), t.x);
             let bottom = mix(fetch(i + vec2<i32>(0, 1)), fetch(i + vec2<i32>(1, 1)), t.x);
             c = mix(top, bottom, t.y);
-        }
-    }
-    if (sums) {
-        c = floor(c * 255.0 + 0.5) / 255.0;
-        // (rounded to no coverage: nothing laid on the frame itself, its colour still in a group)
-        if (params.mode.w < 1.5 && c.a <= 0.0) {
-            return vec4<f32>(0.0);
         }
     }
     if (params.tint.a > 0.5) {

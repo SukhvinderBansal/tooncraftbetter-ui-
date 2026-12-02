@@ -2911,6 +2911,57 @@ fn a_drawing_held_at_the_timelines_right_side_scrolls_to_the_end_and_stays_respo
 }
 
 #[test]
+fn the_timeline_keeps_the_current_frame_in_view_as_it_steps_and_jumps() {
+    use tooncraft_core::chrome;
+    // the tester's report: Next Frame and the end button took the playhead out of the frames' view
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1024.0, 768.0);
+    let mut state = UiState::default();
+    // a drawing 120 frames long
+    for _ in 0..119 {
+        session.extend_drawing();
+    }
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let width = screen.0 - chrome::LAYER_COLUMN;
+    let shows = |state: &UiState| {
+        let tl = session.timeline();
+        let b = chrome::current_frame_box(
+            chrome::frame_x(tl.frame, tl.frame_width, state.timeline_scroll),
+            tl.frame_width,
+            0.0,
+        );
+        b.x + b.width > 0.0 && b.x < width
+    };
+    let (mut pages, mut last) = (0, state.timeline_scroll);
+    for _ in 0..60 {
+        session.next_frame();
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+        assert!(shows(&state), "frame {} out of view at {}", session.timeline().frame, state.timeline_scroll);
+        if state.timeline_scroll != last {
+            pages += 1;
+            last = state.timeline_scroll;
+        }
+    }
+    assert_eq!(session.timeline().frame, 61);
+    // paged a screenful at a time (about ten frames of 80 in 939), never a frame at a time
+    assert!((4..=6).contains(&pages), "{pages}");
+    // the end button, then the start button
+    session.fast_forward();
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.timeline().frame, 120);
+    assert!(shows(&state), "{}", state.timeline_scroll);
+    session.fast_reverse();
+    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!((session.timeline().frame, state.timeline_scroll), (1, 0.0));
+    // scrolled away by hand, the playhead out of view: the frames stay where they were put
+    state.timeline_scroll = 3000.0;
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.timeline_scroll, 3000.0);
+}
+
+#[test]
 fn the_wheel_over_the_easing_popover_scrolls_its_list_never_the_timeline_behind_it() {
     use tooncraft_core::chrome;
     // the tester's report: wheeling through the easing curves scrolled the timeline behind them too

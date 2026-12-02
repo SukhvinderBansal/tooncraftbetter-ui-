@@ -1110,6 +1110,27 @@ pub fn timeline_scroll_kept(scroll: f32, frame_width: f32, length: u32, width: f
     if scroll.is_finite() { scroll.clamp(0.0, timeline_scroll_most(frame_width, length, width)) } else { 0.0 }
 }
 
+/// The frames grid's scroll once the current frame is `frame` (asked whenever it changes, by the
+/// step buttons, the start and end buttons, playback or anything else, and when the timeline first
+/// shows): while the frame's column ([`current_frame_box`]) lies wholly outside the grid `width`
+/// wide scrolled by `scroll`, the grid pages to it, the column at the grid's left edge; the first
+/// time (`first`) it is put in the middle instead. A column partly in view, or in view, leaves the
+/// scroll as it is. Kept within the grid's reach ([`timeline_scroll_kept`]).
+#[uniffi::export]
+pub fn timeline_follow(frame: u32, frame_width: f32, scroll: f32, width: f32, length: u32, first: bool) -> f32 {
+    let fw = if frame_width.is_finite() && frame_width > 0.0 { frame_width } else { FRAME_WIDTH };
+    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let scroll = timeline_scroll_kept(scroll, fw, length, width);
+    let column = current_frame_box(frame_x(frame, fw, scroll), fw, 0.0);
+    if column.x + column.width > 0.0 && column.x < width {
+        return scroll;
+    }
+    // the column's left in the grid's content
+    let left = column.x + scroll;
+    let to = if first { (left - width / 2.0).max(0.0) } else { left };
+    timeline_scroll_kept(to, fw, length, width)
+}
+
 /// The frame under `x` (from the cells' left, scrolled by `scroll`), from 1.
 #[uniffi::export]
 pub fn frame_at(x: f32, frame_width: f32, scroll: f32) -> u32 {
@@ -1794,6 +1815,65 @@ pub fn row_markers(locked: bool, alpha_lock: bool, fill_reference: bool, eye_x: 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_timeline_pages_to_the_current_frame_once_it_leaves_the_view() {
+        use super::{current_frame_box, frame_x, timeline_follow, timeline_scroll_most};
+        // 80 wide frames in a grid 800 wide (ten frames), a scene of 100 frames
+        let (fw, width, length) = (80.0, 800.0, 100);
+        let shows = |frame: u32, scroll: f32| {
+            let b = current_frame_box(frame_x(frame, fw, scroll), fw, 0.0);
+            b.x + b.width > 0.0 && b.x < width
+        };
+        // stepped on frame by frame from the start: the grid stays put while the column shows,
+        // even cut by the edge, and pages once it is wholly past it, the column at the left edge
+        let mut scroll = 0.0;
+        let mut pages = Vec::new();
+        for frame in 1..=100 {
+            let next = timeline_follow(frame, fw, scroll, width, length, false);
+            if next != scroll {
+                pages.push((frame, next));
+            }
+            scroll = next;
+            assert!(shows(frame, scroll), "frame {frame} out of view at {scroll}");
+        }
+        // frame 11's column starts at 1 + 800 − 1 = 800: wholly past the 800 wide grid
+        assert_eq!(pages.first(), Some(&(11, 800.0)));
+        assert_eq!(frame_x(11, fw, 800.0) - 1.0, 0.0);
+        assert_eq!(pages.len(), 9);
+        // stepped back from there: frame 10's column still reaches past the left edge (its line),
+        // frame 9's lies wholly before it, so the grid pages back to it, the column at the left edge
+        assert_eq!(timeline_follow(10, fw, 800.0, width, length, false), 800.0);
+        assert_eq!(timeline_follow(9, fw, 800.0, width, length, false), 640.0);
+        // stepped back frame by frame from the end: always in view
+        let mut scroll = timeline_follow(100, fw, 0.0, width, length, false);
+        for frame in (1..=100).rev() {
+            scroll = timeline_follow(frame, fw, scroll, width, length, false);
+            assert!(shows(frame, scroll), "frame {frame} out of view at {scroll}");
+        }
+        // (each frame wholly before the edge is brought to it: the grid follows a frame at a time)
+        assert!(scroll <= fw, "{scroll}");
+        // a frame partly in view leaves the grid as it is
+        assert_eq!(timeline_follow(10, fw, 750.0, width, length, false), 750.0);
+        // the start button from far along: frame 1 at the left edge (the scroll's start)
+        assert_eq!(timeline_follow(1, fw, 4000.0, width, length, false), 0.0);
+        // the end button zoomed in: the last frame shows, the grid never past its reach
+        let most = timeline_scroll_most(fw, length, width);
+        let end = timeline_follow(100, fw, 0.0, width, length, false);
+        assert_eq!(end, (1.0 + 99.0 * 80.0 - 1.0f32).min(most));
+        assert!(shows(100, end));
+        // the timeline first shown with a frame out of view: the column in the middle
+        let first = timeline_follow(50, fw, 0.0, width, length, true);
+        assert_eq!(first, 1.0 + 49.0 * 80.0 - 1.0 - 400.0);
+        assert_eq!(frame_x(50, fw, first) - 1.0, 400.0);
+        // ... and in view: left as it is; near the start never below 0
+        assert_eq!(timeline_follow(3, fw, 0.0, width, length, true), 0.0);
+        assert_eq!(timeline_follow(12, fw, 2000.0, width, length, true), 1.0 + 11.0 * 80.0 - 1.0 - 400.0);
+        // bad numbers: the frame width falls back, the scroll stays within reach
+        let odd = timeline_follow(5, f32::NAN, f32::NAN, f32::INFINITY, length, false);
+        assert!(odd.is_finite() && odd >= 0.0);
+        assert!(timeline_follow(u32::MAX, fw, 0.0, width, length, false) <= most);
+    }
+
     #[test]
     fn a_list_let_go_while_moving_glides_on_and_slows_to_a_stop_as_a_scroll_view_does() {
         use super::{FLING_MOST, FLING_STOP, fling_step, fling_velocity};

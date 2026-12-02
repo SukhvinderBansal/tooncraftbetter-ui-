@@ -90,6 +90,14 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     } else {
         state.timeline_scroll = kept(state.timeline_scroll);
     }
+    // the current frame changed (stepped, the start or end button, played) or the timeline first
+    // shows: the frames go where they keep it in view (paged once it is wholly out)
+    if state.timeline_followed != Some(tl.frame) {
+        let first = state.timeline_followed.is_none();
+        state.timeline_scroll =
+            chrome::timeline_follow(tl.frame, tl.frame_width, state.timeline_scroll, cells.width(), tl.length, first);
+        state.timeline_followed = Some(tl.frame);
+    }
     state.timeline_vscroll = chrome::rows_scroll(state.timeline_vscroll, row_count, lines, rows.height());
     let vs = state.timeline_vscroll;
     // the first row's top, scrolled

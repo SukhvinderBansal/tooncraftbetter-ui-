@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Bounds
+import io.github.artcraftandroid.tooncraft.core.timelineFollow
 import io.github.artcraftandroid.tooncraft.core.timelineScrollKept
 import io.github.artcraftandroid.tooncraft.core.CellInfo
 import io.github.artcraftandroid.tooncraft.core.MadePicture
@@ -223,6 +224,13 @@ fun Timeline(
     // the open clip's own frame width (the gestures read it as it is now: a pinch changes it)
     val frameWidth = tl.frameWidth
     val latestFrameWidth by rememberUpdatedState(frameWidth)
+    // the current frame changed (stepped, the start or end button, played) or the timeline first
+    // shows: the core says where the frames go to keep it in view (paged once it is wholly out)
+    var followed by remember { mutableStateOf<UInt?>(null) }
+    if (followed != tl.frame) {
+        scroll = timelineFollow(tl.frame, frameWidth, scroll, w - z.layerColumn, tl.length, followed == null)
+        followed = tl.frame
+    }
     val latest by rememberUpdatedState(tl)
     val rowCount = tl.rows.size + 1
     // keyframe mode: the property rows of each row whose properties show (the selected one's, or

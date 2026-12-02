@@ -113,6 +113,9 @@ pub struct UiState {
     /// The colour button's middle, where the colour picker points when its key opens it.
     pub colour_anchor: Pos2,
     pub timeline_scroll: f32,
+    /// The current frame the frames were last kept in view for (none before the timeline first
+    /// shows): see `chrome::timeline_follow`.
+    pub timeline_followed: Option<u32>,
     /// The timeline's rows scrolled up and down (once they don't fit).
     pub timeline_vscroll: f32,
     /// A pinch on the timeline's frames (the trackpad's, or ctrl and the wheel): its scale so far.

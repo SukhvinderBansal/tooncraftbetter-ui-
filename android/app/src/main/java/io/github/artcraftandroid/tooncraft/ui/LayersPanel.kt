@@ -216,13 +216,19 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
             layerMenu = null
             return@let
         }
-        val groups = s.layerMenu(index.toUInt()).map { g -> g.map { it to layerActionLabel(it) } }
+        // the plugins' rows after the app's own
+        val groups: List<List<Pair<Any, String>>> = s.layerMenu(index.toUInt()).map { g -> g.map { it as Any to layerActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.LAYER)
         val row = Bounds(left, y - z.panelRow / 2f, z.panelWidth, z.panelRow)
         Menu(menuAt, PanelMenuKind.LAYER, row, groups, onClose = { layerMenu = null }) { action ->
             layerMenu = null
-            if (action == LayerAction.RENAME) {
+            if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
+                // run on the layer its menu is of
+                s.selectDrawingLayer(index.toUInt())
+                vm.plugins.runAction(action.key)
+                vm.pluginsChanged()
+            } else if (action == LayerAction.RENAME) {
                 renaming = index to layer.name
-            } else {
+            } else if (action is LayerAction) {
                 s.layerAction(index.toUInt(), action)
                 vm.changed()
             }

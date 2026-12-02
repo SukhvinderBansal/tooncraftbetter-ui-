@@ -556,14 +556,17 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.ROW_MENU -> {
                 val row = tl.rows.firstOrNull { it.index.toInt() == menuRow }
-                val groups = s.rowMenu(menuRow.toUInt()).map { g -> g.map { it to rowActionLabel(it) } }
+                val groups: List<List<Pair<Any, String>>> = s.rowMenu(menuRow.toUInt()).map { g -> g.map { it as Any to rowActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.ROW)
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
-                    if (action == RowAction.RENAME) {
+                    if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
+                        vm.plugins.runAction(action.key)
+                        vm.pluginsChanged()
+                    } else if (action == RowAction.RENAME) {
                         // a row's name, or the paper's at its place after the last row
                         val name = row?.name ?: tl.paperName.takeIf { menuRow == tl.paperIndex.toInt() }
                         if (name != null) renamingRow = menuRow to name
-                    } else {
+                    } else if (action is RowAction) {
                         s.rowAction(menuRow.toUInt(), action)
                         vm.changed()
                     }
@@ -595,11 +598,16 @@ fun EditorScreen(vm: CanvasViewModel) {
                 }
             }
             Popover.DRAWING_MENU -> {
-                val groups = s.drawingMenu().map { g -> g.map { it to drawingActionLabel(it) } }
+                val groups: List<List<Pair<Any, String>>> = s.drawingMenu().map { g -> g.map { it as Any to drawingActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.DRAWING)
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
                     popover = null
-                    s.drawingAction(action)
-                    vm.changed()
+                    if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
+                        vm.plugins.runAction(action.key)
+                        vm.pluginsChanged()
+                    } else if (action is io.github.artcraftandroid.tooncraft.core.DrawingAction) {
+                        s.drawingAction(action)
+                        vm.changed()
+                    }
                 }
             }
             Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }

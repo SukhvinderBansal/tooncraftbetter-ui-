@@ -500,3 +500,35 @@ fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
             });
     });
 }
+
+/// A row of an app menu with the plugins' rows after its own: the app's action, or the plugins'
+/// row at a place in the list [`with_plugin_rows`] gave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick<A: Copy> {
+    App(A),
+    Plugin(usize),
+}
+
+/// The app's menu `groups` (labelled by `label`) with the rows plugins put in `place` after them, a
+/// group of their own; and those rows, to run the one picked.
+pub fn with_plugin_rows<A: Copy>(
+    session: &Session,
+    groups: Vec<Vec<A>>,
+    label: impl Fn(A) -> String,
+    place: PluginPlace,
+) -> (Vec<Vec<(Pick<A>, String)>>, Vec<tooncraft_core::plugins::PluginAction>) {
+    let mut out: Vec<Vec<(Pick<A>, String)>> =
+        groups.into_iter().map(|g| g.into_iter().map(|a| (Pick::App(a), label(a))).collect()).collect();
+    let extra = session.plugins().map(|p| p.actions_in(place)).unwrap_or_default();
+    if !extra.is_empty() {
+        out.push(extra.iter().enumerate().map(|(i, a)| (Pick::Plugin(i), a.label.clone())).collect());
+    }
+    (out, extra)
+}
+
+/// The plugins' row `at` of `extra` picked: what it runs, run.
+pub fn run_pick(session: &Session, extra: &[tooncraft_core::plugins::PluginAction], at: usize) {
+    if let (Some(plugins), Some(action)) = (session.plugins(), extra.get(at)) {
+        plugins.run_action(action.key.clone());
+    }
+}

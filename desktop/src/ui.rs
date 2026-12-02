@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::{self, Theme};
+use tooncraft_core::plugins::PluginPlace;
 use tooncraft_core::projects::ProjectsColours;
 use tooncraft_core::{Phase, PointerEvent, PointerKind, Session, Tool};
 
@@ -1389,13 +1390,16 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
         }
         Popover::RowMenu => {
             let row = tl.rows.iter().find(|r| r.index as usize == state.menu_row);
-            let groups: Vec<Vec<_>> = session
-                .row_menu(state.menu_row as u32)
-                .into_iter()
-                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::row_action_label(a))).collect())
-                .collect();
+            let app = session.row_menu(state.menu_row as u32);
+            let (groups, extra) =
+                crate::plugins_ui::with_plugin_rows(session, app, tooncraft_core::row_action_label, PluginPlace::Row);
             let (picked, r) = crate::popovers::menu_above(ui, "row menu", state.popover_anchor, 230.0, &groups);
-            if let Some(action) = picked {
+            if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
+                state.popover = None;
+                crate::plugins_ui::run_pick(session, &extra, at);
+                return;
+            }
+            if let Some(crate::plugins_ui::Pick::App(action)) = picked {
                 state.popover = None;
                 if action == tooncraft_core::RowAction::Rename {
                     // a row's name, or the paper's at its place after the last row
@@ -1445,16 +1449,26 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             r
         }
         Popover::DrawingMenu => {
-            let groups: Vec<Vec<_>> = session
-                .drawing_menu()
-                .into_iter()
-                .map(|g| g.into_iter().map(|a| (a, tooncraft_core::drawing_action_label(a))).collect())
-                .collect();
+            let app = session.drawing_menu();
+            let (groups, extra) = crate::plugins_ui::with_plugin_rows(
+                session,
+                app,
+                tooncraft_core::drawing_action_label,
+                PluginPlace::Drawing,
+            );
             let (picked, r) = crate::popovers::menu_above(ui, "drawing menu", state.popover_anchor, 230.0, &groups);
-            if let Some(action) = picked {
-                state.popover = None;
-                session.drawing_action(action);
-                return;
+            match picked {
+                Some(crate::plugins_ui::Pick::App(action)) => {
+                    state.popover = None;
+                    session.drawing_action(action);
+                    return;
+                }
+                Some(crate::plugins_ui::Pick::Plugin(at)) => {
+                    state.popover = None;
+                    crate::plugins_ui::run_pick(session, &extra, at);
+                    return;
+                }
+                None => {}
             }
             r
         }

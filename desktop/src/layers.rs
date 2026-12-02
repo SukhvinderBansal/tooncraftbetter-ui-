@@ -401,18 +401,26 @@ fn menu_height(groups: usize, rows: usize) -> f32 {
 }
 
 fn layer_menu(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect, index: usize, y: f32) {
-    let groups: Vec<Vec<(LayerAction, String)>> = session
-        .layer_menu(index as u32)
-        .into_iter()
-        .map(|g| g.into_iter().map(|a| (a, layer_action_label(a))).collect())
-        .collect();
+    // the plugins' rows after the app's own
+    let (groups, extra) = crate::plugins_ui::with_plugin_rows(
+        session,
+        session.layer_menu(index as u32),
+        layer_action_label,
+        tooncraft_core::plugins::PluginPlace::Layer,
+    );
     let rows = groups.iter().map(Vec::len).sum();
     let row = Rect::from_min_size(
         pos2(panel.left(), y - chrome::PANEL_ROW / 2.0),
         vec2(chrome::PANEL_WIDTH, chrome::PANEL_ROW),
     );
     let (p, card) = menu_card(ui, session, chrome::PanelMenuKind::Layer, row, menu_height(groups.len(), rows));
-    if let Some(action) = menu_rows(ui, &p, card, &groups, "layer action") {
+    let picked = menu_rows(ui, &p, card, &groups, "layer action");
+    if let Some(crate::plugins_ui::Pick::Plugin(at)) = picked {
+        state.layer_menu = None;
+        // run on the layer its menu is of
+        session.select_drawing_layer(index as u32);
+        crate::plugins_ui::run_pick(session, &extra, at);
+    } else if let Some(crate::plugins_ui::Pick::App(action)) = picked {
         state.layer_menu = None;
         if action == LayerAction::Rename {
             let layers = session.drawing_layers();

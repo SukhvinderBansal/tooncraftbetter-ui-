@@ -372,3 +372,9 @@ fun pluginMenuRows(vm: CanvasViewModel): List<Pair<String, () -> Unit>> {
     val filters = plugins.filters().map { f -> "${f.label}…" to { plugins.openFilter(f.key); Unit } }
     return items + filters
 }
+
+/** The rows plugins put in an app menu's [place], a group of their own after the app's (none: no group). */
+fun pluginGroup(vm: CanvasViewModel, place: PluginPlace): List<List<Pair<Any, String>>> {
+    val extra = vm.plugins.actionsIn(place)
+    return if (extra.isEmpty()) emptyList() else listOf(extra.map { it as Any to it.label })
+}

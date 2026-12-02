@@ -379,17 +379,20 @@ impl SymbolPictures {
     }
 
     /// Whether frame `n`, laid out for a layer of the shown clip, fits the frames' budget with
-    /// those of this pass before it (`taken`: counted as shown whatever it takes, it shows
-    /// already); counted when it does (a frame two layers show, once).
-    fn frame_fits(&mut self, n: &Nested, taken: bool) -> bool {
+    /// those of this pass before it, the frames inside it counted too (the GPU makes them before
+    /// it); `taken`: counted whatever it takes, it shows already. Counted when it fits (a frame
+    /// two layers show, or two frames hold, once).
+    fn frame_fits(&mut self, n: &Arc<Nested>, taken: bool) -> bool {
         if self.frames_counted.contains(&n.key) {
             return true;
         }
-        let bytes = u64::from(n.area.width()) * u64::from(n.area.height()) * 4;
+        let new: Vec<Arc<Nested>> =
+            n.in_order().into_iter().filter(|f| !self.frames_counted.contains(&f.key)).collect();
+        let bytes: u64 = new.iter().map(|f| u64::from(f.area.width()) * u64::from(f.area.height()) * 4).sum();
         let fits = self.frames_budget.is_none_or(|most| self.frames_taken + bytes <= most);
         if fits || taken {
             self.frames_taken += bytes;
-            self.frames_counted.insert(n.key);
+            self.frames_counted.extend(new.iter().map(|f| f.key));
         }
         fits
     }
@@ -2105,9 +2108,9 @@ mod tests {
         assert!(m.is_some_and(|m| Arc::ptr_eq(&m, &n)));
     }
 
-    /// With a frames' budget smaller than the shown symbol's frame takes on the GPU, the symbol
-    /// layer is drawn on the processor as without the GPU (its picture made, no layout), the same
-    /// pixels; with room for it, laid out.
+    /// With a frames' budget smaller than the shown symbol's frames take on the GPU (its own and
+    /// those inside it), the symbol layer is drawn on the processor as without the GPU (its
+    /// picture made, no layout), the same pixels; with room for them, laid out.
     #[test]
     fn a_symbol_past_the_frames_budget_is_drawn_on_the_processor() {
         let p = rig();
@@ -2130,7 +2133,13 @@ mod tests {
         let (l, taken) = laid(1 << 20);
         let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
         assert!(l.pixels.is_undrawn());
-        assert_eq!(taken, u64::from(n.area.width()) * u64::from(n.area.height()) * 4);
+        // (its own frame and the one inside it)
+        let frames = n.in_order();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(
+            taken,
+            frames.iter().map(|f| u64::from(f.area.width()) * u64::from(f.area.height()) * 4).sum::<u64>()
+        );
     }
 
     /// A point looked up in a symbol's frame laid out gives the picture's pixel under it where

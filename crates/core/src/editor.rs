@@ -5382,6 +5382,9 @@ fn ghost_layers<'a>(
 mod brush_size_tests;
 
 #[cfg(test)]
+mod stock_brush_timing_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

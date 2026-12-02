@@ -136,6 +136,19 @@ impl Look {
         }
     }
 
+    /// How far across (pixels, before the stamp's aspect) a stamp of `radius` read from a picture can
+    /// lay anything from its middle, along its turned axes: its square's half side, and the half
+    /// pixel of its drawn size that `cell` fades past it; none for the exact round (it lays a disc,
+    /// [`Look::reach`] holds it). See [`Ready::span`].
+    fn square_reach(&self, radius: f32, cell: Option<&crate::brush::atlas::ShapeCell>) -> Option<f32> {
+        if self.shape.is_none() && cell.is_none() {
+            return None;
+        }
+        let n = cell.map_or(0.0, |c| c.size() as f32);
+        let past = if n > 0.0 { 1.0 / n } else { 0.0 };
+        Some(radius.max(1e-4) * (1.0 + past))
+    }
+
     /// The shape drawn at `dab`'s whole-pixel size, for [`Look::coverage`] (none for a stamp
     /// without anti-aliasing, or one as large as its picture: read from the picture; a smooth round
     /// from [`ROUND_DRAWN_MOST`] across is worked out, its edge where the drawn one's would be).
@@ -250,9 +263,12 @@ pub struct StrokePaint {
     keep_alpha: bool,
     /// A wet brush's stroke: the picture as it paints it, and its wet mix.
     wet: Option<Box<(Raster, WetMix)>>,
-    /// Each stamp works out every pixel it reaches, those at its cap too (a test's yardstick:
-    /// they come out the same).
+    /// Each stamp works out every pixel of the box it is laid in, those at its cap and those past its
+    /// turned square too (a test's yardstick: they come out the same).
     every_pixel: bool,
+    /// Its stamps are laid by this thread alone, whatever their pixels (a test's yardstick: shared
+    /// among threads they come out the same).
+    alone: bool,
     /// The tiles whose coverage changed since they were last worked out on the layer, and those
     /// where the layer shows stamps laid for showing only (see [`StrokePaint::show_instead`]).
     changed_tiles: Vec<bool>,
@@ -295,6 +311,7 @@ impl StrokePaint {
             keep_alpha: false,
             wet,
             every_pixel: false,
+            alone: false,
             changed_tiles: vec![false; tiles],
             shown_tiles: Vec::new(),
         }
@@ -305,6 +322,13 @@ impl StrokePaint {
     #[cfg(test)]
     fn working_out_every_pixel(mut self) -> StrokePaint {
         self.every_pixel = true;
+        self
+    }
+
+    /// The stroke with its stamps laid by this thread alone (see [`StrokePaint::alone`]).
+    #[cfg(test)]
+    fn laying_alone(mut self) -> StrokePaint {
+        self.alone = true;
         self
     }
 
@@ -384,8 +408,8 @@ impl StrokePaint {
         let bounds = self.before.bounds();
         let (cols, _) = self.before.grid();
         let base = [self.colour.r, self.colour.g, self.colour.b];
-        let every_pixel = self.every_pixel;
-        let mut changed = IRect::EMPTY;
+        // the stamps that can lay something, each made ready once
+        let mut ready = Vec::with_capacity(dabs.len());
         for dab in dabs {
             if !(dab.x.is_finite()
                 && dab.y.is_finite()
@@ -404,81 +428,75 @@ impl StrokePaint {
             if area.is_empty() {
                 continue;
             }
-            // the stamp's own colour
-            let colour = dab.colour.map_or(base, |c| [c.r, c.g, c.b]);
-            let (sin, cos) = dab.angle.sin_cos();
-            let grain = look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0);
             let cell = look.cell(dab);
-            let cap = dab.opacity.clamp(0.0, 1.0);
-            let flow = dab.flow.max(0.0);
-            for (tx, ty) in self.before.tiles_in(area) {
-                let index = (ty * cols + tx) as usize;
-                let mask = match (&mut self.second, dab.second) {
-                    (Some((m, _, _)), true) => m.get_mut(index),
-                    _ => self.mask.get_mut(index),
-                };
-                let Some(slot) = mask else { continue };
-                let mask = slot.get_or_insert_with(|| vec![0.0; MASK_LEN].into_boxed_slice());
-                let mut colours = match (&mut self.colours, dab.second) {
-                    (Some(c), false) => {
-                        c.get_mut(index).map(|s| s.get_or_insert_with(|| vec![base; MASK_LEN].into_boxed_slice()))
-                    }
-                    _ => None,
-                };
-                let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
-                let part = area.intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
-                // (the pixels this stamp changes: a big brush's stamps mostly fall where the stroke
-                // is at their cap already, which they leave as it is)
-                let mut laid = IRect::EMPTY;
-                for y in part.y0..part.y1 {
-                    let py = y as f32 + 0.5;
-                    let dy = py - dab.y;
-                    let row = ((y - oy) as u32 * TILE) as usize;
-                    for x in part.x0..part.x1 {
-                        // at the cap already: nothing this stamp adds changes it
-                        if !every_pixel && mask.get(row + (x - ox) as usize).is_some_and(|m| *m >= cap) {
-                            continue;
-                        }
-                        let px = x as f32 + 0.5;
-                        let dx = px - dab.x;
-                        let mut c = look.coverage(dab, cell.as_deref(), cos, sin, dx, dy);
-                        if c <= 0.0 {
-                            continue;
-                        }
-                        // faded across its turn, its grain bitten in, its edge bled
-                        c = dab.gradated(c, ((dx * cos + dy * sin) / dab.radius.max(1e-4) + 1.0) / 2.0);
-                        if let Some(g) = grain {
-                            let (gx, gy) = look.stamp_grain_point(g, dab, (cos, sin), px, py);
-                            let gv = look.grain_at(g, gx, gy);
-                            c = blend::grain(look.grain_blend, c, gv, dab.grain_depth);
-                        }
-                        c = dab.bled(c);
-                        // laid over what the stroke has, held to the stamp's cap unless already past it
-                        let add = (c * flow).min(1.0);
-                        let i = row + (x - ox) as usize;
-                        let Some(m) = mask.get_mut(i) else { continue };
-                        let was = *m;
-                        let now = (add + was * (1.0 - add)).min(was.max(cap));
-                        if add <= 0.0 || now <= was {
-                            continue;
-                        }
-                        *m = now;
-                        laid = laid.union(IRect::new(x, y, x + 1, y + 1));
-                        if let Some(cs) = colours.as_mut().and_then(|t| t.get_mut(i)) {
-                            let k = (*m - was) / m.max(1e-6);
-                            for (o, n) in cs.iter_mut().zip(colour) {
-                                *o += (n - *o) * k;
-                            }
-                        }
-                    }
-                }
-                if !laid.is_empty()
-                    && let Some(c) = self.changed_tiles.get_mut(index)
-                {
-                    *c = true;
-                }
-                changed = changed.union(laid);
+            ready.push(Ready {
+                dab: *dab,
+                look,
+                area,
+                // the stamp's own colour
+                colour: dab.colour.map_or(base, |c| [c.r, c.g, c.b]),
+                turn: dab.angle.sin_cos(),
+                grain: look.grain.filter(|_| !look.grain_per_stroke && dab.grain_depth > 0.0),
+                square: look.square_reach(dab.radius, cell.as_deref()),
+                cell,
+                cap: dab.opacity.clamp(0.0, 1.0),
+                flow: dab.flow.max(0.0),
+            });
+        }
+        // each tile the stamps reach, with the stamps reaching it in their order: a pixel takes its
+        // stamps in the same order however the tiles are shared out, so the mask comes out the same
+        let mut reached: Vec<(usize, u32)> = Vec::new();
+        for (k, r) in ready.iter().enumerate() {
+            reached.extend(self.before.tiles_in(r.area).map(|(tx, ty)| ((ty * cols + tx) as usize, k as u32)));
+        }
+        reached.sort_by_key(|&(index, _)| index);
+        let mut tiles: Vec<TileWork> = Vec::new();
+        for (index, k) in reached {
+            match tiles.last_mut() {
+                Some(t) if t.index == index => t.stamps.push(k),
+                _ => tiles.push(TileWork::new(index, cols, k)),
             }
+        }
+        // their masks (and colours) taken out of the stroke while they are laid, made where first
+        // reached
+        for t in &mut tiles {
+            let seconds = t.stamps.iter().any(|&k| ready.get(k as usize).is_some_and(|r| r.dab.second));
+            let firsts = t.stamps.iter().any(|&k| ready.get(k as usize).is_some_and(|r| !r.dab.second));
+            let fresh = || Some(vec![0.0; MASK_LEN].into_boxed_slice());
+            if firsts {
+                t.mask = self.mask.get_mut(t.index).map(|s| s.take().or_else(fresh)).unwrap_or_default();
+                t.colours = self
+                    .colours
+                    .as_mut()
+                    .and_then(|c| c.get_mut(t.index))
+                    .map(|s| s.take().unwrap_or_else(|| vec![base; MASK_LEN].into_boxed_slice()));
+            }
+            if seconds && let Some((m, _, _)) = self.second.as_mut() {
+                t.second = m.get_mut(t.index).map(|s| s.take().or_else(fresh)).unwrap_or_default();
+            }
+        }
+        let tiles = lay_tiles(tiles, &ready, self.every_pixel, self.alone);
+        let mut changed = IRect::EMPTY;
+        for t in tiles {
+            if let (Some(m), Some(slot)) = (t.mask, self.mask.get_mut(t.index)) {
+                *slot = Some(m);
+            }
+            if let (Some(m), Some((second, _, _))) = (t.second, self.second.as_mut())
+                && let Some(slot) = second.get_mut(t.index)
+            {
+                *slot = Some(m);
+            }
+            if let (Some(c), Some(colours)) = (t.colours, self.colours.as_mut())
+                && let Some(slot) = colours.get_mut(t.index)
+            {
+                *slot = Some(c);
+            }
+            if !t.laid.is_empty()
+                && let Some(c) = self.changed_tiles.get_mut(t.index)
+            {
+                *c = true;
+            }
+            changed = changed.union(t.laid);
         }
         self.touched = self.touched.union(changed);
         changed
@@ -678,22 +696,21 @@ impl StrokePaint {
             return;
         }
         let (cols, _) = self.before.grid();
-        let stroke = [self.colour.r, self.colour.g, self.colour.b];
-        let alpha = self.colour.a;
-        let grain = self.look.grain.filter(|_| self.look.grain_per_stroke && self.look.depth > 0.0);
+        // the tiles worked out pixel by pixel; the rest put back as they were before the stroke
+        let mut work: Vec<(u32, u32, Option<std::sync::Arc<crate::raster::Tile>>)> = Vec::new();
         for (tx, ty) in tiles {
             if let Some(c) = self.changed_tiles.get_mut((ty * cols + tx) as usize) {
                 *c = false;
             }
             let index = (ty * cols + tx) as usize;
-            let Some(mask) = self.mask.get(index).and_then(Option::as_ref) else {
+            if self.mask.get(index).and_then(Option::as_ref).is_none() {
                 target.set_tile(tx, ty, self.before.tile(tx, ty));
                 continue;
-            };
+            }
             // the selection's coverage here (none: the stroke leaves this tile as it was)
             let clip = match &self.clip {
                 Some(c) => match c.tile(tx, ty) {
-                    Some(t) => Some(t.clone()),
+                    Some(t) => Some(t),
                     None => {
                         target.set_tile(tx, ty, self.before.tile(tx, ty));
                         continue;
@@ -701,42 +718,74 @@ impl StrokePaint {
                 },
                 None => None,
             };
-            let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
-            let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
-            let before = self.before.tile(tx, ty);
             // a locked transparency keeps a clear tile clear
-            if self.keep_alpha && before.is_none() {
+            if self.keep_alpha && self.before.tile(tx, ty).is_none() {
                 target.set_tile(tx, ty, None);
                 continue;
             }
-            let Some(tile) = target.tile_mut(tx, ty) else { continue };
-            let px = tile.px.as_chunks_mut::<4>().0.iter_mut();
-            let was = before.as_ref().map(|t| t.px.as_chunks::<4>().0.iter());
-            let mut was = was.into_iter().flatten();
-            let (ox, oy) = ((tx * TILE) as f32, (ty * TILE) as f32);
-            for (i, (out, m)) in px.zip(mask.iter()).enumerate() {
-                let b = was.next().map_or([0.0; 4], p_f32);
-                let mut cov = *m;
-                if let Some((m2, mode)) = second {
-                    let m2 = m2.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
-                    cov = blend::dual(mode, cov, m2);
+            work.push((tx, ty, clip));
+        }
+        // worked out in place; by several threads, each tile into a picture of its own put in after,
+        // when there are enough of them
+        if sharing(work.len(), work.len() >= SHARED_TILES) <= 1 {
+            for (tx, ty, clip) in &work {
+                if let Some(tile) = target.tile_mut(*tx, *ty) {
+                    self.worked_out(*tx, *ty, clip.as_deref(), &mut tile.px);
                 }
-                if let Some(g) = grain
-                    && cov > 0.0
-                {
-                    let (x, y) = (ox + (i as u32 % TILE) as f32 + 0.5, oy + (i as u32 / TILE) as f32 + 0.5);
-                    let gv = self.look.grain_at(g, x, y);
-                    cov = blend::grain(self.look.grain_blend, cov, gv, self.look.depth);
-                }
-                if let Some(c) = &clip {
-                    let m = c.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
-                    cov = cov.min(m);
-                }
-                let colour = colours.and_then(|c| c.get(i)).copied().unwrap_or(stroke);
-                let v = self.composite(b, colour, alpha * cov * self.strength);
-                for (o, v) in out.iter_mut().zip(v) {
-                    *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-                }
+            }
+            return;
+        }
+        let this = &*self;
+        let made: Vec<Box<[u8]>> = shared_out(&work, SHARED_TILES, |(tx, ty, clip)| {
+            let mut px = vec![0u8; crate::raster::TILE_BYTES].into_boxed_slice();
+            this.worked_out(*tx, *ty, clip.as_deref(), &mut px);
+            px
+        });
+        for ((tx, ty, _), px) in work.iter().zip(made) {
+            if let Some(tile) = target.tile_mut(*tx, *ty) {
+                tile.px.copy_from_slice(&px);
+            }
+        }
+    }
+
+    /// Tile (`tx`, `ty`) of the layer worked out into `out` (its pixels) from its picture before the
+    /// stroke and its coverage, held to the selection's `clip` there.
+    fn worked_out(&self, tx: u32, ty: u32, clip: Option<&crate::raster::Tile>, out: &mut [u8]) {
+        let (cols, _) = self.before.grid();
+        let index = (ty * cols + tx) as usize;
+        let Some(mask) = self.mask.get(index).and_then(Option::as_ref) else { return };
+        let stroke = [self.colour.r, self.colour.g, self.colour.b];
+        let alpha = self.colour.a;
+        let grain = self.look.grain.filter(|_| self.look.grain_per_stroke && self.look.depth > 0.0);
+        let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
+        let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
+        let before = self.before.tile(tx, ty);
+        let px = out.as_chunks_mut::<4>().0.iter_mut();
+        let was = before.as_ref().map(|t| t.px.as_chunks::<4>().0.iter());
+        let mut was = was.into_iter().flatten();
+        let (ox, oy) = ((tx * TILE) as f32, (ty * TILE) as f32);
+        for (i, (out, m)) in px.zip(mask.iter()).enumerate() {
+            let b = was.next().map_or([0.0; 4], p_f32);
+            let mut cov = *m;
+            if let Some((m2, mode)) = second {
+                let m2 = m2.and_then(|t| t.get(i)).copied().unwrap_or(0.0);
+                cov = blend::dual(mode, cov, m2);
+            }
+            if let Some(g) = grain
+                && cov > 0.0
+            {
+                let (x, y) = (ox + (i as u32 % TILE) as f32 + 0.5, oy + (i as u32 / TILE) as f32 + 0.5);
+                let gv = self.look.grain_at(g, x, y);
+                cov = blend::grain(self.look.grain_blend, cov, gv, self.look.depth);
+            }
+            if let Some(c) = clip {
+                let m = c.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
+                cov = cov.min(m);
+            }
+            let colour = colours.and_then(|c| c.get(i)).copied().unwrap_or(stroke);
+            let v = self.composite(b, colour, alpha * cov * self.strength);
+            for (o, v) in out.iter_mut().zip(v) {
+                *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -828,6 +877,245 @@ impl StrokePaint {
         }
         [out[0], out[1], out[2], ba]
     }
+}
+
+/// A stamp made ready to lay: its look, the pixels it can reach, its colour, its turn (sine,
+/// cosine), its grain, its shape drawn at its size, its cap and flow.
+struct Ready {
+    dab: Dab,
+    look: Look,
+    area: IRect,
+    colour: [f32; 3],
+    turn: (f32, f32),
+    grain: Option<&'static BrushTexture>,
+    cell: Option<std::sync::Arc<crate::brush::atlas::ShapeCell>>,
+    /// A stamp read from a picture: how far along its turned axes it can lay anything (see
+    /// [`Look::square_reach`]).
+    square: Option<f32>,
+    cap: f32,
+    flow: f32,
+}
+
+impl Ready {
+    /// The pixels of row `y` (`x0..x1`) the stamp can lay anything on: a stamp read from a picture
+    /// lays nothing past its turned square (and the half pixel its drawing fades past it), however
+    /// large the box round it that it is laid in; with a pixel to spare each side. Pixels past it
+    /// are left as they would be (their coverage is none).
+    fn span(&self, y: i32, x0: i32, x1: i32) -> (i32, i32) {
+        let Some(reach) = self.square else { return (x0, x1) };
+        let dab = &self.dab;
+        let (sin, cos) = self.turn;
+        let dy = y as f32 + 0.5 - dab.y;
+        let aspect = dab.aspect.clamp(1e-3, 1.0);
+        // |dx·cos + dy·sin| within the reach across, |−dx·sin + dy·cos| within it times the aspect
+        // down (a little over, for rounding)
+        let (mut lo, mut hi) = (f32::NEG_INFINITY, f32::INFINITY);
+        for (a, b, limit) in [(cos, dy * sin, reach), (-sin, dy * cos, reach * aspect)] {
+            let limit = limit * (1.0 + 1e-4) + 0.01;
+            if a.abs() < 1e-6 {
+                if b.abs() > limit {
+                    return (x0, x0);
+                }
+                continue;
+            }
+            let (p, q) = ((-limit - b) / a, (limit - b) / a);
+            lo = lo.max(p.min(q));
+            hi = hi.min(p.max(q));
+        }
+        if lo.is_nan() || hi.is_nan() || lo > hi {
+            return (x0, x0);
+        }
+        // pixel x's middle is x + 0.5: dx = x + 0.5 − the stamp's x
+        let first = if lo.is_finite() { (dab.x + lo - 0.5).floor() as i32 - 1 } else { x0 };
+        let last = if hi.is_finite() { (dab.x + hi - 0.5).ceil() as i32 + 2 } else { x1 };
+        (first.clamp(x0, x1), last.clamp(x0, x1))
+    }
+}
+
+/// One tile's share of a batch of stamps: its masks and colours (taken out of the stroke while they
+/// are laid), the stamps reaching it in their order (indices into the batch's [`Ready`] stamps), and
+/// the pixels they changed.
+struct TileWork {
+    index: usize,
+    /// Its top left pixel.
+    origin: (i32, i32),
+    mask: Option<Box<[f32]>>,
+    second: Option<Box<[f32]>>,
+    colours: Option<Box<[[f32; 3]]>>,
+    stamps: Vec<u32>,
+    laid: IRect,
+}
+
+impl TileWork {
+    fn new(index: usize, cols: u32, first: u32) -> TileWork {
+        let (tx, ty) = (index as u32 % cols.max(1), index as u32 / cols.max(1));
+        TileWork {
+            index,
+            origin: ((tx * TILE) as i32, (ty * TILE) as i32),
+            mask: None,
+            second: None,
+            colours: None,
+            stamps: vec![first],
+            laid: IRect::EMPTY,
+        }
+    }
+
+    /// How many pixels its stamps reach in it.
+    fn reach(&self, ready: &[Ready]) -> usize {
+        let (ox, oy) = self.origin;
+        let tile = IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32);
+        let reach = |k: &u32| {
+            ready.get(*k as usize).map_or(0, |r| {
+                let part = r.area.intersect(tile);
+                part.width() as usize * part.height() as usize
+            })
+        };
+        self.stamps.iter().map(reach).sum()
+    }
+}
+
+/// A batch of stamps reaching this many pixels or more (each reached by one stamp counted once) is
+/// laid by several threads, each taking whole tiles: below it, starting them costs more than they
+/// save.
+const SHARED_FROM: usize = 128 * 1024;
+/// The most threads a batch is shared among.
+const MOST_THREADS: usize = 8;
+
+/// How many threads share `items` things to do, when there are `from` or more (and the device has
+/// the cores): one otherwise.
+fn sharing(items: usize, from: bool) -> usize {
+    if !from || items < 2 {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(MOST_THREADS).min(items)
+}
+
+/// Runs `job(k)` for each `k` below `count` on `threads` threads (this one among them), each
+/// taking the next `k` as it comes free (a phone's slower cores take fewer).
+fn each_shared(count: usize, threads: usize, job: impl Fn(usize) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k >= count {
+                break;
+            }
+            job(k);
+        }
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        work();
+        // (joined here: a thread that failed leaves what it held as it was)
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+}
+
+/// Lays each tile's stamps (see [`TileWork`]), the tiles shared among threads when there are enough
+/// pixels to make it worth starting them (never when `alone`); the tiles come back in their order.
+fn lay_tiles(mut tiles: Vec<TileWork>, ready: &[Ready], every_pixel: bool, alone: bool) -> Vec<TileWork> {
+    let pixels: usize = tiles.iter().map(|t| t.reach(ready)).sum();
+    let threads = sharing(tiles.len(), !alone && pixels >= SHARED_FROM);
+    if threads <= 1 {
+        for t in &mut tiles {
+            lay_tile(t, ready, every_pixel);
+        }
+        return tiles;
+    }
+    let slots: Vec<std::sync::Mutex<&mut TileWork>> = tiles.iter_mut().map(std::sync::Mutex::new).collect();
+    each_shared(slots.len(), threads, |k| {
+        if let Some(Ok(mut t)) = slots.get(k).map(|s| s.lock()) {
+            lay_tile(&mut t, ready, every_pixel);
+        }
+    });
+    drop(slots);
+    tiles
+}
+
+/// Lays `tile`'s stamps on its masks, in their order: each pixel takes a stamp's flow toward the
+/// stamp's cap (pixels at the cap already, and those past a stamp's turned square, are left, unless
+/// `every_pixel`), its colour where the stroke keeps colours.
+fn lay_tile(tile: &mut TileWork, ready: &[Ready], every_pixel: bool) {
+    let (ox, oy) = tile.origin;
+    let rect = IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32);
+    for &k in &tile.stamps {
+        let Some(r) = ready.get(k as usize) else { continue };
+        let dab = &r.dab;
+        let (look, (sin, cos), cap, flow, colour) = (r.look, r.turn, r.cap, r.flow, r.colour);
+        let mask = if dab.second { tile.second.as_deref_mut() } else { tile.mask.as_deref_mut() };
+        let Some(mask) = mask else { continue };
+        let mut colours = if dab.second { None } else { tile.colours.as_deref_mut() };
+        let part = r.area.intersect(rect);
+        // (the pixels this stamp changes: a big brush's stamps mostly fall where the stroke is at
+        // their cap already, which they leave as it is)
+        let mut laid = IRect::EMPTY;
+        for y in part.y0..part.y1 {
+            let py = y as f32 + 0.5;
+            let dy = py - dab.y;
+            let row = ((y - oy) as u32 * TILE) as usize;
+            let (x0, x1) = if every_pixel { (part.x0, part.x1) } else { r.span(y, part.x0, part.x1) };
+            for x in x0..x1 {
+                // at the cap already: nothing this stamp adds changes it
+                if !every_pixel && mask.get(row + (x - ox) as usize).is_some_and(|m| *m >= cap) {
+                    continue;
+                }
+                let px = x as f32 + 0.5;
+                let dx = px - dab.x;
+                let mut c = look.coverage(dab, r.cell.as_deref(), cos, sin, dx, dy);
+                if c <= 0.0 {
+                    continue;
+                }
+                // faded across its turn, its grain bitten in, its edge bled
+                c = dab.gradated(c, ((dx * cos + dy * sin) / dab.radius.max(1e-4) + 1.0) / 2.0);
+                if let Some(g) = r.grain {
+                    let (gx, gy) = look.stamp_grain_point(g, dab, (cos, sin), px, py);
+                    let gv = look.grain_at(g, gx, gy);
+                    c = blend::grain(look.grain_blend, c, gv, dab.grain_depth);
+                }
+                c = dab.bled(c);
+                // laid over what the stroke has, held to the stamp's cap unless already past it
+                let add = (c * flow).min(1.0);
+                let i = row + (x - ox) as usize;
+                let Some(m) = mask.get_mut(i) else { continue };
+                let was = *m;
+                let now = (add + was * (1.0 - add)).min(was.max(cap));
+                if add <= 0.0 || now <= was {
+                    continue;
+                }
+                *m = now;
+                laid = laid.union(IRect::new(x, y, x + 1, y + 1));
+                if let Some(cs) = colours.as_mut().and_then(|t| t.get_mut(i)) {
+                    let k = (*m - was) / m.max(1e-6);
+                    for (o, n) in cs.iter_mut().zip(colour) {
+                        *o += (n - *o) * k;
+                    }
+                }
+            }
+        }
+        tile.laid = tile.laid.union(laid);
+    }
+}
+
+/// Tiles worked out onto the layer by several threads from this many on (each tile's pixels its own).
+const SHARED_TILES: usize = 12;
+
+/// `make` of each of `items`, in their order: by several threads, each taking the next item as it
+/// comes free, when there are `from` items or more (and the device has the cores).
+fn shared_out<I: Sync, T: Send>(items: &[I], from: usize, make: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    let threads = sharing(items.len(), items.len() >= from);
+    if threads <= 1 {
+        return items.iter().map(&make).collect();
+    }
+    let slots: Vec<std::sync::Mutex<Option<T>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    each_shared(items.len(), threads, |k| {
+        if let (Some(i), Some(Ok(mut slot))) = (items.get(k), slots.get(k).map(|s| s.lock())) {
+            *slot = Some(make(i));
+        }
+    });
+    // (an item a failed thread held: made here)
+    items.iter().zip(slots).map(|(i, slot)| slot.into_inner().ok().flatten().unwrap_or_else(|| make(i))).collect()
 }
 
 /// The closed outline through `path` (non-zero winding) laid on one row of pixels: `row` takes, for
@@ -934,6 +1222,74 @@ mod tests {
             // taken away: the stroke alone
             quick.apply(&mut a, shown);
             assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "flow {flow}, opacity {opacity}");
+        }
+    }
+
+    /// Big stamps laid by several threads, each taking whole tiles, each row only as far as the
+    /// stamp's turned square reaches, come out exactly as one thread working out every pixel of
+    /// every stamp's box lays them: a textured brush with a grain, colour jitter and a second brush,
+    /// its stamps 260 across a few pixels apart and turning, several to a call, with its reach ahead
+    /// shown; the layer the same to the byte. (Squashed by tilt too.)
+    #[test]
+    fn stamps_shared_among_threads_lay_what_one_thread_lays() {
+        let second = BrushSettings { shape: textures::WAX_BLOB.into(), ..BrushSettings::new_brush() };
+        let textured = BrushSettings {
+            shape: textures::CHALK_SCRUB.into(),
+            grain: textures::SKETCH_PAPER.into(),
+            hue_jitter: 1.0,
+            dual: Some(Box::new(second)),
+            ..BrushSettings::new_brush()
+        };
+        let inverted =
+            BrushSettings { shape: textures::DRY_SCRUB.into(), shape_inverted: true, ..BrushSettings::new_brush() };
+        let hard =
+            BrushSettings { shape: textures::WAX_STICK.into(), anti_aliasing: false, ..BrushSettings::new_brush() };
+        // the smooth round, read from its drawn picture under 32 pixels across
+        let round = BrushSettings::new_brush();
+        let colour = Rgba::from_rgb_hex(0x3080F0);
+        let mut before = Raster::new(900, 600);
+        let mut under = StrokePaint::round(&before, Rgba::from_rgb_hex(0x20A040), 1.0, PaintMode::Paint);
+        let r = under.add_dabs(&[dab(400.0, 300.0, 120.0)]);
+        under.apply(&mut before, r);
+        for (name, brush, radius) in [
+            ("textured", &textured, 130.0),
+            ("textured small", &textured, 7.3),
+            ("inverted", &inverted, 90.0),
+            ("hard", &hard, 60.0),
+            ("round small", &round, 11.6),
+        ] {
+            let mut shared = StrokePaint::new(&before, colour, 0.9, brush, PaintMode::Paint);
+            let mut alone = shared.clone().laying_alone().working_out_every_pixel();
+            let (mut a, mut b) = (before.clone(), before.clone());
+            let (mut shown_a, mut shown_b) = (IRect::EMPTY, IRect::EMPTY);
+            let stamp = |t: f32, second: bool| Dab {
+                flow: 0.4,
+                opacity: 0.9,
+                angle: 0.3 * t,
+                aspect: if (t as u32).is_multiple_of(3) { 0.45 } else { 1.0 },
+                grain_depth: 0.7,
+                grain_movement: 0.5,
+                second: second && brush.dual.is_some(),
+                colour: Some(Rgba::from_rgb_hex(if (t as u32).is_multiple_of(2) { 0xF04020 } else { 0x2040F0 })),
+                ..dab(200.0 + 0.04 * radius * t + 0.37, 250.0 + 0.015 * radius * t + 0.81, radius)
+            };
+            let mut parts = 0;
+            for k in 0..20 {
+                let dabs: Vec<Dab> =
+                    (0..6).flat_map(|j| [stamp((k * 6 + j) as f32, false), stamp((k * 6 + j) as f32, true)]).collect();
+                parts += dabs.len();
+                let r = shared.add_dabs(&dabs);
+                shared.apply_changed(&mut a, r);
+                let r = alone.add_dabs(&dabs);
+                alone.apply_changed(&mut b, r);
+                let ahead = [stamp((k * 6 + 7) as f32, false), stamp((k * 6 + 8) as f32, false)];
+                shown_a = shared.show_instead(&ahead, &mut a, shown_a);
+                shown_b = alone.show_instead(&ahead, &mut b, shown_b);
+                assert_eq!(shown_a, shown_b, "{name}: call {k}");
+                assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "{name}: call {k}");
+            }
+            assert!(parts > 100 && shared.touched() == alone.touched(), "{name}");
+            assert!(a.read_rect(a.bounds()) != before.read_rect(before.bounds()), "{name}: it painted");
         }
     }
 

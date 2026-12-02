@@ -54,7 +54,7 @@ private fun Modifier.quietTap(onTap: () -> Unit): Modifier = clickable(interacti
 
 /** Words on a card, wrapping, in the interface font. */
 @Composable
-private fun Words(text: String, size: Float, colour: Color, weight: FontWeight = FontWeight.Normal, modifier: Modifier = Modifier) {
+private fun Words(text: String, size: Float, colour: Color, modifier: Modifier = Modifier, weight: FontWeight = FontWeight.Normal) {
     Text(text, modifier, color = colour, fontSize = units(size), fontFamily = Look.family, fontWeight = weight)
 }
 
@@ -74,7 +74,7 @@ private fun Line() {
 private fun SwitchRow(label: String, on: Boolean, onSet: (Boolean) -> Unit) {
     val t = Look.theme
     Row(Modifier.fillMaxWidth().height(47.dp).quietTap { onSet(!on) }.padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), FontWeight.Medium) }
+        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
         Canvas(Modifier.size(51.dp, 31.dp)) {
             drawRoundRect(if (on) rgb(t.accent1) else rgb(t.toggleOff), cornerRadius = CornerRadius(size.height / 2))
             val x = if (on) size.width - size.height / 2 else size.height / 2
@@ -105,7 +105,7 @@ private fun SliderRow(label: String, least: Float, most: Float, step: Float, val
     val set by rememberUpdatedState(onSet)
     Box(Modifier.fillMaxWidth().height(63.dp)) {
         Box(Modifier.fillMaxWidth().height(46.dp).padding(horizontal = 11.25.dp), contentAlignment = Alignment.CenterStart) {
-            Words(label, 14f, rgb(t.settingsLabel), FontWeight.Medium)
+            Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium)
         }
         Box(Modifier.fillMaxWidth().height(42.5.dp).padding(horizontal = 11.25.dp), contentAlignment = Alignment.CenterEnd) {
             Words(text, 14f, rgb(t.settingsLabel))
@@ -153,7 +153,7 @@ private fun ColourRow(label: String, colour: UInt, onSet: (UInt) -> Unit) {
         }.padding(horizontal = 11.25.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), FontWeight.Medium) }
+        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
         Box(Modifier.size(28.dp).background(rgb(colour), CircleShape))
     }
 }
@@ -252,14 +252,14 @@ private fun PluginCard(vm: CanvasViewModel, plugin: PluginInfo, onRemove: () -> 
     val plugins = vm.plugins
     PageCard {
         Column(Modifier.fillMaxWidth().padding(start = 11.25.dp, end = 11.25.dp, top = 8.dp, bottom = 8.dp)) {
-            Words(plugin.name, 16f, rgb(t.settingsLabel), FontWeight.SemiBold)
+            Words(plugin.name, 16f, rgb(t.settingsLabel), weight = FontWeight.SemiBold)
             Words("Version ${plugin.version} · ${plugin.author}", 12f, rgb(t.secondaryLabel), modifier = Modifier.padding(top = 2.dp))
             Words(plugin.description, 14f, rgb(t.settingsLabel), modifier = Modifier.padding(top = 6.dp))
             Words(plugin.access, 12f, rgb(t.secondaryLabel), modifier = Modifier.padding(top = 6.dp))
             if (plugin.adds.isNotEmpty()) {
                 Words("Adds: " + plugin.adds.joinToString(", "), 12f, rgb(t.secondaryLabel), modifier = Modifier.padding(top = 2.dp))
             }
-            plugin.problem?.let { Words(it, 13f, Color(0xFFFF9F0A), FontWeight.Medium, Modifier.padding(top = 6.dp)) }
+            plugin.problem?.let { Words(it, 13f, Color(0xFFFF9F0A), Modifier.padding(top = 6.dp), weight = FontWeight.Medium) }
         }
         Line()
         SwitchRow("On", plugin.on) { on ->
@@ -310,7 +310,7 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
     Box(Modifier.offset(left.dp, top.dp).width(width.dp).popoverCard().blockTouches()) {
         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Words(panel.title, 20f, rgb(t.foreground), FontWeight.Bold) }
+                Box(Modifier.weight(1f)) { Words(panel.title, 20f, rgb(t.foreground), weight = FontWeight.Bold) }
                 Box(Modifier.quietTap {
                     plugins.closePanel()
                     vm.pluginsChanged()
@@ -331,12 +331,12 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
                             Modifier.fillMaxWidth().height(47.dp).quietTap { touch(((row.chosen.toInt() + 1) % row.options.size.coerceAtLeast(1)).toFloat()) }.padding(horizontal = 11.25.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), FontWeight.Medium) }
+                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
                             Words(row.options.getOrElse(row.chosen.toInt()) { "" }, 14f, rgb(t.accent1))
                         }
                         is PanelRow.Button -> ButtonRow(row.label) { touch(1f) }
                         is PanelRow.Colours -> Row(Modifier.fillMaxWidth().height(47.dp).padding(horizontal = 11.25.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), FontWeight.Medium) }
+                            Box(Modifier.weight(1f)) { Words(row.label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
                             row.colours.forEachIndexed { k, c ->
                                 val ring = row.chosen?.toInt() == k
                                 Box(

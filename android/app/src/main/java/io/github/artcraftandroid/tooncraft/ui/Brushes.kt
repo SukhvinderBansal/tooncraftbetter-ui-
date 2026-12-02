@@ -21,6 +21,7 @@ import io.github.artcraftandroid.tooncraft.core.BrushAction
 import io.github.artcraftandroid.tooncraft.core.ClipAddItem
 import io.github.artcraftandroid.tooncraft.core.clipAddLabel
 import io.github.artcraftandroid.tooncraft.core.librarySizes
+import io.github.artcraftandroid.tooncraft.core.sheetTabs
 import io.github.artcraftandroid.tooncraft.core.ToolPopover
 import io.github.artcraftandroid.tooncraft.core.besideSource
 import io.github.artcraftandroid.tooncraft.core.toolPopoverPlace
@@ -88,6 +89,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -946,8 +948,13 @@ private fun TexturesSheet(s: Session, vm: CanvasViewModel, kind: TextureKind, w:
         Canvas(Modifier.fillMaxSize().tap { addMenu = !addMenu }) { drawIcon(Icon.ADD, rgb(t.sheetLabel), rgb(t.background3)) }
     }
     LeftAt(30f, top + 48.5f, 200f, 40f) { T("Textures", Z.sheetTitleSize, rgb(t.foreground), FontWeight.Bold) }
+    // the tabs centred, or (a narrow screen) kept clear of the title
+    val titleMeasurer = rememberTextMeasurer()
+    val unitPx = androidx.compose.ui.platform.LocalDensity.current.density
+    val titleStyle = TextStyle(fontSize = units(Z.sheetTitleSize), fontFamily = Look.family, fontWeight = FontWeight.Bold)
+    val tabsAt = sheetTabs(w, 30f + titleMeasurer.measure("Textures", titleStyle).size.width / unitPx)
     Row(
-        Modifier.offset(Z.sheetSegmentsX.dp, (top + 57.5f).dp).size(Z.sheetSegmentsWidth.dp, 32.dp)
+        Modifier.offset(tabsAt.x.dp, (top + 57.5f).dp).size(tabsAt.width.dp, 32.dp)
             .background(BrushColours.segments, RoundedCornerShape(8.dp)).padding(2.dp),
     ) {
         listOf(TextureKind.SHAPE to "Shape", TextureKind.GRAIN to "Grain").forEach { (k, label) ->

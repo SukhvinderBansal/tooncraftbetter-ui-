@@ -96,6 +96,7 @@ import io.github.artcraftandroid.tooncraft.core.librarySorts
 import io.github.artcraftandroid.tooncraft.core.libraryTabLabel
 import io.github.artcraftandroid.tooncraft.core.libraryImportTypes
 import io.github.artcraftandroid.tooncraft.core.libraryTabs
+import io.github.artcraftandroid.tooncraft.core.sheetTabs
 import io.github.artcraftandroid.tooncraft.core.newFolderName
 import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
@@ -433,11 +434,16 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     } else {
         TextAt(z.titleX, titleMid, view.title, z.titleSize, titleColour, FontWeight.Bold, width = 170f)
     }
-    val segLeft = (w - lz.segmentsWidth) / 2f
+    // the tabs centred, or (a narrow screen) kept clear of the title as it reads
+    val titleMeasurer = rememberTextMeasurer()
+    val titleStyle = TextStyle(fontSize = units(z.titleSize), fontFamily = Look.family, fontWeight = FontWeight.Bold)
+    val titleWidth = (titleMeasurer.measure(view.title, titleStyle).size.width / density).coerceAtMost(170f)
+    val tabsAt = sheetTabs(w, (if (view.inFolder) z.backNameX else z.titleX) + titleWidth)
+    val segLeft = tabsAt.x
     val segTop = top + lz.segmentsTop
-    Box(Modifier.offset(segLeft.dp, segTop.dp).size(lz.segmentsWidth.dp, lz.segmentsHeight.dp).background(rgb(k.segments), RoundedCornerShape(z.segmentRadius.dp)))
+    Box(Modifier.offset(segLeft.dp, segTop.dp).size(tabsAt.width.dp, lz.segmentsHeight.dp).background(rgb(k.segments), RoundedCornerShape(z.segmentRadius.dp)))
     val tabs = libraryTabs()
-    val partW = lz.segmentsWidth / tabs.size.coerceAtLeast(1)
+    val partW = tabsAt.width / tabs.size.coerceAtLeast(1)
     val chosen = tabs.indexOf(view.tab).coerceAtLeast(0)
     tabs.forEachIndexed { i, tab ->
         val partX = segLeft + i * partW
@@ -455,7 +461,7 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
                             .background(rgb(k.segmentSelected), RoundedCornerShape((z.segmentRadius - z.segmentInset).dp)),
                     )
                 }
-                Text(libraryTabLabel(tab), color = rgb(Look.theme.text), fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(libraryTabLabel(tab), color = rgb(Look.theme.text), fontSize = units(z.segmentTextSize), fontFamily = Look.family, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

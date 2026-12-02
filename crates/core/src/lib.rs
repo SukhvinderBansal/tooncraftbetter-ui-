@@ -109,8 +109,8 @@ pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
 };
 pub use clips_api::{
-    ClipAddItem, LIBRARY_SIZES, LibrarySizes, clip_action_label, clip_add_label, clip_add_menu, library_sizes,
-    library_sorts, library_tab_label, library_tabs, new_folder_name,
+    ClipAddItem, LIBRARY_SIZES, LibrarySizes, SheetTabs, clip_action_label, clip_add_label, clip_add_menu,
+    library_sizes, library_sorts, library_tab_label, library_tabs, new_folder_name, sheet_tabs,
 };
 pub use colour_api::{ColourPickerView, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};

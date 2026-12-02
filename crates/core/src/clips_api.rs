@@ -104,6 +104,38 @@ pub fn library_sizes() -> LibrarySizes {
     LIBRARY_SIZES
 }
 
+/// How far a sheet's tabs keep from the end of its title, and from the sheet's right side.
+pub const TABS_TITLE_GAP: f32 = 14.0;
+pub const TABS_SIDE: f32 = 30.0;
+/// The narrowest the tabs get when the room beside the title runs out.
+pub const TABS_LEAST: f32 = 150.0;
+
+/// Where the tabs of a sheet with a title at its left (the Library's, the textures sheet's) lie.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct SheetTabs {
+    pub x: f32,
+    pub width: f32,
+}
+
+/// The tabs (343 wide when there is room) of a sheet `width` across whose title ends at `title_right`
+/// (from the sheet's left): centred while that leaves them 14 clear of the title; else 14 after the
+/// title, as wide as the room up to 30 from the right side allows; at the least 150 wide, then kept on
+/// the sheet even if they come nearer the title.
+#[uniffi::export]
+pub fn sheet_tabs(width: f32, title_right: f32) -> SheetTabs {
+    let fin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (width, title_right) = (fin(width), fin(title_right));
+    let full = LIBRARY_SIZES.segments_width;
+    let centred = (width - full) / 2.0;
+    let clear = title_right + TABS_TITLE_GAP;
+    if centred >= clear {
+        return SheetTabs { x: centred, width: full };
+    }
+    let w = (width - TABS_SIDE - clear).min(full).max(TABS_LEAST.min(full));
+    let x = clear.min(width - w).max(0.0);
+    SheetTabs { x, width: w }
+}
+
 #[uniffi::export]
 impl Session {
     /// The Library opens: on the tab it was left on, out of select mode, no search.
@@ -236,5 +268,31 @@ mod tests {
         // the segments sit centred on a 744 wide sheet as measured: 200.5 to 543.5
         let s = library_sizes();
         assert_eq!((744.0 - s.segments_width) / 2.0, 200.5);
+    }
+
+    #[test]
+    fn a_sheets_tabs_keep_clear_of_its_title_on_a_narrow_screen() {
+        // "Library" bold 34 at 30 ends near 142; the textures sheet's "Textures" near 165
+        let library = 142.0;
+        // the measured sheet: centred, 343 wide
+        assert_eq!(sheet_tabs(744.0, library), SheetTabs { x: 200.5, width: 343.0 });
+        assert_eq!(sheet_tabs(744.0, 165.0), SheetTabs { x: 200.5, width: 343.0 });
+        // the tester's phone upright (411 dp at the interface's 72 %: 571 across): centred they would
+        // start at 114, under the title ("Librai"); now 14 after it, still 343 wide (156 to 499, 72
+        // from the right side)
+        let phone = 411.0 / 0.72;
+        let t = sheet_tabs(phone, library);
+        assert_eq!(t, SheetTabs { x: 156.0, width: 343.0 });
+        assert!(t.x >= library + 14.0 && t.x + t.width <= phone - 30.0);
+        // the same phone at 100 %: 411 across: narrower, 14 after the title and 30 from the side
+        let t = sheet_tabs(411.0, library);
+        assert_eq!(t, SheetTabs { x: 156.0, width: 225.0 });
+        // narrower still: no narrower than 150, kept on the sheet
+        let t = sheet_tabs(300.0, library);
+        assert_eq!(t, SheetTabs { x: 150.0, width: 150.0 });
+        assert_eq!(sheet_tabs(100.0, library), SheetTabs { x: 0.0, width: 150.0 });
+        // a long folder name ending far right, and numbers that aren't any
+        assert_eq!(sheet_tabs(744.0, 400.0), SheetTabs { x: 414.0, width: 300.0 });
+        assert_eq!(sheet_tabs(f32::NAN, f32::INFINITY), SheetTabs { x: 0.0, width: 150.0 });
     }
 }

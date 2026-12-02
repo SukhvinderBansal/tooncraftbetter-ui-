@@ -185,7 +185,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
     let title_mid = top + pj::TITLE_MID;
     let title_colour = if view.drop_back { c(looks().title).gamma_multiply(view.drop_alpha) } else { c(looks().title) };
     st.back = None;
-    if view.in_folder {
+    let title_right = if view.in_folder {
         let chevron =
             Rect::from_center_size(pos2(screen.left() + pj::BACK_X + 10.0, title_mid + 2.5), vec2(50.0, 50.0));
         icons::draw_on(&p, chevron, Icon::Back, title_colour, c(looks().background));
@@ -204,6 +204,7 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             st.scroll = 0.0;
             st.renaming = None;
         }
+        name.right()
     } else {
         text(
             &p,
@@ -212,11 +213,14 @@ pub fn sheet(ui: &mut Ui, session: &Session, st: &mut ClipLibraryUi, screen: Rec
             &view.title,
             bold(pj::TITLE_SIZE),
             title_colour,
-        );
-    }
+        )
+        .right()
+    };
+    // centred, or (a narrow window) kept clear of the title
+    let tabs_at = tooncraft_core::sheet_tabs(screen.width(), title_right - screen.left());
     let seg = Rect::from_min_size(
-        pos2(screen.center().x - z.segments_width / 2.0, top + z.segments_top),
-        vec2(z.segments_width, z.segments_height),
+        pos2(screen.left() + tabs_at.x, top + z.segments_top),
+        vec2(tabs_at.width, z.segments_height),
     );
     p.rect_filled(seg, pj::SEGMENT_RADIUS, c(looks().segments));
     let tabs = tooncraft_core::library_tabs();

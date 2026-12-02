@@ -2038,6 +2038,13 @@ impl Session {
         })
     }
 
+    /// The folder (the app's cache) the undo history moves its oldest steps' pictures to when they
+    /// hold more than its share of memory, instead of letting those steps go: a folder of its own
+    /// for this run is made in it, and those earlier runs left there long ago removed.
+    pub fn set_undo_folder(&self, path: String) {
+        self.edit(|e| e.set_undo_folder(std::path::Path::new(&path)));
+    }
+
     /// A colour picker closed: the colour it ends on joins the recent colours.
     pub fn colour_picker_closed(&self) {
         self.with(|st| {

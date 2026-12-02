@@ -891,6 +891,40 @@ impl Project {
             .flat_map(|d| d.layers.iter())
     }
 
+    /// Changes every drawing layer's picture (the scenes' and the symbol clips') that `wants` picks;
+    /// the symbol list, and each symbol clip, reached to be changed only when one of its pictures
+    /// is picked (a clip shared with other copies of the project stays shared otherwise).
+    pub fn change_pictures(&mut self, wants: impl Fn(&Raster) -> bool, mut change: impl FnMut(&mut Raster)) {
+        let picks = |clip: &Clip| {
+            clip.layers
+                .iter()
+                .flat_map(|row| row.drawings.iter())
+                .flat_map(|d| d.layers.iter())
+                .any(|l| wants(&l.pixels))
+        };
+        let pictures = |clip: &mut Clip, change: &mut dyn FnMut(&mut Raster)| {
+            for row in &mut clip.layers {
+                for d in &mut row.drawings {
+                    for l in &mut d.layers {
+                        if wants(&l.pixels) {
+                            change(&mut l.pixels);
+                        }
+                    }
+                }
+            }
+        };
+        for clip in &mut self.scenes {
+            pictures(clip, &mut change);
+        }
+        if self.symbols.iter().any(|s| picks(&s.clip)) {
+            for s in self.symbols.iter_mut() {
+                if picks(&s.clip) {
+                    pictures(&mut s.clip, &mut change);
+                }
+            }
+        }
+    }
+
     /// The bytes of picture tiles this project holds that `later` (the same project after a change)
     /// doesn't: what keeping this one as an undo step costs beside `later`. A layer gone in `later`
     /// counts whole; pictures shared count once.
@@ -1233,6 +1267,43 @@ mod tests {
         later.scenes[0].layers[0].drawings[0].layers[0].pixels = cropped;
         later.scenes[0].layers[0].drawings[0].layers.truncate(1);
         assert_eq!(p.pixel_bytes_beyond(&later), 2 * tile);
+    }
+
+    #[test]
+    fn changing_pictures_reaches_only_the_symbol_clips_holding_one_picked() {
+        // two clips in the Library, each with a painted picture, shared by a copy of the project
+        let mut p = Project::new("p", 64, 64, 24);
+        for name in ["A", "B"] {
+            let mut row = p.new_animation_layer("Layer 1");
+            row.drawings[0].layers[0].pixels.tile_mut(0, 0).unwrap().px[0] = 9;
+            p.new_symbol(name, (64, 64), 24, vec![row]);
+        }
+        let picture = |p: &Project, k: usize| p.symbols[k].clip.layers[0].drawings[0].layers[0].pixels.stamp();
+        let (a, b) = (picture(&p, 0), picture(&p, 1));
+        assert_ne!(a, b);
+        let mut older = p.clone();
+        assert!(older.symbols.iter().zip(p.symbols.iter()).all(|(o, n)| o.clip.shares(&n.clip)));
+        // A's picture changed: A copied, B still the one clip both hold
+        let mut changed = 0;
+        older.change_pictures(
+            |r| r.stamp() == a,
+            |r| {
+                r.tile_mut(0, 0).unwrap().px[1] = 1;
+                changed += 1;
+            },
+        );
+        assert_eq!(changed, 1);
+        assert!(!older.symbols[0].clip.shares(&p.symbols[0].clip));
+        assert!(older.symbols[1].clip.shares(&p.symbols[1].clip));
+        assert_eq!(picture(&older, 1), b);
+        assert_ne!(picture(&older, 0), a);
+        // nothing picked: no clip reached
+        let other = p.clone();
+        let mut untouched = p.clone();
+        let mut reached = 0;
+        untouched.change_pictures(|_| false, |_| reached += 1);
+        assert_eq!(reached, 0);
+        assert!(untouched.symbols.iter().zip(other.symbols.iter()).all(|(o, n)| o.clip.shares(&n.clip)));
     }
 
     fn square_path() -> PathArt {

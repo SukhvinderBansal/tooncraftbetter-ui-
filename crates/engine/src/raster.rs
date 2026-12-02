@@ -10,6 +10,10 @@
 //! Unpacked, its pixels count against the budget of [`crate::unpack`], which lets go of them again
 //! (the least recently drawn first) when the pictures unpacked take more than it.
 //!
+//! An undo step's pictures can be moved out of memory into files of their own (see
+//! [`Raster::stored`]): kept packed the same way, read back from the file when next wanted, the file
+//! removed when the last copy of the picture goes.
+//!
 //! Most of a picture's tiles lie on the canvas, but some may lie past it (a moved selection
 //! dropped past the page, a file's picture reaching past it): those are kept apart, by their
 //! column and row (see [`Beyond`]), within [`Raster::reach`]. What only works on the canvas (a
@@ -205,6 +209,8 @@ enum Source {
     File(PackedSource),
     /// Drawn when wanted (a vector layer's art: see [`Raster::drawn`]).
     Drawn(Draw),
+    /// A picture container in a file of its own (see [`Raster::stored`]).
+    Stored(Stored),
 }
 
 impl std::fmt::Debug for Source {
@@ -212,8 +218,52 @@ impl std::fmt::Debug for Source {
         match self {
             Source::File(s) => s.fmt(f),
             Source::Drawn(_) => f.write_str("Drawn"),
+            Source::Stored(s) => s.fmt(f),
         }
     }
+}
+
+/// A picture's pixels moved out of memory into a file of their own: the file, its size, and where
+/// its container's area lands (as a file's picture's: its colours in the file's order). The file is
+/// removed when the last copy of the picture goes.
+#[derive(Debug)]
+struct Stored {
+    path: std::path::PathBuf,
+    bytes: u64,
+    at: (i32, i32),
+    area: (u32, u32),
+}
+
+impl Drop for Stored {
+    fn drop(&mut self) {
+        STORED.fetch_sub(self.bytes, Ordering::Relaxed);
+        // (gone already, with the cache: nothing to do)
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The bytes of the files pictures were moved out of memory into, still kept.
+static STORED: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the files pictures were moved out of memory into, still kept (see
+/// [`Raster::stored`]).
+pub fn stored_bytes() -> u64 {
+    STORED.load(Ordering::Relaxed)
+}
+
+/// How many pictures moved out of memory couldn't be read back (their files gone).
+static STORED_LOST: AtomicU64 = AtomicU64::new(0);
+
+/// How many pictures moved out of memory couldn't be read back (their files gone): they read clear.
+pub fn stored_lost() -> u64 {
+    STORED_LOST.load(Ordering::Relaxed)
+}
+
+/// Whether a container's area of `area` with its top left at `at` reaches past a canvas of `size`.
+fn reaches_past_canvas(at: (i32, i32), area: (u32, u32), size: (u32, u32)) -> bool {
+    let (w, h) = (i64::from(area.0), i64::from(area.1));
+    let (x, y) = (i64::from(at.0), i64::from(at.1));
+    x < 0 || y < 0 || x + w > i64::from(size.0) || y + h > i64::from(size.1)
 }
 
 /// A picture still packed (or drawn when wanted): its tiles while unpacked (shared by every copy
@@ -302,9 +352,10 @@ impl Packed {
         let mut reaches_past = false;
         if let Source::File(s) = &source {
             crate::unpack::packed_made(s.bytes.len() as u64);
-            let (w, h) = (i64::from(s.area.0), i64::from(s.area.1));
-            let (x, y) = (i64::from(s.at.0), i64::from(s.at.1));
-            reaches_past = x < 0 || y < 0 || x + w > i64::from(size.0) || y + h > i64::from(size.1);
+            reaches_past = reaches_past_canvas(s.at, s.area, size);
+        }
+        if let Source::Stored(s) = &source {
+            reaches_past = reaches_past_canvas(s.at, s.area, size);
         }
         Packed {
             tiles: Mutex::new(None),
@@ -352,8 +403,20 @@ impl Packed {
     /// Its pixels unpacked into tiles (with those past the canvas): clear when damaged, none when
     /// the system refused the memory.
     fn unpacked_tiles(&self) -> Option<(Tiles, Option<Beyond>)> {
-        let source = match &self.source {
-            Source::File(s) => s,
+        let read;
+        let (bytes, at, area) = match &self.source {
+            Source::File(s) => (s.bytes.as_slice(), s.at, s.area),
+            Source::Stored(s) => {
+                read = match std::fs::read(&s.path) {
+                    Ok(b) => b,
+                    // the file lost (the system cleared the cache): it reads clear
+                    Err(_) => {
+                        STORED_LOST.fetch_add(1, Ordering::Relaxed);
+                        return Some((Raster::new(self.size.0, self.size.1).tiles, None));
+                    }
+                };
+                (read.as_slice(), s.at, s.area)
+            }
             Source::Drawn(draw) => {
                 let mut r = draw(self.size.0, self.size.1);
                 if (r.width, r.height) != self.size {
@@ -368,15 +431,15 @@ impl Packed {
             }
         };
         let mut r = Raster::new(self.size.0, self.size.1);
-        let (x, y) = source.at;
-        let t = match crate::texture::decode_checked(&source.bytes) {
+        let (x, y) = at;
+        let t = match crate::texture::decode_checked(bytes) {
             Ok(t) => t,
             Err(crate::texture::Undecoded::NoMemory) => return None,
             // (damaged: it unpacks clear, its bytes kept)
             Err(crate::texture::Undecoded::Damaged) => return Some((r.tiles, None)),
         };
         let (w, h) = (u32::from(t.width), u32::from(t.height));
-        let (aw, ah) = (source.area.0.min(w), source.area.1.min(h));
+        let (aw, ah) = (area.0.min(w), area.1.min(h));
         let mut px = t.pixels;
         for p in px.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
@@ -440,6 +503,7 @@ impl Packed {
         }
         let (w, h) = match &self.source {
             Source::File(s) => s.area,
+            Source::Stored(s) => s.area,
             Source::Drawn(_) => self.size,
         };
         u64::from(w) * u64::from(h) * 4
@@ -449,7 +513,8 @@ impl Packed {
     pub fn packed_bytes(&self) -> u64 {
         match &self.source {
             Source::File(s) => s.bytes.len() as u64,
-            Source::Drawn(_) => 0,
+            // (its bytes are in the file)
+            Source::Drawn(_) | Source::Stored(_) => 0,
         }
     }
 }
@@ -597,6 +662,42 @@ impl Raster {
         r.stamp = next_version();
         r.clear = Arc::new(OnceLock::from(false));
         r
+    }
+
+    /// The same picture, its pixels written to the file at `path` (made; removed when the last copy
+    /// of the picture goes) and let go of from memory, read back from the file when next wanted:
+    /// an undo step's pictures moved out of memory. Its stamp is kept. A picture with nothing
+    /// painted, or still packed, comes back as it is.
+    pub fn stored(&self, path: &std::path::Path) -> std::io::Result<Raster> {
+        if self.packed.is_some() {
+            return Ok(self.clone());
+        }
+        let Some((at, mut px)) = self.cropped() else { return Ok(self.clone()) };
+        // in the file's colour order, as a file's picture is
+        for p in px.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        let too_large = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "picture too large to store");
+        let width = u16::try_from(at.width()).map_err(|_| too_large())?;
+        let height = u16::try_from(at.height()).map_err(|_| too_large())?;
+        let container =
+            crate::texture::encode(&crate::texture::Texture { width, height, pixels: px }).ok_or_else(too_large)?;
+        std::fs::write(path, &container)?;
+        let bytes = container.len() as u64;
+        STORED.fetch_add(bytes, Ordering::Relaxed);
+        let stored = Stored { path: path.to_owned(), bytes, at: (at.x0, at.y0), area: (at.width(), at.height()) };
+        let mut r = self.clone();
+        r.packed = Some(Arc::new(Packed::new(Source::Stored(stored), (r.width, r.height))));
+        r.tiles = clear_tiles(r.cols, r.rows);
+        r.beyond = None;
+        r.clear = Arc::new(OnceLock::from(false));
+        Ok(r)
+    }
+
+    /// Whether its pixels were moved out of memory into a file of their own (see
+    /// [`Raster::stored`]), and haven't been read back.
+    pub fn is_stored(&self) -> bool {
+        self.packed.as_ref().is_some_and(|p| matches!(p.source, Source::Stored(_)) && !p.is_unpacked())
     }
 
     /// Its tiles (unpacked now when it was still packed).
@@ -849,11 +950,10 @@ impl Raster {
     pub fn known_bounds(&self) -> IRect {
         match self.packed.as_ref().filter(|p| !p.is_unpacked()) {
             Some(p) => match &p.source {
-                Source::File(s) => {
-                    let (x, y) = (i64::from(s.at.0), i64::from(s.at.1));
+                Source::File(PackedSource { at, area, .. }) | Source::Stored(Stored { at, area, .. }) => {
+                    let (x, y) = (i64::from(at.0), i64::from(at.1));
                     let clamp = |v: i64| v.clamp(-(1 << 24), 1 << 24) as i32;
-                    let r =
-                        IRect::new(clamp(x), clamp(y), clamp(x + i64::from(s.area.0)), clamp(y + i64::from(s.area.1)));
+                    let r = IRect::new(clamp(x), clamp(y), clamp(x + i64::from(area.0)), clamp(y + i64::from(area.1)));
                     r.intersect(if p.reaches_past { self.reach() } else { self.bounds() })
                 }
                 Source::Drawn(_) if p.reaches_past => self.reach(),
@@ -1234,6 +1334,45 @@ impl Raster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_moved_to_a_file_reads_back_the_same_and_its_file_goes_with_its_last_copy() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-stored-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("1.dvtx");
+        // 300 × 200 with a band of colours, some of it past the canvas
+        let mut r = Raster::new(300, 200);
+        let band: Vec<u8> = (0..120 * 40).flat_map(|i| [(i % 251) as u8, (i % 7 * 30) as u8, 90, 255]).collect();
+        r.paste_any(220, 30, 120, 40, &band);
+        r.paste(10, 150, 120, 40, &band);
+        assert!(r.has_beyond());
+        let reach = r.reach();
+        let before = r.read_rect_any(reach);
+        let held = r.painted_bytes();
+        let files = stored_bytes();
+        let s = r.stored(&path).unwrap();
+        // packed: nothing held in memory, the file far smaller than the tiles, the stamp kept
+        assert!(s.is_stored() && path.exists());
+        assert_eq!(s.painted_bytes(), 0);
+        let written = std::fs::metadata(&path).unwrap().len();
+        assert!(written * 2 < held, "{written} against {held}");
+        assert!(stored_bytes() >= files + written);
+        assert_eq!(s.stamp(), r.stamp());
+        // read back: every pixel the same, on and past the canvas
+        let copy = s.clone();
+        assert_eq!(copy.read_rect_any(reach), before);
+        assert!(!copy.is_stored());
+        // the file stays while a copy holds it; goes with the last
+        drop(s);
+        assert!(path.exists());
+        drop(copy);
+        assert!(!path.exists());
+        // nothing painted, or still packed: as it was, no file
+        let blank = Raster::new(50, 50);
+        assert!(!blank.stored(&dir.join("2.dvtx")).unwrap().is_stored());
+        assert!(!dir.join("2.dvtx").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The quick rounding gives what rounding half away from nothing and keeping within 0 to 255
     /// does: every value from a quarter to 300, those round the halves and the ends, odd ones.

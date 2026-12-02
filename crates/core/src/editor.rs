@@ -84,6 +84,7 @@ pub mod text_edit;
 pub(crate) mod timeline_drag;
 pub mod tool_banner;
 pub(crate) mod transform;
+mod undo_store;
 pub mod vector;
 mod vector_smudge;
 pub mod video;
@@ -231,6 +232,10 @@ pub const UNDO_STEPS: usize = 100;
 /// whole 4096² layer (a fill, a clear, a merge) held 6.4 GB.
 pub const UNDO_BYTES_MOST: u64 = 1 << 30;
 pub const UNDO_BYTES_LEAST: u64 = 256 << 20;
+
+/// The most bytes of files the undo history's pictures moved out of memory may take (past it the
+/// oldest steps are let go of, as without a folder for them).
+pub const UNDO_STORED_MOST: u64 = 4 << 30;
 
 /// The undo history's budget on a device of `total` bytes of memory (none known: the most): an
 /// eighth of it, within [`UNDO_BYTES_LEAST`]..[`UNDO_BYTES_MOST`].
@@ -657,6 +662,9 @@ pub struct Editor {
     effects_budget: u64,
     /// The steps the budget has let go of (for the log).
     undo_dropped: u64,
+    /// Where the undo history moves its oldest steps' pictures when it holds more than its budget
+    /// (none: they are let go of).
+    undo_store: Option<undo_store::UndoStore>,
     scene: usize,
     frame: u32,
     layer: usize,
@@ -1003,6 +1011,7 @@ impl Editor {
             undo_budget: undo_budget_for(memory),
             effects_budget: kept_effects_budget_for(memory),
             undo_dropped: 0,
+            undo_store: None,
             scene: 0,
             frame: 1,
             layer: 0,
@@ -1267,8 +1276,8 @@ impl Editor {
         self.bound_history();
     }
 
-    /// Lets go of the oldest undo steps while their pictures hold more than the budget.
-    fn bound_history(&mut self) {
+    /// How many of the oldest undo steps lie past the budget (the newest always kept).
+    fn steps_past_budget(&self) -> usize {
         let steps = self.history.undo_steps();
         let mut total = 0u64;
         let mut keep = 0;
@@ -1279,8 +1288,22 @@ impl Editor {
             total = total.saturating_add(s.held);
             keep += 1;
         }
-        let gone = steps.len() - keep;
+        steps.len() - keep
+    }
+
+    /// While the undo history's pictures hold more than its budget: the oldest steps' pictures
+    /// moved out of memory into files (when it has a folder for them, with room), else those steps
+    /// let go of.
+    fn bound_history(&mut self) {
+        let past = self.steps_past_budget();
+        if past == 0 {
+            return;
+        }
+        self.store_oldest_steps(past);
+        let gone = self.steps_past_budget();
         if gone > 0 {
+            let steps = self.history.undo_steps();
+            let keep = steps.len() - gone;
             self.history.forget_oldest(gone);
             if self.undo_dropped == 0 {
                 log::info!(

@@ -544,6 +544,8 @@ impl ApplicationHandler for App {
         let session = Session::new();
         session.set_brush_folder(brushes_folder().to_string_lossy().into_owned());
         session.set_palette_folder(palettes_folder().to_string_lossy().into_owned());
+        // the undo history's oldest pictures, moved out of memory past its share
+        session.set_undo_folder(std::env::temp_dir().join("tooncraft-undo").to_string_lossy().into_owned());
         session.set_settings_folder(settings_folder().to_string_lossy().into_owned());
         // the plugins, kept beside the settings, woken through the event loop
         let plugins = tooncraft_core::plugins::Plugins::new(plugins_folder().to_string_lossy().into_owned());

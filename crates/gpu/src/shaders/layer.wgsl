@@ -59,10 +59,15 @@ fn fs_layer_blend(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let under = textureLoad(backdrop_tex, vec2<i32>(floor(p.xy)), 0);
     if (params.mode.w > 0.5) {
         let s = placed_bytes(p.xy + params.area.xy);
-        let laid = lay_bytes(bytes_of(under), s, params.opacity.x, u32(params.mode.x), params.mode.w > 1.5);
+        let laid = lay_bytes(bytes_of(under), s, params.opacity.x, u32(params.mode.x), params.mode.w > 1.5, zero());
         return laid / 255.0;
     }
     return blend_onto(under, layer_colour(p), u32(params.mode.x));
+}
+
+// 0, from what no compiler can know is (a layer's `opacity.w` is always 0): see `apart`.
+fn zero() -> u32 {
+    return bitcast<u32>(params.opacity.w);
 }
 
 // The layer's pixel at q (its pixels) as bytes.
@@ -81,8 +86,13 @@ fn placed_bytes(at: vec2<f32>) -> vec4<f32> {
     if (params.back_move.z < 0.5) {
         return fetch_bytes(vec2<i32>(floor(at)));
     }
+    // (each product rounded, then the sums, as the processor does them)
     let m = params.back;
-    let q = vec2<f32>(m.x * at.x + m.z * at.y + params.back_move.x, m.y * at.x + m.w * at.y + params.back_move.y);
+    let z = zero();
+    let q = vec2<f32>(
+        (apart1(m.x * at.x, z) + apart1(m.z * at.y, z)) + params.back_move.x,
+        (apart1(m.y * at.x, z) + apart1(m.w * at.y, z)) + params.back_move.y,
+    );
     if (params.back_move.w > 0.5) {
         return fetch_bytes(vec2<i32>(floor(q)));
     }
@@ -94,9 +104,9 @@ fn placed_bytes(at: vec2<f32>) -> vec4<f32> {
     let b = fetch_bytes(i + vec2<i32>(1, 0));
     let c = fetch_bytes(i + vec2<i32>(0, 1));
     let d = fetch_bytes(i + vec2<i32>(1, 1));
-    let top = a + (b - a) * t.x;
-    let bottom = c + (d - c) * t.x;
-    let v = top + (bottom - top) * t.y;
+    let top = a + apart((b - a) * t.x, z);
+    let bottom = c + apart((d - c) * t.x, z);
+    let v = top + apart((bottom - top) * t.y, z);
     return select(vec4<f32>(0.0), round_bytes(v), v.a > 0.0);
 }
 

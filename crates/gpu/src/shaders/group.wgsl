@@ -79,7 +79,9 @@ fn fs_group_blend(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let q = vec2<i32>(floor(p.xy));
     if (params.mode.w > 0.5) {
         let under = bytes_of(textureLoad(backdrop_tex, q, 0));
-        return lay_bytes(under, group_bytes(q), 1.0, u32(params.mode.x), params.mode.w > 1.5) / 255.0;
+        // (a group's `mode.y` is always 0: see `apart`)
+        let z = bitcast<u32>(params.mode.y);
+        return lay_bytes(under, group_bytes(q), 1.0, u32(params.mode.x), params.mode.w > 1.5, z) / 255.0;
     }
     return blend_onto(textureLoad(backdrop_tex, q, 0), group_colour(q), u32(params.mode.x));
 }

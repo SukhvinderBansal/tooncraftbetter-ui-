@@ -13,11 +13,23 @@ fn round_bytes(v: vec4<f32>) -> vec4<f32> {
     return clamp(select(w, w + vec4<f32>(1.0), v - w >= vec4<f32>(0.5)), vec4<f32>(0.0), vec4<f32>(255.0));
 }
 
+// `v` as it is (`z` is always 0), passed where no compiler can see through: a product passed
+// through it is rounded on its own, never fused with the sum it goes into (the processor rounds
+// each step).
+fn apart(v: vec4<f32>, z: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(bitcast<vec4<u32>>(v) ^ vec4<u32>(z));
+}
+
+fn apart1(v: f32, z: u32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(v) ^ z);
+}
+
 // Picture `s` (bytes) laid onto `d` (bytes) at opacity `o` with mode `m` by the processor's sums,
 // in bytes: nothing laid where `s` has no coverage (in a group, with the normal mode, only where it
 // has nothing at all), an opaque pixel at full strength its own, else each channel the upper's at
 // the opacity and the lower's at what the upper leaves; another mode's sums on colours (0 to 1).
-fn lay_bytes(d: vec4<f32>, s: vec4<f32>, o: f32, m: u32, in_group: bool) -> vec4<f32> {
+// `z` is 0 (see [`apart`]).
+fn lay_bytes(d: vec4<f32>, s: vec4<f32>, o: f32, m: u32, in_group: bool, z: u32) -> vec4<f32> {
     let nothing = select(s.a <= 0.0, all(s <= vec4<f32>(0.0)), in_group && m == 0u);
     if (nothing) {
         return d;
@@ -28,8 +40,8 @@ fn lay_bytes(d: vec4<f32>, s: vec4<f32>, o: f32, m: u32, in_group: bool) -> vec4
     if (s.a >= 255.0 && o >= 1.0) {
         return s;
     }
-    let keep = 1.0 - s.a / 255.0 * o;
-    return round_bytes(s * o + d * keep);
+    let keep = 1.0 - apart1(s.a / 255.0 * o, z);
+    return round_bytes(apart(s * o, z) + apart(d * keep, z));
 }
 
 fn luma(c: vec3<f32>) -> f32 {

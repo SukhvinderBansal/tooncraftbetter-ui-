@@ -551,7 +551,8 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
 struct LayerParams {
     tint: [f32; 4],
     /// The opacity, 1 to draw the paper in place of a layer (and 1 when it fills everything), and (a
-    /// group) 1 to keep it where its mask isn't and 1 when it has a mask.
+    /// group) 1 to keep it where its mask isn't and 1 when it has a mask; a layer's last always 0
+    /// (the shaders keep products apart from sums with it, the processor's way).
     opacity: [f32; 4],
     /// The map back from the canvas into the layer's pixels (a, b, c, d) and (e, f, moved,
     /// nearest).
@@ -559,8 +560,8 @@ struct LayerParams {
     back_move: [f32; 4],
     /// The composite's corner on the canvas, and the page's width and height.
     area: [f32; 4],
-    /// The blend mode's number, the corner of the picture's texture in its pixels, and 1 for the
-    /// processor's sums (see [`Exact`]).
+    /// The blend mode's number, the corner of the picture's texture in its pixels (a group's always
+    /// 0, used as the layer's last opacity is), and 1 for the processor's sums (see [`Exact`]).
     mode: [f32; 4],
     /// Where a picture placed with the processor's sums may lay anything (the part of the target
     /// its painted tiles cover, placed: what placing it on the processor reaches).

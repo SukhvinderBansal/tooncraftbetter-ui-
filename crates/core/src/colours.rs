@@ -163,8 +163,181 @@ const VALUES_END: f32 = 458.0;
 /// gradient slider shows: all of [`GRADIENT_SHIFT`] at the content's top, nothing at the page's end.
 #[uniffi::export]
 pub fn values_shift(y: f32) -> f32 {
-    let k = if y.is_finite() { ((VALUES_END - y) / (VALUES_END - TOP)).clamp(0.0, 1.0) } else { 0.0 };
+    shift_before(y, VALUES_END)
+}
+
+/// [`values_shift`] for the picker as it is laid out (`floating`: the floating panel's Values page,
+/// which ends higher).
+#[uniffi::export]
+pub fn colour_values_shift(floating: bool, y: f32) -> f32 {
+    shift_before(y, if floating { compact_values().end } else { VALUES_END })
+}
+
+fn shift_before(y: f32, end: f32) -> f32 {
+    let k = if y.is_finite() { ((end - y) / (end - TOP)).clamp(0.0, 1.0) } else { 0.0 };
     GRADIENT_SHIFT * k
+}
+
+// ---- the floating panel ----
+
+/// The colour picker dragged off its button by its top floats as a panel of its own, this wide and
+/// tall: no arrow, its own place, a close button at its top right; it stays while the canvas is
+/// drawn on (a press outside it goes to what lies there) until it is closed or the colour button
+/// is tapped again.
+pub const FLOATING_WIDTH: f32 = 300.0;
+pub const FLOATING_HEIGHT: f32 = 400.0;
+/// The grabber at the card's top middle (both as a popover and floating): its size, top and
+/// corners.
+pub const GRABBER_WIDTH: f32 = 40.0;
+pub const GRABBER_HEIGHT: f32 = 6.0;
+pub const GRABBER_TOP: f32 = 6.5;
+pub const GRABBER_RADIUS: f32 = 3.0;
+/// Where a drag that floats (or moves) the card may start: no lower than this from its top and no
+/// further than this either side of its middle.
+pub const GRAB_ZONE_DEPTH: f32 = 30.0;
+pub const GRAB_ZONE_HALF: f32 = 100.0;
+/// How far a press in the grab zone moves before the card follows it.
+pub const GRAB_SLOP: f32 = 4.0;
+/// The floating panel's close button: its side, its right edge in from the card's and its middle
+/// below the card's top.
+pub const CLOSE_SIZE: f32 = 20.0;
+pub const CLOSE_RIGHT: f32 = 12.0;
+pub const CLOSE_MID: f32 = 30.0;
+/// The Values page on the floating panel: one group of sliders at a time (Hue, Saturation and
+/// Brightness, or Red, Green and Blue) under a two-way switch (`HSB | RGB`, this tall), then the
+/// hexadecimal field, spread evenly between margins this deep at the content's top and bottom.
+pub const SELECTOR_HEIGHT: f32 = 32.0;
+pub const COMPACT_MARGIN: f32 = 8.0;
+/// The switch's labels, in order (the first, HSB, chosen at first).
+pub const SELECTOR_LABELS: [&str; 2] = ["HSB", "RGB"];
+
+/// The floating Values page's places, from the card's top: the switch's top, each shown slider's
+/// label middle and track top, the hexadecimal field's top, and where the page ends (its last
+/// track's bottom).
+struct CompactValues {
+    selector_top: f32,
+    label_mid: [f32; 3],
+    track_top: [f32; 3],
+    hex_top: f32,
+    end: f32,
+}
+
+fn compact_values() -> CompactValues {
+    // a group of three sliders as the popover lays its first three, from its first label's top
+    let [l0, l1, l2, ..] = VALUE_LABEL_MID;
+    let [t0, t1, t2, ..] = VALUE_TRACK_TOP;
+    let group = t2 + TRACK - TOP;
+    // the content between the swatches and the tab bar, less the margins
+    let (top, bottom) = (TOP + COMPACT_MARGIN, FLOATING_HEIGHT - LIST_CLIP_BOTTOM - COMPACT_MARGIN);
+    let gap = ((bottom - top - SELECTOR_HEIGHT - group - HEX_HEIGHT) / 2.0).max(0.0);
+    let group_top = top + SELECTOR_HEIGHT + gap;
+    let at = |y: f32| group_top + (y - TOP);
+    CompactValues {
+        selector_top: top,
+        label_mid: [at(l0), at(l1), at(l2)],
+        track_top: [at(t0), at(t1), at(t2)],
+        hex_top: group_top + group + gap,
+        end: group_top + group,
+    }
+}
+
+/// A floating panel's place on the screen and its size (interface units).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PanelFrame {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The colour picker's card as a panel: whether it floats and where, and a drag on its top under
+/// way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Panel {
+    /// Its top left on the screen while it floats (as last dragged: perhaps past the screen's
+    /// edge while a drag goes on; kept inside once it ends).
+    origin: Option<(f32, f32)>,
+    drag: Option<PanelDrag>,
+}
+
+/// A press on the card's grab zone: where it went down on the screen, the card's top left then,
+/// and whether it has moved far enough to carry the card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelDrag {
+    start: (f32, f32),
+    card: (f32, f32),
+    moving: bool,
+}
+
+impl Panel {
+    /// Whether the card floats.
+    pub fn floating(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    /// A press on the card, whose top left is at `card` on a screen `screen` big, at `at` (screen
+    /// units): going down in the grab zone (the top [`GRAB_ZONE_DEPTH`] of the card, within
+    /// [`GRAB_ZONE_HALF`] of its middle) it takes the press; once it has moved [`GRAB_SLOP`] the
+    /// card floats, if it didn't, and follows it, kept inside the screen when it lifts. Returns
+    /// whether the press is the panel's (a press elsewhere on the card is the card's controls').
+    pub fn press(&mut self, phase: crate::Phase, at: (f32, f32), card: (f32, f32), screen: (f32, f32)) -> bool {
+        use crate::Phase;
+        let finite = at.0.is_finite() && at.1.is_finite() && card.0.is_finite() && card.1.is_finite();
+        match phase {
+            Phase::Down => {
+                let width = if self.floating() { FLOATING_WIDTH } else { POPOVER_WIDTH };
+                let (x, y) = (at.0 - card.0, at.1 - card.1);
+                let grab = finite && (0.0..=GRAB_ZONE_DEPTH).contains(&y) && (x - width / 2.0).abs() <= GRAB_ZONE_HALF;
+                self.drag = grab.then_some(PanelDrag { start: at, card, moving: false });
+                grab
+            }
+            Phase::Move | Phase::Up | Phase::Cancel => {
+                let Some(mut d) = self.drag else { return false };
+                if finite {
+                    let (dx, dy) = (at.0 - d.start.0, at.1 - d.start.1);
+                    if !d.moving && dx.hypot(dy) >= GRAB_SLOP {
+                        d.moving = true;
+                    }
+                    if d.moving {
+                        self.origin = Some((d.card.0 + dx, d.card.1 + dy));
+                    }
+                }
+                if matches!(phase, Phase::Up | Phase::Cancel) {
+                    self.drag = None;
+                    // once let go, kept where it shows
+                    if let Some(f) = self.frame(screen) {
+                        self.origin = Some((f.left, f.top));
+                    }
+                } else {
+                    self.drag = Some(d);
+                }
+                true
+            }
+        }
+    }
+
+    /// Where the floating card shows on a screen `screen` big: its place, moved inside the screen
+    /// less [`POPOVER_MARGIN`] all round (its top left kept on the screen when the screen is
+    /// smaller than it); none while it doesn't float.
+    pub fn frame(&self, screen: (f32, f32)) -> Option<PanelFrame> {
+        let (x, y) = self.origin?;
+        let inside = |v: f32, size: f32, room: f32| {
+            let room = if room.is_finite() { room } else { f32::MAX };
+            let most = (room - POPOVER_MARGIN - size).max(POPOVER_MARGIN);
+            if v.is_finite() { v.clamp(POPOVER_MARGIN, most) } else { POPOVER_MARGIN }
+        };
+        Some(PanelFrame {
+            left: inside(x, FLOATING_WIDTH, screen.0),
+            top: inside(y, FLOATING_HEIGHT, screen.1),
+            width: FLOATING_WIDTH,
+            height: FLOATING_HEIGHT,
+        })
+    }
+
+    /// Closed: it no longer floats, and a press under way ends.
+    pub fn close(&mut self) {
+        *self = Panel::default();
+    }
 }
 
 /// The sizes above, for an interface that can't read constants.
@@ -237,10 +410,99 @@ pub struct ColourSizes {
     pub menu_icon: f32,
     pub menu_arrow: f32,
     pub gradient_shift: f32,
+    /// The layout of the floating panel ([`colour_sizes_for`]).
+    pub floating: bool,
+    /// Whether the recent colours and the current palette show under the first pages (as a
+    /// popover; the floating panel has no room for them).
+    pub lists: bool,
+    /// The gradient kind buttons' box (Solid, Linear, Radial: a path layer's colours): its left and
+    /// top in the card.
+    pub kind_left: f32,
+    pub kind_top: f32,
+    pub grabber_left: f32,
+    pub grabber_top: f32,
+    pub grabber_width: f32,
+    pub grabber_height: f32,
+    pub grabber_radius: f32,
+    /// The close button (floating only): its left, top and side.
+    pub close_left: f32,
+    pub close_top: f32,
+    pub close_size: f32,
+    /// The Values switch's top and height (floating only).
+    pub selector_top: f32,
+    pub selector_height: f32,
 }
 
 #[uniffi::export]
 pub fn colour_sizes() -> ColourSizes {
+    colour_sizes_for(false)
+}
+
+/// The sizes of the picker as a popover (400 × 718), or (`floating`) as a floating panel (300 ×
+/// 400): there the content is 280 wide (the pickers made to fit between the swatches and the tab
+/// bar by the popover's rules: the square and the wheel as tall as there is room, the palette's 10
+/// columns of cells as wide as fit, five tabs of 60), no recent colours or current palette under
+/// the pages, the Values page one group of sliders at a time, the gradient kind buttons in the
+/// middle and the add button clear of the close button.
+#[uniffi::export]
+pub fn colour_sizes_for(floating: bool) -> ColourSizes {
+    let z = popover_sizes();
+    if !floating {
+        return z;
+    }
+    let (w, h) = (FLOATING_WIDTH, FLOATING_HEIGHT);
+    let width = w - 2.0 * LEFT;
+    // the content between the swatches and the tab bar, each page given all of it
+    let room = h - LIST_CLIP_BOTTOM - TOP;
+    // Classic: the square gives up what the popover's picker is taller by; its hue bar stays the
+    // same distance under it
+    let picker = HUE_BAR_TOP + TRACK + CLASSIC_BOTTOM - TOP;
+    let square = SQUARE_HEIGHT - (picker - room);
+    // Wheel: as tall as there is room (no wider than the content), the same margin round it
+    let wheel = room.min(w) - (WHEEL_BOX - WHEEL_SIDE);
+    let cell = (width / 10.0).floor();
+    let values = compact_values();
+    ColourSizes {
+        popover_width: w,
+        popover_height: h,
+        tab_width: w / ColourTab::ALL.len() as f32,
+        width,
+        square_height: square,
+        hue_bar_top: TOP + square + (HUE_BAR_TOP - TOP - SQUARE_HEIGHT),
+        wheel_left: (w - wheel) / 2.0,
+        wheel_side: wheel,
+        value_label_mid: values.label_mid.to_vec(),
+        value_track_top: values.track_top.to_vec(),
+        hex_top: values.hex_top,
+        cell,
+        palette_cell_height: PALETTE_GRID_TOP + 3.0 * cell,
+        palette_pitch: PALETTE_PITCH - 3.0 * (CELL - cell),
+        add_right: CLOSE_RIGHT + CLOSE_SIZE + 2.0,
+        floating: true,
+        lists: false,
+        kind_left: (w - KIND_BOX) / 2.0,
+        kind_top: FLOATING_KIND_TOP,
+        grabber_left: (w - GRABBER_WIDTH) / 2.0,
+        close_left: w - CLOSE_RIGHT - CLOSE_SIZE,
+        close_top: CLOSE_MID - CLOSE_SIZE / 2.0,
+        close_size: CLOSE_SIZE,
+        selector_top: values.selector_top,
+        selector_height: SELECTOR_HEIGHT,
+        ..z
+    }
+}
+
+/// Classic's picker ends this far under its hue bar (the popover's: 362 tall from the content's
+/// top).
+const CLASSIC_BOTTOM: f32 = 11.0;
+/// The wheel's box (the wheel 7 in from it all round).
+const WHEEL_BOX: f32 = 354.0;
+/// The gradient kind buttons' box: three of [`crate::editor::gradients::KIND_BUTTON`] every
+/// [`crate::editor::gradients::KIND_PITCH`]; on the floating panel in the middle, this far down.
+const KIND_BOX: f32 = 110.0;
+const FLOATING_KIND_TOP: f32 = 22.0;
+
+fn popover_sizes() -> ColourSizes {
     ColourSizes {
         popover_width: POPOVER_WIDTH,
         popover_height: POPOVER_HEIGHT,
@@ -309,6 +571,20 @@ pub fn colour_sizes() -> ColourSizes {
         menu_icon: MENU_ICON,
         menu_arrow: MENU_ARROW,
         gradient_shift: GRADIENT_SHIFT,
+        floating: false,
+        lists: true,
+        kind_left: POPOVER_WIDTH - crate::editor::gradients::KIND_RIGHT - KIND_BOX,
+        kind_top: crate::editor::gradients::KIND_TOP,
+        grabber_left: (POPOVER_WIDTH - GRABBER_WIDTH) / 2.0,
+        grabber_top: GRABBER_TOP,
+        grabber_width: GRABBER_WIDTH,
+        grabber_height: GRABBER_HEIGHT,
+        grabber_radius: GRABBER_RADIUS,
+        close_left: 0.0,
+        close_top: 0.0,
+        close_size: 0.0,
+        selector_top: 0.0,
+        selector_height: 0.0,
     }
 }
 
@@ -673,6 +949,125 @@ pub fn track_knob_x(position: f32, width: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Phase;
+
+    #[test]
+    fn the_floating_panel_lays_every_page_out_inside_its_300_by_400() {
+        // as a popover: the sizes as before, nothing of the panel's
+        let pop = colour_sizes_for(false);
+        assert_eq!(pop, colour_sizes());
+        assert_eq!((pop.popover_width, pop.popover_height, pop.tab_width, pop.width), (400.0, 718.0, 80.0, 380.0));
+        assert!(pop.lists && !pop.floating);
+        assert_eq!((pop.kind_left, pop.kind_top), (280.0, 15.0));
+        assert_eq!((pop.grabber_left, pop.grabber_width), (180.0, 40.0));
+        let z = colour_sizes_for(true);
+        assert!(z.floating && !z.lists);
+        assert_eq!((z.popover_width, z.popover_height), (FLOATING_WIDTH, FLOATING_HEIGHT));
+        // the content 10 in from each side; five tabs of 60 fill the bar
+        assert_eq!((z.left, z.width), (10.0, 280.0));
+        assert_eq!(z.tab_width * 5.0, 300.0);
+        // the content runs from under the swatches to over the tab bar (with the popover's gap)
+        let bottom = z.popover_height - LIST_CLIP_BOTTOM;
+        assert_eq!(bottom, 343.0);
+        // Classic: the square as tall as is left after the hue bar, which ends 11 over the bottom
+        assert_eq!(z.square_height, 232.5);
+        assert_eq!(z.hue_bar_top, z.top + z.square_height + 15.0);
+        assert_eq!(z.hue_bar_top + z.track + 11.0, bottom);
+        // Wheel: in the middle, as tall as the room less its margin, under the content's top
+        assert_eq!(z.wheel_side, 264.5);
+        assert_eq!(z.wheel_left * 2.0 + z.wheel_side, z.popover_width);
+        assert!(z.top + z.wheel_side <= bottom);
+        // the palette's ten columns fit the content; its cells a pitch apart
+        assert_eq!(z.cell, 28.0);
+        assert!(10.0 * z.cell <= z.width);
+        assert_eq!(z.palette_cell_height, z.palette_grid_top + 3.0 * z.cell);
+        assert_eq!(z.palette_pitch - z.palette_cell_height, pop.palette_pitch - pop.palette_cell_height);
+        // the close button 12 in from the right, its middle 30 down; the add button clear of it
+        assert_eq!((z.close_left, z.close_top, z.close_size), (268.0, 20.0, 20.0));
+        assert!(z.popover_width - z.add_right <= z.close_left);
+        // the grabber and the gradient kind buttons in the middle
+        assert_eq!(z.grabber_left * 2.0 + z.grabber_width, z.popover_width);
+        assert_eq!(z.kind_left * 2.0 + 110.0, z.popover_width);
+        assert_eq!(z.kind_top, 22.0);
+        // Values: the switch, one group of three sliders and the hexadecimal field, spread evenly
+        // between margins of 8
+        assert_eq!((z.selector_top, z.selector_height), (z.top + 8.0, 32.0));
+        assert_eq!((z.value_label_mid.len(), z.value_track_top.len()), (3, 3));
+        let selector_end = z.selector_top + z.selector_height;
+        let first = z.value_label_mid[0] - 12.0;
+        let last = z.value_track_top[2] + z.track;
+        assert!(
+            (first - selector_end - (z.hex_top - last)).abs() < 1e-4,
+            "{first} {selector_end} {last} {}",
+            z.hex_top
+        );
+        assert_eq!(z.hex_top + z.hex_height, bottom - 8.0);
+        // the rows a group apart as on the popover
+        for i in 0..3 {
+            assert_eq!(z.value_track_top[i] - z.value_label_mid[i], pop.value_track_top[i] - pop.value_label_mid[i]);
+        }
+        // every page's parts lie inside the card, above the tab bar
+        let bar = z.popover_height - z.tab_bar;
+        for y in [z.hue_bar_top + z.track, z.top + z.wheel_side, z.hex_top + z.hex_height, last] {
+            assert!(y <= bar, "{y}");
+        }
+        // the gradient slider's room: the floating Values page gives it up above its end only
+        assert_eq!(colour_values_shift(true, z.top), GRADIENT_SHIFT);
+        assert_eq!(colour_values_shift(true, last), 0.0);
+        assert_eq!(colour_values_shift(false, 200.0), values_shift(200.0));
+    }
+
+    #[test]
+    fn a_drag_on_the_cards_top_floats_it_and_moves_it_kept_on_the_screen() {
+        let screen = (1280.0, 800.0);
+        let card = (800.0, 60.0);
+        let mut p = Panel::default();
+        assert!(!p.floating() && p.frame(screen).is_none());
+        // a press below the grab zone, or too far from the middle, is the card's controls'
+        assert!(!p.press(Phase::Down, (card.0 + 200.0, card.1 + 31.0), card, screen));
+        assert!(!p.press(Phase::Move, (card.0 + 300.0, card.1 + 200.0), card, screen));
+        assert!(!p.floating());
+        assert!(!p.press(Phase::Down, (card.0 + 99.0, card.1 + 10.0), card, screen));
+        assert!(!p.press(Phase::Down, (card.0 + 301.0, card.1 + 10.0), card, screen));
+        // on the grabber: taken; a move under the slop leaves it, past it the card floats and
+        // follows the press from where it went down
+        let down = (card.0 + 200.0, card.1 + 9.0);
+        assert!(p.press(Phase::Down, down, card, screen));
+        assert!(p.press(Phase::Move, (down.0 + 2.0, down.1 + 2.0), card, screen));
+        assert!(!p.floating());
+        assert!(p.press(Phase::Move, (down.0 - 300.0, down.1 + 150.0), card, screen));
+        assert!(p.floating());
+        let f = p.frame(screen).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top, f.width, f.height), (500.0, 210.0, 300.0, 400.0));
+        // past the screen's edge it shows inside it, 10 in; let go there, it stays where it shows
+        assert!(p.press(Phase::Move, (down.0 + 600.0, down.1 + 900.0), card, screen));
+        let f = p.frame(screen).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top), (1280.0 - 10.0 - 300.0, 800.0 - 10.0 - 400.0));
+        assert!(p.press(Phase::Up, (down.0 + 600.0, down.1 + 900.0), card, screen));
+        let kept = p.frame(screen);
+        // a later drag starts from where it shows (the floating card's middle is 150 across)
+        let card = (970.0, 390.0);
+        assert!(!p.press(Phase::Down, (card.0 + 260.0, card.1 + 5.0), card, screen));
+        assert_eq!(p.frame(screen), kept);
+        assert!(p.press(Phase::Down, (card.0 + 150.0, card.1 + 5.0), card, screen));
+        assert!(p.press(Phase::Move, (card.0 + 100.0, card.1 - 95.0), card, screen));
+        let f = p.frame(screen).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top), (920.0, 290.0));
+        assert!(p.press(Phase::Cancel, (card.0 + 100.0, card.1 - 95.0), card, screen));
+        // a smaller screen (turned) keeps it inside; one smaller than the card keeps its corner on
+        let f = p.frame((1000.0, 500.0)).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top), (690.0, 90.0));
+        let f = p.frame((200.0, 200.0)).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top), (10.0, 10.0));
+        // bad numbers move nothing
+        assert!(p.press(Phase::Down, (1070.0, 295.0), (920.0, 290.0), screen));
+        assert!(p.press(Phase::Move, (f32::NAN, 5.0), (920.0, 290.0), screen));
+        assert!(p.press(Phase::Up, (f32::INFINITY, 5.0), (920.0, 290.0), screen));
+        assert_eq!(p.frame(screen).map(|f| (f.left, f.top)), Some((920.0, 290.0)));
+        // closed, it no longer floats
+        p.close();
+        assert!(!p.floating() && p.frame(screen).is_none());
+    }
 
     #[test]
     fn the_colour_popover_is_drawn_smaller_to_fit_a_short_screen() {

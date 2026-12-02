@@ -117,6 +117,8 @@ pub struct UiState {
     pub popover: Option<Popover>,
     /// The open popover's card as last laid out (which popover, where).
     pub popover_card: Option<(Popover, Rect)>,
+    /// The colour picker's card while it floats as a panel.
+    pub colour_panel: Option<Rect>,
     /// The timeline row a row menu is for, and the row being renamed with its name so far.
     pub menu_row: usize,
     pub renaming_row: Option<(usize, String)>,
@@ -572,6 +574,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     }
     covered.extend(state.transform_menu);
     covered.extend(state.text_menu);
+    // the colour picker floating as a panel
+    covered.extend(state.colour_panel);
     // the breadcrumb while a symbol is open
     let crumb = if state.fullscreen { None } else { session.symbol_path().map(|path| crumb_rect(ui, screen, path)) };
     covered.extend(crumb.as_ref().map(|c| c.0));
@@ -749,7 +753,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             session.answer_locked_group_prompt(i == 1);
         }
     }
-    let colour_open = state.popover == Some(Popover::Colour);
+    let colour_open = state.popover == Some(Popover::Colour) || session.colour_panel_floating();
     if state.colour_was_open && !colour_open {
         session.colour_picker_closed();
         state.colour.closed();
@@ -1164,7 +1168,12 @@ fn right_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, too
     }
     state.colour_anchor = colour.center();
     if response.clicked() {
-        state.popover = if state.popover == Some(Popover::Colour) { None } else { Some(Popover::Colour) };
+        // a second tap closes the picker, floating or not
+        if session.colour_panel_floating() {
+            session.close_colour_panel();
+        } else {
+            state.popover = if state.popover == Some(Popover::Colour) { None } else { Some(Popover::Colour) };
+        }
         state.popover_anchor = colour.center();
     }
     if icon_button(ui, button(1.0), Icon::Layers, state.layers_open, true, "layers").clicked() {
@@ -1226,8 +1235,27 @@ pub fn side_arrow(p: &egui::Painter, card: Rect, tip: Pos2, half: f32, points_ri
 }
 
 fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, tl: &tooncraft_core::TimelineInfo) {
-    // the gradient's canvas gizmo shows while the colour popover is open
-    session.set_colour_picker_open(state.popover == Some(Popover::Colour));
+    // the gradient's canvas gizmo shows while the colour popover is open (or floats)
+    let floating = session.colour_panel_floating();
+    session.set_colour_picker_open(state.popover == Some(Popover::Colour) || floating);
+    // the colour picker floating as a panel: drawn whatever else is open, the canvas round it free
+    if floating {
+        if state.popover == Some(Popover::Colour) {
+            state.popover = None;
+        }
+        if let Some(f) = session.colour_panel_frame(screen.width(), screen.height()) {
+            let shown = crate::colour::show(ui, session, &mut state.colour, crate::colour::Place::Floating(f));
+            state.colour_panel = match shown {
+                crate::colour::Shown::Open(r) => Some(r),
+                crate::colour::Shown::Closed => {
+                    session.close_colour_panel();
+                    None
+                }
+            };
+        }
+    } else {
+        state.colour_panel = None;
+    }
     // the Liquify popover's pushed Filter list goes with the popover (it opens on its rows again)
     if state.popover != Some(Popover::Liquify)
         && state.choice_page.is_some_and(|(_, _, c)| c == tooncraft_core::editor::EffectControl::LiquifyFilter)
@@ -1537,15 +1565,23 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
             }
             (false, r) => r,
         },
-        Popover::Colour => match crate::colour::show(ui, session, &mut state.colour, state.popover_anchor) {
-            // a menu or alert over it takes the presses outside it first
-            Some(_) if state.colour.overlay_was_open() => screen,
-            Some(r) => r,
-            None => {
-                state.popover = None;
-                return;
+        Popover::Colour => {
+            let place = crate::colour::Place::Popover(state.popover_anchor);
+            match crate::colour::show(ui, session, &mut state.colour, place) {
+                // dragged off its button: it floats from the next frame on
+                _ if session.colour_panel_floating() => {
+                    state.popover = None;
+                    return;
+                }
+                // a menu or alert over it takes the presses outside it first
+                crate::colour::Shown::Open(_) if state.colour.overlay_was_open() => screen,
+                crate::colour::Shown::Open(r) => r,
+                crate::colour::Shown::Closed => {
+                    state.popover = None;
+                    return;
+                }
             }
-        },
+        }
         Popover::Loop => {
             let anchor = state.popover_anchor;
             crate::popovers::looping(ui, session, state, anchor)

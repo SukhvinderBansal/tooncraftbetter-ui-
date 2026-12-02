@@ -45,9 +45,15 @@ impl Session {
         self.edit(|e| e.delete_gradient_stop(index as usize))
     }
 
-    /// The colour picker opened or closed (the canvas gizmo shows only while it is open).
+    /// The colour picker open or closed (the canvas gizmo shows only while it is open; closed, it
+    /// no longer floats, so it opens again as a popover).
     pub fn set_colour_picker_open(&self, open: bool) {
-        self.edit(|e| e.set_colour_picker_open(open));
+        self.with(|st| {
+            if !open {
+                st.picker.panel.close();
+            }
+            st.editor.set_colour_picker_open(open);
+        });
     }
 
     /// The canvas gizmo to draw now, if any.

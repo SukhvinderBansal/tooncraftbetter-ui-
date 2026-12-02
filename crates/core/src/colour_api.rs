@@ -7,13 +7,16 @@ use std::path::PathBuf;
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::palette::{self, Swatch};
 
-use crate::colours::{self, ColourTab, ValueChange, ValueKind, ValueSlider, Wheel, WheelLayout, WheelPart};
+use crate::colours::{
+    self, ColourTab, Panel, PanelFrame, ValueChange, ValueKind, ValueSlider, Wheel, WheelLayout, WheelPart,
+};
 use crate::editor::gradients::{GradientStopView, stop_views};
 use crate::palettes::{self, PaletteAction, PaletteError, PaletteLibrary};
 use crate::{Phase, Session, State, Tool};
 
 /// The colour picker's own state: the palettes, the page shown, the wheel's part held, and where
-/// it is all kept.
+/// it is all kept; whether its card floats as a panel, and which group of sliders the floating
+/// panel's Values page shows.
 #[derive(Debug)]
 pub(crate) struct Picker {
     pub(crate) palettes: PaletteLibrary,
@@ -22,6 +25,9 @@ pub(crate) struct Picker {
     dir: Option<PathBuf>,
     /// The recent colours as last kept.
     kept_recent: Vec<Swatch>,
+    pub(crate) panel: Panel,
+    /// Red, Green and Blue (else Hue, Saturation and Brightness) on the floating Values page.
+    values_rgb: bool,
 }
 
 impl Default for Picker {
@@ -32,6 +38,8 @@ impl Default for Picker {
             wheel: None,
             dir: None,
             kept_recent: Vec::new(),
+            panel: Panel::default(),
+            values_rgb: false,
         }
     }
 }
@@ -47,13 +55,17 @@ pub struct PaletteView {
     pub current: bool,
 }
 
-/// The picker's page, the colour as the hexadecimal field writes it, and the current palette.
+/// The picker's page, the colour as the hexadecimal field writes it, and the current palette;
+/// whether its card floats, and whether the floating Values page shows Red, Green and Blue (else
+/// Hue, Saturation and Brightness).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ColourPickerView {
     pub tab: ColourTab,
     pub hex: String,
     pub palette: PaletteView,
     pub current_palette: u32,
+    pub floating: bool,
+    pub values_rgb: bool,
 }
 
 fn palette_view(p: &palette::Palette, current: bool) -> PaletteView {
@@ -143,8 +155,63 @@ impl Session {
                     |p| palette_view(p, true),
                 ),
                 current_palette: u32::try_from(current).unwrap_or(0),
+                floating: st.picker.panel.floating(),
+                values_rgb: st.picker.values_rgb,
             }
         })
+    }
+
+    // ---- the floating panel ----
+
+    /// A press on the colour picker's card (whose top left is at (`card_left`, `card_top`) on a
+    /// screen `screen_width` × `screen_height`), at (`x`, `y`) on the screen: one going down on the
+    /// card's top near its middle drags it off its button, to float as a panel of its own (and
+    /// moves it once it floats). Returns whether the press is the panel's.
+    pub fn colour_panel_press(
+        &self,
+        phase: Phase,
+        x: f32,
+        y: f32,
+        card_left: f32,
+        card_top: f32,
+        screen_width: f32,
+        screen_height: f32,
+    ) -> bool {
+        self.with(|st| {
+            // only the picker of the tools' colour floats (not one opened for a card's, a marker's,
+            // a path's or the paper's colour)
+            if phase == Phase::Down && !st.picker.panel.floating() && !st.editor.picks_tools_colour() {
+                return false;
+            }
+            let was = st.picker.panel.floating();
+            let taken = st.picker.panel.press(phase, (x, y), (card_left, card_top), (screen_width, screen_height));
+            if !was && st.picker.panel.floating() {
+                crate::applog::trail("colour", "the picker floats as a panel");
+            }
+            taken
+        })
+    }
+
+    /// Whether the colour picker floats as a panel.
+    pub fn colour_panel_floating(&self) -> bool {
+        self.with(|st| st.picker.panel.floating())
+    }
+
+    /// Where the floating colour panel shows on a screen `width` × `height`; none while the
+    /// picker doesn't float.
+    pub fn colour_panel_frame(&self, width: f32, height: f32) -> Option<PanelFrame> {
+        self.with(|st| st.picker.panel.frame((width, height)))
+    }
+
+    /// The floating panel's close button (or the colour button tapped while it floats): it goes.
+    pub fn close_colour_panel(&self) {
+        self.with(|st| st.picker.panel.close());
+    }
+
+    /// The floating Values page's switch: Red, Green and Blue (`rgb`), or Hue, Saturation and
+    /// Brightness.
+    pub fn set_colour_values_rgb(&self, rgb: bool) {
+        self.with(|st| st.picker.values_rgb = rgb);
     }
 
     /// A tab of the picker's bar: its page, or for Pick the pipette (the page stays). Returns
@@ -216,6 +283,18 @@ impl Session {
             let (h, s, v) = e.colour_hsv();
             colours::value_sliders(e.colour().rgb_hex(), h, s, v)
         })
+    }
+
+    /// The Values sliders the page shows: all six as a popover; floating, the group its switch
+    /// picks (Hue, Saturation and Brightness at first).
+    pub fn colour_values_shown(&self) -> Vec<ValueSlider> {
+        let (floating, rgb) = self.with(|st| (st.picker.panel.floating(), st.picker.values_rgb));
+        let all = self.colour_values();
+        if !floating {
+            return all;
+        }
+        let red = [ValueKind::Red, ValueKind::Green, ValueKind::Blue];
+        all.into_iter().filter(|v| red.contains(&v.kind) == rgb).collect()
     }
 
     /// Slider `kind` moved to `position` (0..1 along it).
@@ -404,6 +483,54 @@ impl Session {
 mod tests {
     use super::*;
     use crate::colours::WHEEL_SIDE;
+
+    #[test]
+    fn the_picker_floats_off_its_button_until_closed_and_its_values_page_shows_one_group() {
+        let s = Session::new();
+        s.set_colour_picker_open(true);
+        assert!(!s.colour_picker().floating);
+        // all six sliders as a popover
+        let kinds = |v: Vec<ValueSlider>| v.into_iter().map(|v| v.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(s.colour_values_shown()).len(), 6);
+        // a picker opened for the paper's (or a card's, a marker's) colour stays a popover
+        let screen = (1280.0, 800.0);
+        assert!(s.edit(|e| e.edit_paper_colour()));
+        assert!(!s.colour_panel_press(Phase::Down, 1000.0, 69.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(!s.colour_panel_press(Phase::Move, 700.0, 300.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(!s.colour_panel_floating());
+        s.end_effect_colour();
+        // the tools' colour: dragged by its grabber off the button
+        assert!(s.colour_panel_press(Phase::Down, 1000.0, 69.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(s.colour_panel_press(Phase::Move, 700.0, 300.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(s.colour_panel_press(Phase::Up, 700.0, 300.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(s.colour_panel_floating() && s.colour_picker().floating);
+        let f = s.colour_panel_frame(screen.0, screen.1).unwrap_or_else(|| panic!("floats"));
+        assert_eq!((f.left, f.top, f.width, f.height), (500.0, 291.0, 300.0, 400.0));
+        // floating: Hue, Saturation and Brightness, or by the switch Red, Green and Blue
+        assert_eq!(kinds(s.colour_values_shown()), [ValueKind::Hue, ValueKind::Saturation, ValueKind::Brightness]);
+        s.set_colour_values_rgb(true);
+        assert!(s.colour_picker().values_rgb);
+        assert_eq!(kinds(s.colour_values_shown()), [ValueKind::Red, ValueKind::Green, ValueKind::Blue]);
+        // what a slider shows is still the colour's
+        s.set_colour(0x336699);
+        let shown = s.colour_values_shown();
+        assert_eq!(shown.first().map(|v| v.text.clone()), s.colour_values().first().map(|v| v.text.clone()));
+        // the close button
+        s.close_colour_panel();
+        assert!(!s.colour_panel_floating() && s.colour_panel_frame(screen.0, screen.1).is_none());
+        // a picker closed and opened again is a popover again
+        assert!(s.colour_panel_press(Phase::Down, 1000.0, 69.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(s.colour_panel_press(Phase::Move, 1000.0, 169.0, 800.0, 60.0, screen.0, screen.1));
+        assert!(s.colour_panel_floating());
+        // told it is open (the desktop says so each frame) it keeps floating
+        s.set_colour_picker_open(true);
+        assert!(s.colour_panel_floating());
+        s.set_colour_picker_open(false);
+        assert!(!s.colour_panel_floating());
+        s.set_colour_picker_open(true);
+        assert!(!s.colour_panel_floating());
+        assert_eq!(kinds(s.colour_values_shown()).len(), 6);
+    }
 
     #[test]
     fn the_wheel_moves_the_part_a_touch_went_down_on() {

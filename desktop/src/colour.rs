@@ -7,7 +7,7 @@
 
 use crate::ui::theme;
 use egui::{Align2, Color32, CornerRadius, FontId, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use tooncraft_core::colours::{self as k, ColourTab};
+use tooncraft_core::colours::{self as k, ColourSizes, ColourTab, PanelFrame};
 use tooncraft_core::editor::gradients::ColourKind;
 use tooncraft_core::{ColourPickerView, ColourState, PaletteAction, PaletteView, Phase, Session, ValueSlider, hsv_rgb};
 
@@ -16,6 +16,21 @@ use crate::ui::{c, popover_card};
 
 /// The popover's size.
 pub const SIZE: egui::Vec2 = egui::vec2(k::POPOVER_WIDTH, k::POPOVER_HEIGHT);
+
+/// Where the picker shows: as a popover beside the colour button (its middle), or floating as a
+/// panel where it was dragged.
+#[derive(Clone, Copy, Debug)]
+pub enum Place {
+    Popover(Pos2),
+    Floating(PanelFrame),
+}
+
+/// What showing the picker came to: still open (its card), or closed (Pick took up the pipette, or
+/// the floating panel's close button).
+pub enum Shown {
+    Open(Rect),
+    Closed,
+}
 
 /// A palette's grid: columns and rows.
 const COLUMNS: usize = 10;
@@ -37,6 +52,8 @@ pub struct ColourUi {
     pub confirm_delete: Option<u32>,
     pub message: Option<String>,
     wheel_down: bool,
+    /// A press held on the card's top (a drag off the colour button, or of the floating panel).
+    panel_press: bool,
     /// A menu or alert was over the popover when this frame began.
     overlay: bool,
     /// The gradient slider's and gizmo's own state.
@@ -65,16 +82,27 @@ impl ColourUi {
     }
 }
 
-/// The colour popover left of the right bar, its arrow pointing at the colour button whose
-/// middle is `anchor`. Returns the card, or none once Pick took up the pipette (it closes).
-pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> Option<Rect> {
+/// The colour picker: as a popover left of the right bar, its arrow pointing at the colour button
+/// whose middle is the place's; or floating as a panel where it was dragged (its own size, no
+/// arrow, a close button). Its top dragged floats it, or moves it once it floats. Returns its card,
+/// or that it closed (Pick took up the pipette, or the panel's close button).
+pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, place: Place) -> Shown {
     st.overlay = st.overlay_open();
     let picked = std::cell::Cell::new(false);
+    let closed = std::cell::Cell::new(false);
     let screen = ui.ctx().content_rect();
-    let top = crate::ui::within(anchor.y - 15.5, screen.top() + 10.0, screen.bottom() - SIZE.y - 10.0);
-    // left of the button, or right of it when there's no room (left-handed)
-    let side = tooncraft_core::colours::colour_popover_side(anchor.x - screen.left(), screen.width());
-    let card = Rect::from_min_size(pos2(screen.left() + side.left, top), SIZE);
+    let floating = matches!(place, Place::Floating(_));
+    let z = k::colour_sizes_for(floating);
+    let size = vec2(z.popover_width, z.popover_height);
+    let (card, arrow) = match place {
+        Place::Popover(anchor) => {
+            let top = crate::ui::within(anchor.y - 15.5, screen.top() + 10.0, screen.bottom() - size.y - 10.0);
+            // left of the button, or right of it when there's no room (left-handed)
+            let side = tooncraft_core::colours::colour_popover_side(anchor.x - screen.left(), screen.width());
+            (Rect::from_min_size(pos2(screen.left() + side.left, top), size), Some((anchor, side.arrow_right)))
+        }
+        Place::Floating(f) => (Rect::from_min_size(screen.min + vec2(f.left, f.top), size), None),
+    };
     egui::Area::new(ui.scope_id().with("colour popover"))
         .constrain(false)
         .order(egui::Order::Foreground)
@@ -84,18 +112,35 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             let p = ui.painter().clone();
             popover_card(&p, card);
             // the arrow, pointing at the button
-            let (edge, tip) = if side.arrow_right {
-                (card.right() - 1.0, card.right() + 12.0)
-            } else {
-                (card.left() + 1.0, card.left() - 12.0)
-            };
-            p.add(Shape::convex_polygon(
-                vec![pos2(edge, anchor.y - 13.0), pos2(tip, anchor.y), pos2(edge, anchor.y + 13.0)],
-                c(theme().background3),
-                Stroke::NONE,
-            ));
-            // the grabber
-            p.rect_filled(Rect::from_center_size(card.min + vec2(200.0, 9.5), vec2(40.0, 6.0)), 3, c(theme().outline));
+            if let Some((anchor, arrow_right)) = arrow {
+                let (edge, tip) = if arrow_right {
+                    (card.right() - 1.0, card.right() + 12.0)
+                } else {
+                    (card.left() + 1.0, card.left() - 12.0)
+                };
+                p.add(Shape::convex_polygon(
+                    vec![pos2(edge, anchor.y - 13.0), pos2(tip, anchor.y), pos2(edge, anchor.y + 13.0)],
+                    c(theme().background3),
+                    Stroke::NONE,
+                ));
+            }
+            // the grabber; a press on the card's top drags it
+            let grabber = Rect::from_min_size(
+                card.min + vec2(z.grabber_left, z.grabber_top),
+                vec2(z.grabber_width, z.grabber_height),
+            );
+            p.rect_filled(grabber, z.grabber_radius, c(theme().outline));
+            panel_drag(ui, session, st, card, screen);
+            // floating: the close button
+            if z.floating {
+                let close =
+                    Rect::from_min_size(card.min + vec2(z.close_left, z.close_top), vec2(z.close_size, z.close_size));
+                icons::draw_on(&p, close.expand(4.0), icons::Icon::Cross, c(theme().outline), c(theme().background3));
+                if ui.interact(close.expand(6.0), ui.scope_id().with("close colour panel"), Sense::click()).clicked() {
+                    session.close_colour_panel();
+                    closed.set(true);
+                }
+            }
             let state = session.colour_state();
             let view = session.colour_picker();
             swatches(ui, session, &p, card, &state);
@@ -103,31 +148,38 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
             // slider over the page, which gives up room for it
             let fill = session.colour_fill();
             if let Some(f) = fill.as_ref() {
-                crate::gradient::kind_buttons(ui, session, &p, card, f.kind);
+                crate::gradient::kind_buttons(ui, session, &p, card.min + vec2(z.kind_left, z.kind_top), f.kind);
             }
             let gradient = fill.filter(|f| f.kind != ColourKind::Solid && view.tab != ColourTab::Palettes);
             let shift = if gradient.is_some() { k::GRADIENT_SHIFT } else { 0.0 };
             if let Some(f) = gradient.as_ref() {
-                crate::gradient::slider(ui, session, &mut st.gradient, &p, card, f);
+                let at = Rect::from_min_size(card.min + vec2(z.left, z.top), vec2(z.width, 0.0));
+                crate::gradient::slider(ui, session, &mut st.gradient, &p, at, f);
             }
             match view.tab {
                 ColourTab::Wheel => {
-                    wheel(ui, session, st, &p, card, shift);
-                    recent(ui, session, &p, card, &state);
-                    current_palette(ui, session, st, &p, card, &view);
+                    wheel(ui, session, st, &p, card, &z, shift);
+                    if z.lists {
+                        recent(ui, session, &p, card, &state);
+                        current_palette(ui, session, st, &p, card, &view);
+                    }
                 }
                 ColourTab::Values => {
-                    values(ui, session, st, &p, card, &view, shift);
-                    current_palette(ui, session, st, &p, card, &view);
+                    values(ui, session, st, &p, card, &z, &view, shift);
+                    if z.lists {
+                        current_palette(ui, session, st, &p, card, &view);
+                    }
                 }
-                ColourTab::Palettes => palettes(ui, session, st, &p, card),
+                ColourTab::Palettes => palettes(ui, session, st, &p, card, &z),
                 ColourTab::Classic | ColourTab::Pick => {
-                    classic(ui, session, &p, card, &state, shift);
-                    recent(ui, session, &p, card, &state);
-                    current_palette(ui, session, st, &p, card, &view);
+                    classic(ui, session, &p, card, &z, &state, shift);
+                    if z.lists {
+                        recent(ui, session, &p, card, &state);
+                        current_palette(ui, session, st, &p, card, &view);
+                    }
                 }
             }
-            if tab_bar(ui, session, &p, card, view.tab) {
+            if tab_bar(ui, session, &p, card, &z, view.tab) {
                 picked.set(true);
             }
         });
@@ -149,7 +201,7 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
     {
         let layer = egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("dragged slot"));
         let p = ui.ctx().layer_painter(layer);
-        p.rect_filled(Rect::from_center_size(at, vec2(k::CELL, k::CELL)), k::GRID_RADIUS, c(colour));
+        p.rect_filled(Rect::from_center_size(at, vec2(z.cell, z.cell)), k::GRID_RADIUS, c(colour));
     }
     let screen = ui.ctx().content_rect();
     if let Some(palette) = st.confirm_delete {
@@ -169,7 +221,33 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, anchor: Pos2) -> 
         st.message = None;
     }
     // picking closes the popover, so the canvas can be tapped
-    (!picked.get()).then_some(if gizmo { screen } else { card })
+    if picked.get() || closed.get() {
+        return Shown::Closed;
+    }
+    Shown::Open(if gizmo && !floating { screen } else { card })
+}
+
+/// A press on the card's top near its middle (the core says where): dragged, the card floats off
+/// its button as a panel, or moves once it floats.
+fn panel_drag(ui: &mut Ui, session: &Session, st: &mut ColourUi, card: Rect, screen: Rect) {
+    let (pressed, down, released, at) = ui.input(|i| {
+        (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.interact_pos())
+    });
+    let Some(at) = at else { return };
+    let (x, y) = (at.x - screen.left(), at.y - screen.top());
+    let (left, top) = (card.left() - screen.left(), card.top() - screen.top());
+    let press = |phase| session.colour_panel_press(phase, x, y, left, top, screen.width(), screen.height());
+    if pressed && card.contains(at) {
+        st.panel_press = press(Phase::Down);
+    } else if st.panel_press && released {
+        press(Phase::Up);
+        st.panel_press = false;
+    } else if st.panel_press && down {
+        press(Phase::Move);
+    } else if st.panel_press {
+        press(Phase::Cancel);
+        st.panel_press = false;
+    }
 }
 
 /// The secondary swatch behind (a tap swaps them), the primary in front with a white ring.
@@ -226,9 +304,16 @@ fn gradient_grid(p: &egui::Painter, r: Rect, cols: usize, rows: usize, colour: i
 
 /// Classic: the saturation and brightness square (white at the top left, the hue at the top
 /// right, black along the bottom) and the hue bar.
-fn classic(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state: &ColourState, shift: f32) {
-    let square =
-        Rect::from_min_size(card.min + vec2(k::LEFT, k::TOP + shift), vec2(k::WIDTH, k::SQUARE_HEIGHT - shift));
+fn classic(
+    ui: &mut Ui,
+    session: &Session,
+    p: &egui::Painter,
+    card: Rect,
+    z: &ColourSizes,
+    state: &ColourState,
+    shift: f32,
+) {
+    let square = Rect::from_min_size(card.min + vec2(z.left, z.top + shift), vec2(z.width, z.square_height - shift));
     let hue = state.hue;
     // the corners rounded: the gradient drawn inset by them over a backing of its corner colours
     let r = k::SQUARE_RADIUS;
@@ -254,7 +339,7 @@ fn classic(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, state:
     );
     knob(p, knob_at, k::KNOB_RADIUS, state.primary);
     // the hue bar
-    let bar = Rect::from_min_size(card.min + vec2(k::LEFT, k::HUE_BAR_TOP), vec2(k::WIDTH, k::TRACK));
+    let bar = Rect::from_min_size(card.min + vec2(z.left, z.hue_bar_top), vec2(z.width, z.track));
     let stops: Vec<u32> = (0..=6).map(|i| hsv_rgb(i as f32 * 60.0, 1.0, 1.0)).collect();
     track(p, bar, &stops);
     let response = ui.interact(bar.expand2(vec2(0.0, 6.0)), ui.scope_id().with("hue bar"), Sense::click_and_drag());
@@ -331,14 +416,17 @@ fn palette_grid(
     (palette, view): (u32, &PaletteView),
     id: &str,
     clip: Rect,
+    cell_side: f32,
 ) {
     let slots = &view.slots;
     let released = ui.input(|i| i.pointer.any_released());
     let pointer = ui.input(|i| i.pointer.latest_pos());
     for i in 0..COLUMNS * ROWS {
         let (col, row) = (i % COLUMNS, i / COLUMNS);
-        let cell =
-            Rect::from_min_size(top_left + vec2(col as f32 * k::CELL, row as f32 * k::CELL), vec2(k::CELL, k::CELL));
+        let cell = Rect::from_min_size(
+            top_left + vec2(col as f32 * cell_side, row as f32 * cell_side),
+            vec2(cell_side, cell_side),
+        );
         let colour = slots.get(i).copied().flatten();
         match view.stops.get(i).filter(|s| !s.is_empty()) {
             Some(stops) => crate::gradient::cell(p, cell, cell_corners(i, COLUMNS, ROWS), stops),
@@ -392,13 +480,21 @@ fn current_palette(
         c(theme().secondary_label),
     );
     let top_left = card.min + vec2(k::LEFT, k::PALETTE_TOP);
-    palette_grid(ui, session, st, p, top_left, (view.current_palette, &view.palette), "slot", card);
+    palette_grid(ui, session, st, p, top_left, (view.current_palette, &view.palette), "slot", card, k::CELL);
 }
 
 /// Wheel: the ring of hues round the triangle that turns with the hue.
-fn wheel(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect, shift: f32) {
-    let side = k::WHEEL_SIDE - shift;
-    let origin = card.min + vec2(k::WHEEL_LEFT + shift / 2.0, k::TOP + shift);
+fn wheel(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut ColourUi,
+    p: &egui::Painter,
+    card: Rect,
+    z: &ColourSizes,
+    shift: f32,
+) {
+    let side = z.wheel_side - shift;
+    let origin = card.min + vec2(z.wheel_left + shift / 2.0, z.top + shift);
     let l = session.wheel_layout(side);
     let pt = |w: tooncraft_core::WheelPoint| origin + vec2(w.x, w.y);
     // the triangle: the hue, white and black at its corners, blended between them
@@ -449,25 +545,35 @@ fn wheel(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, c
     }
 }
 
-/// Values: Red, Green and Blue, the hexadecimal field, then Hue, Saturation and Brightness.
+/// Values: Red, Green and Blue, the hexadecimal field, then Hue, Saturation and Brightness; on the
+/// floating panel the switch, the group of sliders it picks, then the hexadecimal field.
 fn values(
     ui: &mut Ui,
     session: &Session,
     st: &mut ColourUi,
     p: &egui::Painter,
     card: Rect,
+    z: &ColourSizes,
     view: &ColourPickerView,
     shift: f32,
 ) {
     let font = FontId::proportional(k::VALUE_TEXT_SIZE);
     // with the gradient slider, each part lower by its share of the room given up
-    let down = |y: f32| if shift > 0.0 { y + k::values_shift(y) } else { y };
-    for (i, slider) in session.colour_values().iter().enumerate() {
-        let (Some(&mid), Some(&top)) = (k::VALUE_LABEL_MID.get(i), k::VALUE_TRACK_TOP.get(i)) else { continue };
-        value_slider(ui, session, p, card, slider, down(mid), down(top), &font);
+    let down = |y: f32| if shift > 0.0 { y + k::colour_values_shift(z.floating, y) } else { y };
+    if z.floating {
+        let switch =
+            Rect::from_min_size(card.min + vec2(z.left, down(z.selector_top)), vec2(z.width, z.selector_height));
+        let chosen = usize::from(view.values_rgb);
+        if let Some(i) = crate::popovers::segmented_on(ui, p, switch, &k::SELECTOR_LABELS, chosen, "values group") {
+            session.set_colour_values_rgb(i == 1);
+        }
+    }
+    for (i, slider) in session.colour_values_shown().iter().enumerate() {
+        let (Some(&mid), Some(&top)) = (z.value_label_mid.get(i), z.value_track_top.get(i)) else { continue };
+        value_slider(ui, session, p, card, z, slider, down(mid), down(top), &font);
     }
     // the hexadecimal field: a tap types in it; Return sets the colour, leaving it doesn't
-    let field = Rect::from_min_size(card.min + vec2(k::LEFT, down(k::HEX_TOP)), vec2(k::WIDTH, k::HEX_HEIGHT));
+    let field = Rect::from_min_size(card.min + vec2(z.left, down(z.hex_top)), vec2(z.width, k::HEX_HEIGHT));
     p.rect_filled(field, k::HEX_RADIUS, c(theme().row));
     p.rect_stroke(field, k::HEX_RADIUS, Stroke::new(1.0, c(theme().field_border)), StrokeKind::Inside);
     let caption = pos2(field.left() + k::HEX_INSET, field.center().y);
@@ -509,15 +615,16 @@ fn value_slider(
     session: &Session,
     p: &egui::Painter,
     card: Rect,
+    z: &ColourSizes,
     slider: &ValueSlider,
     mid: f32,
     top: f32,
     font: &FontId,
 ) {
-    p.text(card.min + vec2(k::LEFT, mid), Align2::LEFT_CENTER, &slider.label, font.clone(), c(theme().tab_text));
-    let right = card.min + vec2(k::LEFT + k::WIDTH, mid);
+    p.text(card.min + vec2(z.left, mid), Align2::LEFT_CENTER, &slider.label, font.clone(), c(theme().tab_text));
+    let right = card.min + vec2(z.left + z.width, mid);
     p.text(right, Align2::RIGHT_CENTER, &slider.text, font.clone(), c(theme().text));
-    let bar = Rect::from_min_size(card.min + vec2(k::LEFT, top), vec2(k::WIDTH, k::TRACK));
+    let bar = Rect::from_min_size(card.min + vec2(z.left, top), vec2(z.width, z.track));
     track(p, bar, &slider.stops);
     let id = ui.scope_id().with(("value", slider.label.as_str()));
     let response = ui.interact(bar.expand2(vec2(0.0, 6.0)), id, Sense::click_and_drag());
@@ -532,9 +639,9 @@ fn value_slider(
 
 /// Palettes: the add button and every palette (name, "more" button, grid; the current one
 /// ringed), scrolling between the swatches and the tab bar.
-fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect) {
+fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter, card: Rect, z: &ColourSizes) {
     let add = Rect::from_min_size(
-        pos2(card.right() - k::ADD_RIGHT - k::ADD_SIZE, card.top() + k::ADD_TOP),
+        pos2(card.right() - z.add_right - k::ADD_SIZE, card.top() + k::ADD_TOP),
         vec2(k::ADD_SIZE, k::ADD_SIZE),
     );
     let (mid, half) = (add.center(), k::ADD_CROSS / 2.0);
@@ -546,7 +653,7 @@ fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter
         card.min + vec2(0.0, k::LIST_CLIP_TOP),
         pos2(card.right(), card.bottom() - k::LIST_CLIP_BOTTOM),
     );
-    let content = |n: usize| k::TOP + k::PALETTE_PITCH * n.saturating_sub(1) as f32 + k::PALETTE_CELL_HEIGHT;
+    let content = |n: usize| z.top + z.palette_pitch * n.saturating_sub(1) as f32 + z.palette_cell_height;
     let max_scroll = |n: usize| (content(n) - (clip.bottom() - card.top())).max(0.0);
     if ui.interact(add, ui.scope_id().with("add palette"), Sense::click()).clicked() {
         session.add_palette();
@@ -564,11 +671,11 @@ fn palettes(ui: &mut Ui, session: &Session, st: &mut ColourUi, p: &egui::Painter
     st.scroll = st.scroll.clamp(0.0, max_scroll(list.len()));
     let p = p.with_clip_rect(clip);
     for (i, palette) in list.iter().enumerate() {
-        let top = card.top() + k::TOP + k::PALETTE_PITCH * i as f32 - st.scroll;
-        if top > clip.bottom() || top + k::PALETTE_CELL_HEIGHT < clip.top() {
+        let top = card.top() + z.top + z.palette_pitch * i as f32 - st.scroll;
+        if top > clip.bottom() || top + z.palette_cell_height < clip.top() {
             continue;
         }
-        palette_cell(ui, session, st, &p, card, clip, (i as u32, palette), top);
+        palette_cell(ui, session, st, &p, (card, clip, z), (i as u32, palette), top);
     }
 }
 
@@ -577,8 +684,7 @@ fn palette_cell(
     session: &Session,
     st: &mut ColourUi,
     p: &egui::Painter,
-    card: Rect,
-    clip: Rect,
+    (card, clip, z): (Rect, Rect, &ColourSizes),
     (i, palette): (u32, &PaletteView),
     top: f32,
 ) {
@@ -600,7 +706,7 @@ fn palette_cell(
         _ => {
             p.text(title_at, Align2::LEFT_CENTER, &palette.name, font, grey);
             // a tap on the card off its slots makes it current
-            let head = Rect::from_min_size(pos2(card.left(), top), vec2(k::WIDTH - k::MORE_WIDTH, k::PALETTE_GRID_TOP));
+            let head = Rect::from_min_size(pos2(card.left(), top), vec2(z.width - k::MORE_WIDTH, k::PALETTE_GRID_TOP));
             let head = head.intersect(clip);
             if head.is_positive()
                 && ui.interact(head, ui.scope_id().with(("palette head", i)), Sense::click()).clicked()
@@ -620,13 +726,15 @@ fn palette_cell(
     if visible.is_positive() && ui.interact(visible, ui.scope_id().with(("more", i)), Sense::click()).clicked() {
         st.menu = Some((i, more.center()));
     }
-    let grid =
-        Rect::from_min_size(pos2(card.left() + k::LEFT, top + k::PALETTE_GRID_TOP), vec2(k::WIDTH, 3.0 * k::CELL));
+    let grid = Rect::from_min_size(
+        pos2(card.left() + z.left, top + k::PALETTE_GRID_TOP),
+        vec2(COLUMNS as f32 * z.cell, ROWS as f32 * z.cell),
+    );
     if palette.current {
         let ring = Stroke::new(k::CURRENT_RING, c(theme().accent1));
         p.rect_stroke(grid.expand(k::CURRENT_GAP), k::CURRENT_RADIUS, ring, StrokeKind::Middle);
     }
-    palette_grid(ui, session, st, p, grid.min, (i, palette), "palette slot", clip);
+    palette_grid(ui, session, st, p, grid.min, (i, palette), "palette slot", clip, z.cell);
 }
 
 /// A palette's menu, left of its "more" button (`more` its middle), the arrow pointing right at
@@ -758,12 +866,12 @@ fn slot_menu(ui: &mut Ui, session: &Session, st: &mut ColourUi, palette: u32, sl
 
 /// The tab bar: each tab's icon and label, the page shown lit. Returns whether Pick took up the
 /// pipette.
-fn tab_bar(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, shown: ColourTab) -> bool {
+fn tab_bar(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, z: &ColourSizes, shown: ColourTab) -> bool {
     let mut picked = false;
     for (i, tab) in k::colour_tabs().into_iter().enumerate() {
         let r = Rect::from_min_size(
-            pos2(card.left() + i as f32 * k::TAB_WIDTH, card.bottom() - k::TAB_BAR),
-            vec2(k::TAB_WIDTH, k::TAB_BAR),
+            pos2(card.left() + i as f32 * z.tab_width, card.bottom() - k::TAB_BAR),
+            vec2(z.tab_width, k::TAB_BAR),
         );
         let colour = c(if tab == shown { theme().panel_title } else { theme().tab_text });
         let icon =

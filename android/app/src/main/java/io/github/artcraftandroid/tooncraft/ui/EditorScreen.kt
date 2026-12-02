@@ -170,14 +170,20 @@ fun EditorScreen(vm: CanvasViewModel) {
     // project saved) rather than leaving the app (the sheets over the editor take it first)
     BackHandler {
         s.noteBack("Back")
-        if (popover != null) popover = null else vm.toProjects()
+        if (popover != null) popover = null else if (s.colourPanelFloating()) s.closeColourPanel() else vm.toProjects()
         vm.changed()
     }
 
+    // the colour picker floating as a panel (dragged off its button): shown whatever else is open
+    val colourFloating = remember(version) { s.colourPanelFloating() }
+    val colourShown = popover == Popover.COLOUR || colourFloating
+    LaunchedEffect(colourFloating, popover) {
+        if (colourFloating && popover == Popover.COLOUR) popover = null
+    }
     // closing the colour picker adds the colour it ends on to the recent ones
     var colourWasOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(popover) {
-        if (colourWasOpen && popover != Popover.COLOUR) {
+    LaunchedEffect(colourShown) {
+        if (colourWasOpen && !colourShown) {
             s.colourPickerClosed()
             vm.changed()
             // opened from a marker's info: back to it
@@ -188,7 +194,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 popover = Popover.MARKER_INFO
             }
         }
-        colourWasOpen = popover == Popover.COLOUR
+        colourWasOpen = colourShown
     }
 
     // a notice from the core (an open area the fill tool found, the step an undo took back),
@@ -421,8 +427,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             Window(w - z.sideBar, z.topBar, z.sideBar, barH, onScroll = { d -> otherScroll = scrollWithin(os + d, otherBarContent(), barH) }) {
                 Box(Modifier.offset(0.dp, (-os).dp)) {
                     RightBar(s, vm, w, tools, if (propertiesOpen) propertiesTab == 1 else null, layersOpen, propertiesOpen, onLayers = { layersOpen = !layersOpen }, onProperties = { propertiesOpen = !propertiesOpen }, onColour = {
-                        popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
-                        anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - os)
+                        // a second tap closes the picker, floating or not
+                        if (s.colourPanelFloating()) {
+                            s.closeColourPanel()
+                            vm.changed()
+                        } else {
+                            popover = if (popover == Popover.COLOUR) null else Popover.COLOUR
+                            anchor = Offset(sides.otherX + z.sideBar / 2f, z.topBar + z.button / 2f - os)
+                        }
                     })
                 }
             }
@@ -513,6 +525,9 @@ fun EditorScreen(vm: CanvasViewModel) {
 
         notice?.let { (n, count) -> NoticeBox(n, count) { notice = null } }
 
+        // the colour picker: a popover, or (dragged off its button) floating as a panel, kept the
+        // same through the change so a drag carries on
+        if (colourShown) ColourPopover(s, vm, w, h, anchor.x, anchor.y) { if (popover == Popover.COLOUR) popover = null }
         when (popover) {
             Popover.MENU -> MenuPopover(s.guideMenu(), w, pluginMenuRows(vm), onPick = { item ->
                 when (item) {
@@ -537,7 +552,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.EASING -> EasingPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.ONION -> OnionPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
             Popover.LOOP -> LoopPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
-            Popover.COLOUR -> ColourPopover(s, vm, w, h, anchor.x, anchor.y) { popover = null }
+            Popover.COLOUR -> {}
             Popover.ADD_ROW_MENU -> {
                 val groups = s.rowAddMenu().map { g -> g.map { it to rowAddLabel(it) } }
                 MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { item ->

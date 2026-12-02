@@ -22,14 +22,12 @@ import io.github.artcraftandroid.tooncraft.core.ColourFill
 import io.github.artcraftandroid.tooncraft.core.ColourKind
 import io.github.artcraftandroid.tooncraft.core.GradientStopView
 import io.github.artcraftandroid.tooncraft.core.Session
-import io.github.artcraftandroid.tooncraft.core.colourSizes
 import io.github.artcraftandroid.tooncraft.core.gradientLooks
 import io.github.artcraftandroid.tooncraft.core.gradientSliderPlace
 import io.github.artcraftandroid.tooncraft.core.gradientStopX
 
 private object GradientLook {
     val g = gradientLooks()
-    val z = colourSizes()
 }
 
 /** `hex` at [alpha]. */
@@ -76,14 +74,13 @@ fun DrawScope.gradientCell(
     drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(shape) }, brush)
 }
 
-/** The Solid, Linear and Radial buttons at the popover's top right (its card at [left], [top], [pw] wide), the kind shown ringed. */
+/** The Solid, Linear and Radial buttons in their box (its top left at [left], [top]: the popover's top right, the floating panel's top middle), the kind shown ringed. */
 @Composable
-fun GradientKindButtons(s: Session, vm: CanvasViewModel, kind: ColourKind, left: Float, top: Float, pw: Float) {
+fun GradientKindButtons(s: Session, vm: CanvasViewModel, kind: ColourKind, left: Float, top: Float) {
     val g = GradientLook.g
     val fg = Look.theme.foreground
-    val first = left + pw - g.kindRight - 2 * g.kindPitch - g.kindButton
     listOf(ColourKind.SOLID, ColourKind.LINEAR, ColourKind.RADIAL).forEachIndexed { i, k ->
-        At(first + i * g.kindPitch, top + g.kindTop, g.kindButton, g.kindButton) {
+        At(left + i * g.kindPitch, top, g.kindButton, g.kindButton) {
             Canvas(Modifier.fillMaxSize().clickable {
                 if (s.setColourKind(k)) vm.changed()
             }) {
@@ -102,19 +99,16 @@ fun GradientKindButtons(s: Session, vm: CanvasViewModel, kind: ColourKind, left:
 }
 
 /**
- * The gradient slider at the content's top (the card at [left], [top]): the stops' colours along
- * the track, a handle a stop (the selected one ringed); a tap on the track puts a stop in, a
- * middle stop drags, the selected middle stop tapped again offers Delete ([onMenu], the handle's
- * top in screen units).
+ * The gradient slider at the content's top (its left at [x0], top at [y0], [width] wide): the
+ * stops' colours along the track, a handle a stop (the selected one ringed); a tap on the track
+ * puts a stop in, a middle stop drags, the selected middle stop tapped again offers Delete
+ * ([onMenu], the handle's top in screen units).
  */
 @Composable
-fun GradientSlider(s: Session, vm: CanvasViewModel, fill: ColourFill, left: Float, top: Float, onMenu: (UInt, Offset) -> Unit) {
+fun GradientSlider(s: Session, vm: CanvasViewModel, fill: ColourFill, x0: Float, y0: Float, width: Float, onMenu: (UInt, Offset) -> Unit) {
     val g = GradientLook.g
-    val z = GradientLook.z
     val shown by rememberUpdatedState(fill)
-    val x0 = left + z.left
-    val y0 = top + z.top
-    At(x0, y0, z.width, g.sliderHeight) {
+    At(x0, y0, width, g.sliderHeight) {
         Canvas(
             Modifier.fillMaxSize().pointerInput(Unit) {
                 awaitEachGesture {

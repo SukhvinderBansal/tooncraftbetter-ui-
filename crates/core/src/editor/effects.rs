@@ -968,6 +968,12 @@ impl Editor {
 
     // ---- an effect's colour well, edited by the colour picker ----
 
+    /// Whether the colour picker picks the tools' colour (not an effect's, a marker's, a guide's,
+    /// a path's, a text's or the paper's).
+    pub fn picks_tools_colour(&self) -> bool {
+        self.colour_target.is_none()
+    }
+
     /// Opens effect `id`'s colour well: the picker shows and changes its colour (straight alpha
     /// kept) until [`Editor::end_effect_colour`]. False when it has no colour.
     pub fn edit_effect_colour(&mut self, row: bool, id: Id) -> bool {

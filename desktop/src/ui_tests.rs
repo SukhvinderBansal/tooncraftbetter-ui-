@@ -728,6 +728,86 @@ fn the_colour_popover_turns_a_path_layer_to_a_gradient_and_its_slider_puts_stops
 }
 
 #[test]
+fn the_colour_popover_dragged_by_its_top_floats_as_a_panel_and_the_canvas_round_it_draws() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the colour button (its middle) opens the popover: its card from (966, 59.5), 400 wide
+    let button = state.colour_anchor;
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    // a drag from low on the card (its Classic square) moves the colour, not the card
+    feed(&ctx, drag_events(egui::pos2(1166.0, 200.0), egui::pos2(1100.0, 260.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert!(!session.colour_panel_floating());
+    assert_eq!(state.popover, Some(Popover::Colour));
+    // dragged by the grabber (200 across, 9 down) to (700, 300): it floats, 300 × 400, its corner
+    // moved as far as the press
+    feed(&ctx, drag_events(egui::pos2(1166.0, 68.5), egui::pos2(700.0, 300.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.colour_panel_floating());
+    assert_eq!(state.popover, None);
+    let card = egui::Rect::from_min_size(egui::pos2(500.0, 291.0), egui::vec2(300.0, 400.0));
+    assert_eq!(state.colour_panel, Some(card));
+    // the picker stays open (the gradient gizmo and the recent colours count it so)
+    let before = session.colour_state().recent.len();
+    // a stroke on the canvas beside it draws, and the panel stays
+    assert!(!session.tool_state().can_undo);
+    feed(&ctx, drag_events(egui::pos2(200.0, 300.0), egui::pos2(320.0, 420.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert!(session.tool_state().can_undo, "the canvas beside the panel took the stroke");
+    assert!(session.colour_panel_floating());
+    // a stroke across the panel's blank part (between the hue bar and the tabs) draws nothing
+    let revision = session.revision();
+    feed(&ctx, drag_events(egui::pos2(560.0, 631.0), egui::pos2(760.0, 640.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    assert_eq!(session.revision(), revision, "nothing painted under the panel");
+    // dragged again by its grabber (150 across): it moves, kept on the screen
+    feed(&ctx, drag_events(egui::pos2(650.0, 300.0), egui::pos2(1600.0, 1000.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    let f = session.colour_panel_frame(1440.0, 900.0).unwrap();
+    assert_eq!((f.left, f.top), (1440.0 - 310.0, 900.0 - 410.0));
+    // the Values tab (the third of five tabs of 60): the switch shows Hue first, then Red
+    let card = state.colour_panel.unwrap();
+    feed(&ctx, click_at(card.left_bottom() + egui::vec2(150.0, -25.0)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.colour_picker().tab, tooncraft_core::ColourTab::Values);
+    let z = tooncraft_core::colours::colour_sizes_for(true);
+    let rgb = card.min + egui::vec2(z.left + z.width * 0.75, z.selector_top + z.selector_height / 2.0);
+    feed(&ctx, click_at(rgb), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.colour_picker().values_rgb);
+    assert_eq!(session.colour_values_shown()[0].label, "Red");
+    // the colour button closes it (the colour joins the recent ones as the picker closes)
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.colour_panel_floating());
+    assert_eq!((state.popover, state.colour_panel), (None, None));
+    assert!(session.colour_state().recent.len() >= before);
+    // opened again it is a popover; floated once more, its close button closes it
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    feed(&ctx, drag_events(egui::pos2(1166.0, 68.5), egui::pos2(700.0, 300.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let card = state.colour_panel.unwrap();
+    feed(&ctx, click_at(card.min + egui::vec2(z.close_left + 10.0, z.close_top + 10.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.colour_panel_floating());
+    assert_eq!((state.popover, state.colour_panel), (None, None));
+}
+
+#[test]
 fn a_recent_gradient_is_drawn_and_a_tap_on_it_puts_it_back_on_the_path_layer() {
     use tooncraft_core::editor::gradients::ColourKind;
     let ctx = context();

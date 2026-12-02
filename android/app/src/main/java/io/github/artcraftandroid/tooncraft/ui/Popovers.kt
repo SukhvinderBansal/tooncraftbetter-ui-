@@ -56,7 +56,7 @@ import kotlin.math.roundToInt
 
 /** The segmented control: a track with the chosen segment raised. */
 @Composable
-private fun Segmented(labels: List<String>, chosen: Int, modifier: Modifier, onPick: (Int) -> Unit) {
+internal fun Segmented(labels: List<String>, chosen: Int, modifier: Modifier, onPick: (Int) -> Unit) {
     val t = Look.theme
     Row(modifier.background(rgb(t.segmentTrack), RoundedCornerShape(8.dp)).padding(2.dp)) {
         labels.forEachIndexed { i, text ->

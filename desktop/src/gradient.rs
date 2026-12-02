@@ -129,14 +129,15 @@ pub fn cell(p: &egui::Painter, r: Rect, corners: egui::CornerRadius, stops: &[Gr
     p.add(Shape::mesh(mesh));
 }
 
-/// The Solid, Linear and Radial buttons at the popover's top right, the kind shown ringed.
-pub fn kind_buttons(ui: &mut Ui, session: &Session, p: &egui::Painter, card: Rect, kind: ColourKind) {
+/// The Solid, Linear and Radial buttons in their box (its top left `at`: the popover's top right,
+/// the floating panel's top middle), the kind shown ringed.
+pub fn kind_buttons(ui: &mut Ui, session: &Session, p: &egui::Painter, at: Pos2, kind: ColourKind) {
     let l = gradient_looks();
-    let left = card.right() - l.kind_right - 2.0 * l.kind_pitch - l.kind_button;
+    let left = at.x;
     let fg = theme().foreground;
     let r = l.kind_button / 2.0;
     for (i, k) in [ColourKind::Solid, ColourKind::Linear, ColourKind::Radial].into_iter().enumerate() {
-        let centre = pos2(left + i as f32 * l.kind_pitch + r, card.top() + l.kind_top + r);
+        let centre = pos2(left + i as f32 * l.kind_pitch + r, at.y + r);
         match k {
             ColourKind::Solid => {
                 p.circle_filled(centre, r, tint(fg, 0.5));
@@ -175,12 +176,19 @@ fn checker(p: &egui::Painter, r: Rect) {
     }
 }
 
-/// The gradient slider at the content's top: the stops' colours along the track at their places,
-/// a handle a stop (the selected one ringed); a tap on the track puts a stop in, a middle stop
-/// drags, the selected middle stop tapped again offers Delete.
-pub fn slider(ui: &mut Ui, session: &Session, st: &mut GradientUi, p: &egui::Painter, card: Rect, fill: &ColourFill) {
+/// The gradient slider at the content's top (`content`: its left, top and width): the stops'
+/// colours along the track at their places, a handle a stop (the selected one ringed); a tap on the
+/// track puts a stop in, a middle stop drags, the selected middle stop tapped again offers Delete.
+pub fn slider(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut GradientUi,
+    p: &egui::Painter,
+    content: Rect,
+    fill: &ColourFill,
+) {
     let l = gradient_looks();
-    let slider = Rect::from_min_size(card.min + vec2(k::LEFT, k::TOP), vec2(k::WIDTH, l.slider_height));
+    let slider = Rect::from_min_size(content.min, vec2(content.width(), l.slider_height));
     let track = Rect::from_center_size(slider.center(), vec2(slider.width(), l.track));
     let radius = l.track / 2.0;
     if fill.stops.iter().any(|s| s.alpha < 1.0) {

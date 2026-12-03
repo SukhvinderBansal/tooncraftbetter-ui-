@@ -762,6 +762,14 @@ impl Editor {
         self.effects(row).iter().any(|e| e.selected)
     }
 
+    /// Whether effect `id` is on a row, a drawing layer or the paper of the open clip.
+    pub(super) fn has_effect(&self, id: Id) -> bool {
+        let Some(c) = self.clip() else { return false };
+        let rows = c.layers.iter().flat_map(|r| r.effects.iter());
+        let layers = c.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).flat_map(|l| l.effects.iter());
+        c.paper.effects.iter().chain(rows).chain(layers).any(|e| e.id == id)
+    }
+
     /// Selects effect `id` (its settings card shows), or none. A rig picks the bone tool (which
     /// gives way to the transform tool once no rig is selected).
     pub fn select_effect(&mut self, id: Option<Id>) {

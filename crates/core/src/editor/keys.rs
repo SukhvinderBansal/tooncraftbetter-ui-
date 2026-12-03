@@ -1202,6 +1202,66 @@ impl Editor {
         (hidden, open)
     }
 
+    /// The local frames of a property row's keys (a row of several channels: every channel's),
+    /// in order, each once: a key's place among them is how a file names it.
+    fn spec_locals(&self, s: &KeySpec) -> Vec<i64> {
+        let Some((keys, _)) = self.keys_of(s.keys_box()) else { return Vec::new() };
+        let mut locals: Vec<i64> =
+            s.channels.iter().filter_map(|c| keys.channel(c)).flat_map(|c| c.keys.iter().map(|k| k.frame)).collect();
+        locals.sort_unstable();
+        locals.dedup();
+        locals
+    }
+
+    /// Keyframe mode's selected rows and selected keys as a project file keeps them: each row's
+    /// owner and id (a header's by [`HEADER_TRACK`]), and each row's selected keys by their
+    /// places among its keys.
+    pub(super) fn kept_key_picks(&self) -> (Vec<KeptTrack>, Vec<(KeptTrack, Vec<usize>)>) {
+        let kept = |t: &KeyTrack| t.owner.map(|owner| KeptTrack { owner, channel: t.id.clone() });
+        let mut rows: Vec<KeptTrack> =
+            self.key_pick.rows.iter().chain(&self.key_pick.headers).filter_map(|(_, t)| kept(t)).collect();
+        rows.sort();
+        rows.dedup();
+        let specs = self.key_specs();
+        let mut by_row: std::collections::BTreeMap<KeptTrack, BTreeSet<usize>> = std::collections::BTreeMap::new();
+        for (i, local) in self.picked_keys_in(&specs) {
+            let Some(s) = specs.get(i) else { continue };
+            let (Some(track), Some(place)) = (kept(&s.track()), self.spec_locals(s).iter().position(|l| *l == local))
+            else {
+                continue;
+            };
+            by_row.entry(track).or_default().insert(place);
+        }
+        (rows, by_row.into_iter().map(|(t, places)| (t, places.into_iter().collect())).collect())
+    }
+
+    /// Takes keyframe mode's selected rows and keys from a project file's (those naming no row
+    /// shown now left out): the keys on the selected row's current drawing.
+    pub(super) fn take_kept_key_picks(&mut self, rows: &[KeptTrack], picks: &[(KeptTrack, Vec<usize>)]) {
+        let specs = self.key_specs();
+        let find = |k: &KeptTrack| specs.iter().find(|s| s.owner == Some(k.owner) && s.track().id == k.channel);
+        let mut pick = KeyPick::default();
+        for k in rows {
+            if k.channel == HEADER_TRACK {
+                if let Some(s) = specs.iter().find(|s| s.owner == Some(k.owner) && s.header.is_some()) {
+                    pick.headers.insert(s.header_pick());
+                }
+            } else if let Some(s) = find(k) {
+                pick.rows.insert(s.pick());
+                pick.row = Some(s.pick());
+            }
+        }
+        for (k, places) in picks {
+            let Some(s) = find(k) else { continue };
+            let locals = self.spec_locals(s);
+            pick.keys.extend(places.iter().filter_map(|i| locals.get(*i)).map(|l| (s.pick(), *l)));
+        }
+        if !pick.keys.is_empty() {
+            pick.of = Some((self.timeline_row_id(), self.current_drawing_id()));
+        }
+        self.key_pick = pick;
+    }
+
     /// Takes keyframe mode's hidden rows and open groups from a project file's.
     pub(super) fn take_kept_tracks(&mut self, hidden: &KeptRows, open: &KeptRows) {
         self.key_hidden = hidden

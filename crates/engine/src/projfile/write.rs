@@ -1395,6 +1395,24 @@ impl<'a> Writer<'a> {
         Value::Array(out)
     }
 
+    /// Keyframe mode's selected rows (`sCG`): each `{"l": owner, "c": channel}`, those of anything
+    /// gone left out.
+    fn key_rows(&self, rows: &[(String, String)]) -> Value {
+        let kept = rows.iter().filter(|(owner, _)| !self.skip_uuids.contains(owner));
+        Value::Array(kept.map(|(owner, channel)| json!({"l": owner, "c": channel})).collect())
+    }
+
+    /// The selected keys (`sKI`): pairs of a row (`{"l": owner, "c": channel}`) and its keys'
+    /// places, those of anything gone left out.
+    fn key_picks(&self, picks: &[((String, String), Vec<usize>)]) -> Value {
+        let mut out = Vec::new();
+        for ((owner, channel), places) in picks.iter().filter(|((owner, _), _)| !self.skip_uuids.contains(owner)) {
+            out.push(json!({"l": owner, "c": channel}));
+            out.push(json!(places));
+        }
+        Value::Array(out)
+    }
+
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
@@ -2723,6 +2741,15 @@ impl<'a> Writer<'a> {
             if !view.selected_points.is_empty() {
                 m.insert("sPC".into(), points(&view.selected_points));
             }
+            if view.effect.is_some() {
+                m.insert("sE".into(), self.selection(&view.effect));
+            }
+            if !view.key_rows.is_empty() {
+                m.insert("sCG".into(), self.key_rows(&view.key_rows));
+            }
+            if !view.key_picks.is_empty() {
+                m.insert("sKI".into(), self.key_picks(&view.key_picks));
+            }
             if !view.magnetic {
                 m.insert("mT".into(), json!(false));
             }
@@ -2787,6 +2814,15 @@ impl<'a> Writer<'a> {
         }
         if view.selected_points != then.selected_points {
             m.insert("sPC".into(), points(&view.selected_points));
+        }
+        if view.effect != then.effect {
+            m.insert("sE".into(), self.selection(&view.effect));
+        }
+        if view.key_rows != then.key_rows {
+            m.insert("sCG".into(), self.key_rows(&view.key_rows));
+        }
+        if view.key_picks != then.key_picks {
+            m.insert("sKI".into(), self.key_picks(&view.key_picks));
         }
         // each scene's own, where it changed (an older file keeps one for every scene: the open
         // scene's)

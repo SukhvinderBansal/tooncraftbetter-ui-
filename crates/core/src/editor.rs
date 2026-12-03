@@ -4916,9 +4916,12 @@ impl Editor {
         self.header_press = None;
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
-        // keyframe mode's hidden rows and open groups as the file keeps them; nothing selected
+        // keyframe mode's hidden rows and open groups as the file keeps them; the effect, rows and
+        // keys selected as it keeps them
         self.take_kept_tracks(&state.hidden_tracks, &state.open_tracks);
+        self.effect_pick = state.selected_effect.filter(|id| self.has_effect(*id));
         self.key_pick = keys::KeyPick::default();
+        self.take_kept_key_picks(&state.key_rows, &state.key_picks);
         // the selected path layer's selected points as the file keeps them
         self.take_kept_points(&state.selected_points);
         self.flip = (false, false);
@@ -4941,6 +4944,9 @@ impl Editor {
             }
         }
         let (hidden_tracks, open_tracks) = self.kept_tracks();
+        // what is selected in the scene (not in a symbol opened in it)
+        let in_scene = self.open_symbol().is_none();
+        let (key_rows, key_picks) = if in_scene { self.kept_key_picks() } else { Default::default() };
         EditState {
             scene: self.scene,
             frame,
@@ -4963,6 +4969,9 @@ impl Editor {
             hidden_tracks,
             open_tracks,
             selected_points: self.kept_points(),
+            selected_effect: self.effect_pick.filter(|_| in_scene),
+            key_rows,
+            key_picks,
         }
     }
 

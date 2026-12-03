@@ -375,6 +375,7 @@ fn hidden_rows_and_open_groups_stay_in_the_project_file() {
     assert!(e.key_row_action(R::ExpandGroup));
     let shown = labels(&e);
     assert_eq!(shown[..4], ["Blur Radius", "Opacity", "Offset X", "Offset Y"]);
+    let picked = rows(&e);
     let bytes = tooncraft_engine::projfile::write(&e.project, &e.edit_state(), 0).unwrap();
     let back = tooncraft_engine::projfile::read(&bytes).unwrap();
     let mut f = Editor::new(Project::new("other", 20, 20, 24));
@@ -382,7 +383,7 @@ fn hidden_rows_and_open_groups_stay_in_the_project_file() {
     f.open(back.project, &back.state);
     assert_eq!(labels(&f), shown);
     assert!(f.key_rows_hidden_under(0));
-    assert!(rows(&f).is_empty(), "nothing selected in a project just opened");
+    assert_eq!(rows(&f), picked, "the rows selected as the file keeps them");
     // shown again and saved: every row back after the next opening
     assert!(f.show_all_key_rows());
     let bytes = tooncraft_engine::projfile::write(&f.project, &f.edit_state(), 0).unwrap();

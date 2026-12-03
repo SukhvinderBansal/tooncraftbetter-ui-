@@ -416,3 +416,44 @@ fn the_umbrella_row_and_only_the_rows_with_keys_show_as_settings_say() {
     let labels: Vec<String> = e.key_rows().into_iter().map(|r| r.label).collect();
     assert_eq!(labels, ["Rotation", "Scale", "Opacity"]);
 }
+
+#[test]
+fn the_selected_effect_rows_and_keys_are_kept_in_the_file_and_reopened() {
+    use std::collections::BTreeSet;
+    let mut e = editor();
+    // a blur on the layer, selected; then Opacity's keys on frames 4 and 7 (its second and third)
+    // and the Rotation and Opacity rows selected
+    assert!(e.add_effect(false, tooncraft_engine::effects::GAUSSIAN_BLUR));
+    let blur = e.effect_pick;
+    assert!(blur.is_some());
+    let place = |e: &Editor, label: &str| e.key_rows().iter().position(|r| r.label == label).unwrap();
+    let (rotation, opacity) = (place(&e, "Rotation"), place(&e, "Opacity"));
+    e.set_picked_rows(Some(opacity), [rotation, opacity].into());
+    e.set_picked_keys([(opacity, 3), (opacity, 6)].into());
+    let (rows, keys) = (e.picked_rows(), e.picked_keys());
+    assert_eq!(keys.len(), 2);
+    let bytes = tooncraft_engine::projfile::write(&e.project, &e.edit_state(), 0).unwrap();
+    let back = tooncraft_engine::projfile::read(&bytes).unwrap();
+    // as the file names them: the effect, both rows, Opacity's keys by their places (1 and 2)
+    assert!(back.state.selected_effect.is_some());
+    assert_eq!(back.state.key_rows.len(), 2);
+    assert_eq!(
+        back.state.key_picks.iter().map(|(t, p)| (t.channel.as_str(), p.clone())).collect::<Vec<_>>(),
+        [(OPACITY, vec![1, 2])]
+    );
+    let mut f = Editor::new(Project::new("u", 200, 100, 24));
+    f.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    f.open(back.project, &back.state);
+    assert!(f.effect_pick.is_some());
+    assert_eq!((f.picked_rows(), f.picked_keys()), (rows, keys));
+    // written again, the same
+    let again =
+        tooncraft_engine::projfile::read(&tooncraft_engine::projfile::write(&f.project, &f.edit_state(), 0).unwrap())
+            .unwrap();
+    assert_eq!((again.state.key_rows, again.state.key_picks), (back.state.key_rows, back.state.key_picks));
+    // nothing selected: none kept
+    f.set_effect_pick(None);
+    f.set_picked_keys(BTreeSet::new());
+    let none = f.edit_state();
+    assert_eq!((none.selected_effect, none.key_rows.len(), none.key_picks.len()), (None, 0, 0));
+}

@@ -2409,6 +2409,31 @@ impl Reader {
         };
         st.hidden_tracks = tracks("hC");
         st.open_tracks = tracks("eC");
+        // the selected effect, keyframe mode's selected rows (tracks `l`, `c`) and their selected
+        // keys (pairs of a track and its keys' places), those naming what isn't here left out
+        let track = |t: &Value| -> Option<super::KeptTrack> {
+            let owner = *with_papers.get(str_at(t, "l")?)?;
+            Some(super::KeptTrack { owner, channel: str_at(t, "c")?.to_owned() })
+        };
+        st.selected_effect = str_at(e, "sE").and_then(|u| by_uuid.get(u)).copied();
+        let mut rows: Vec<super::KeptTrack> = array_at(e, "sCG").iter().filter_map(track).collect();
+        rows.sort();
+        rows.dedup();
+        st.key_rows = rows;
+        st.key_picks = array_at(e, "sKI")
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|[t, list]| {
+                let places: std::collections::BTreeSet<usize> = list
+                    .as_array()?
+                    .iter()
+                    .take(MOST_POINTS)
+                    .filter_map(|i| usize::try_from(i.as_i64()?).ok())
+                    .collect();
+                Some((track(t)?, places.into_iter().collect::<Vec<_>>())).filter(|(_, p)| !p.is_empty())
+            })
+            .collect();
         // the selected layer's selected path points: each `{"s": run, "p": point}`
         let index = |v: &Value, k: &str| i64_at(v, k).and_then(|n| usize::try_from(n).ok());
         let mut points: Vec<(usize, usize)> = array_at(e, "sPC")

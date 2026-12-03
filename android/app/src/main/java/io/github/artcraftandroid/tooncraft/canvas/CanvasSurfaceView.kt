@@ -230,10 +230,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             else -> return false
         }
         // a pointer held still takes the pipette up when its time comes (the core says when)
-        holdCheck?.let { removeCallbacks(it) }
-        holdCheck = vm.session.touchDue()?.let { due ->
-            Runnable { if (vm.session.touchTick()) vm.changed() }.also { postDelayed(it, (due * 1000.0).toLong() + 1) }
-        }
+        checkHold()
         // the bars show what a stroke or tap changed once it ends (undo, the drawing's thumbnail)
         if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed() else vm.moved()
         // a tap with the text tool may start or end editing a text: the keyboard follows
@@ -243,6 +240,22 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             if (keyboard && e.actionMasked == MotionEvent.ACTION_UP) inputMethods?.showSoftInput(this, 0)
         }
         return true
+    }
+
+    /**
+     * Asks the core when a pointer held still is next due to do something (take the pipette up, turn
+     * a resting pen's stroke into a shape) and looks then. A stroke's latest samples may still wait
+     * for the canvas's frame when it is asked: a look that came early asks again, while the time
+     * lies ahead.
+     */
+    private fun checkHold() {
+        holdCheck?.let { removeCallbacks(it) }
+        holdCheck = vm.session.touchDue()?.let { due ->
+            Runnable {
+                holdCheck = null
+                if (vm.session.touchTick()) vm.changed() else if ((vm.session.touchDue() ?: 0.0) > 0.0) checkHold()
+            }.also { postDelayed(it, (due * 1000.0).toLong() + 1) }
+        }
     }
 
     /**

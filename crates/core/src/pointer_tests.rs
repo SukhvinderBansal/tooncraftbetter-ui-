@@ -190,3 +190,80 @@ fn a_slow_pinchs_samples_that_come_in_late_keep_their_own_times_and_fit_nothing(
     // a quick pinch (0.7 of the spread in a sixtieth) late as well: still fits
     assert_eq!(pinch(true, 2, 0.7), (Some(TouchOutcome::Refit), true), "a quick pinch");
 }
+
+/// A pen sending 470 samples a second (a tablet's, one sample an event, the system's guess after
+/// each and the interface asking when a held pen is due and what to show, as Android does) while
+/// the canvas's own thread draws a frame every 17 ms (a tester's line trailed the pen and caught
+/// up in chunks, the interface's thread busy painting for up to 1.75 s): no event paints on the
+/// interface's thread (each only puts its samples by, at most 5 ms), every frame takes every
+/// sample since the last and shows the line reaching the latest (its reach to the pen drawn
+/// after the frame's last move, not up to a sixtieth of a second of the pen's own time old), and
+/// the stroke is whole when the pen lifts. Then, the stroke over, moves are taken as they come.
+#[test]
+fn a_fast_pens_samples_wait_for_the_frame_and_every_frame_shows_the_line_at_the_pen() {
+    let s = session();
+    s.tap_tool(Tool::Brush);
+    // the legacy Brush Pen (its smoothing draws the line's reach to the pen ahead of it)
+    let lib = s.brush_library();
+    let mut picked = false;
+    for c in 0..lib.collections.len() as u32 {
+        s.show_brush_collection(c);
+        if let Some(i) = s.brush_library().brushes.iter().position(|b| b.name == "Brush Pen") {
+            s.pick_brush(i as u32);
+            picked = true;
+            break;
+        }
+    }
+    assert!(picked);
+    s.shared.frames_take_moves.store(true, std::sync::atomic::Ordering::Release);
+    // 1000 canvas pixels a second along y = 250 (below the square), 470 samples a second
+    let rate = 470.0f32;
+    let canvas_at = |k: u32| (40.0 + 1000.0 * k as f32 / rate, 250.0);
+    let pen = |s: &Session, phase: Phase, k: u32| {
+        let (x, y) = on_screen(s, canvas_at(k));
+        s.pointer_now(1, phase, PointerKind::Pen, x, y, 0.6, 0.0, 0.0, 0.0, 0.0);
+    };
+    let painted = |s: &Session, (x, y): (f32, f32)| {
+        s.edit(|e| {
+            e.current_drawing()
+                .and_then(|d| d.layers.first())
+                .map_or(0, |l| l.pixels.pixel_at(x.round() as i32, y.round() as i32)[3])
+        })
+    };
+    pen(&s, Phase::Down, 0);
+    let (mut slowest, mut frames, mut short) = (Duration::ZERO, 0, Vec::new());
+    for k in 1..=130u32 {
+        let at = on_screen(&s, canvas_at(k));
+        let next = on_screen(&s, canvas_at(k + 1));
+        let t = Instant::now();
+        s.pointer_moves(1, PointerKind::Pen, vec![PointerSample { pressure: 0.6, ..sample(at) }]);
+        s.pointer_predicted(1, PointerKind::Pen, vec![crate::PredictedPoint { x: next.0, y: next.1, pressure: 0.6 }]);
+        let _ = s.touch_due();
+        let _ = s.pipette_loupe();
+        slowest = slowest.max(t.elapsed());
+        assert!(crate::moves_waiting(&s.shared), "sample {k} was taken in on the interface's thread");
+        // a frame every 8 samples (17 ms): it takes them all in and shows the line at the pen
+        if k % 8 == 0 {
+            let _ = crate::gather_away(&s.shared, 0.0, |_| true);
+            assert!(!crate::moves_waiting(&s.shared));
+            frames += 1;
+            if painted(&s, canvas_at(k)) == 0 {
+                short.push(k);
+            }
+        }
+    }
+    pen(&s, Phase::Up, 130);
+    println!("{frames} frames; the slowest event took {slowest:?}");
+    assert!(short.is_empty(), "frames after samples {short:?} showed the line short of the pen");
+    assert!(slowest < Duration::from_millis(5), "{slowest:?}");
+    // the stroke whole once the pen lifts (the samples after the last frame taken by the lift)
+    let gaps: Vec<u32> = (1..=130).filter(|&k| painted(&s, canvas_at(k)) == 0).collect();
+    assert!(gaps.is_empty(), "no paint under samples {gaps:?}");
+    assert!(!crate::moves_waiting(&s.shared));
+    // no stroke: a move is taken as it comes
+    s.tap_tool(Tool::Pointer);
+    pen(&s, Phase::Down, 0);
+    s.pointer_moves(1, PointerKind::Pen, vec![sample(on_screen(&s, canvas_at(5)))]);
+    assert!(!crate::moves_waiting(&s.shared));
+    pen(&s, Phase::Up, 5);
+}

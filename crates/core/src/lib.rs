@@ -1159,12 +1159,25 @@ pub(crate) struct Shared {
     /// taken in by the next to hold it, in order (see [`take_moves`]): the interface's thread
     /// never waits on a frame for a move.
     moves: Mutex<Vec<PointerEvent>>,
+    /// The system's latest guesses of where a pointer goes next, waiting with the moves to be
+    /// taken in after them.
+    predicted: Mutex<Option<Guesses>>,
+    /// The canvas's own thread draws its frames (see [`Session::attach_window`]): while a stroke
+    /// is laid, the pen's moves and guesses wait for the next frame to take them in, all of them
+    /// at once, so the interface's thread never falls behind a pen however fast it sends (see
+    /// [`moves_wait_for_frames`]).
+    pub(crate) frames_take_moves: std::sync::atomic::AtomicBool,
+    /// A brush, eraser or smudge stroke is being laid, as last seen.
+    pub(crate) painting: std::sync::atomic::AtomicBool,
     /// When (the session's clock) a held pointer or a resting pen is next due to do something, as
     /// last worked out: told while the session is held elsewhere (see [`Session::touch_due`]).
     pub(crate) touch_due_at: Mutex<Option<f64>>,
     /// The GPU the canvas last drew on: exports smooth their frames on it.
     pub(crate) export_gpu: Mutex<Option<export_frames::ExportGpu>>,
 }
+
+/// The system's guesses of where a pointer goes next: its id, kind and places (with pressures).
+type Guesses = (u64, PointerKind, Vec<(Vec2, f32)>);
 
 /// A frame's times (see [`Session::last_frame_times`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1237,8 +1250,14 @@ impl Session {
     /// `f` with the session held (`st`): the moves waiting taken in first, what follows every
     /// change after.
     fn held<T>(&self, st: &mut State, f: impl FnOnce(&mut State) -> T) -> T {
-        take_moves(&self.shared, st);
+        // (a stroke's moves waiting for the canvas's frame are left to it: asked what to show, the
+        // interface's thread never paints them; a pointer's own events and the clock take them
+        // first, in order)
+        if !moves_wait_for_frames(&self.shared) {
+            take_moves(&self.shared, st);
+        }
         let out = f(st);
+        self.shared.painting.store(st.editor.painting(), std::sync::atomic::Ordering::Release);
         // the plugins told what changed
         if let Some(plugins) = st.plugins.clone() {
             plugins.notice_changes(st);
@@ -1617,10 +1636,16 @@ fn pointer_held(shared: &Shared, st: &mut State, now: f64, event: PointerEvent) 
     if matches!(event.phase, Phase::Up | Phase::Cancel) {
         settings_api::keep_settings(st);
     }
-    // (when a held pointer is next due, for asks while the session is held elsewhere)
+    note_touch_due(shared, st);
+    shared.painting.store(st.editor.painting(), std::sync::atomic::Ordering::Release);
+    outcome
+}
+
+/// When a held pointer is next due to do something, kept for asks while the session is held
+/// elsewhere or a stroke's moves wait for the frame (see [`Session::touch_due`]).
+pub(crate) fn note_touch_due(shared: &Shared, st: &State) {
     let due = [st.touches.due(), st.editor.shape_assist_due()].into_iter().flatten().reduce(f64::min);
     *shared.touch_due_at.lock() = due.map(|d| d - st.touches.time_offset);
-    outcome
 }
 
 /// The budget a run of a pointer's moves is taken within (see [`input_budget`]): the transform
@@ -1631,21 +1656,49 @@ fn moves_budget(st: &State) -> input_budget::FrameInput {
     input_budget::FrameInput::new(spend)
 }
 
-/// The pointer moves that came while the session was held elsewhere taken in, in order (a run of
-/// a pointer's moves within [`moves_budget`]).
+/// Whether a pointer's moves wait for the canvas's frame to take them in: while a stroke is laid
+/// with the canvas's own thread drawing (Android). Then each pen event costs the interface's
+/// thread only putting its samples by, and every frame takes all that came since it last drew
+/// before it draws (within the budget for moves, [`input_budget::MOVE_BUDGET`]).
+pub(crate) fn moves_wait_for_frames(shared: &Shared) -> bool {
+    use std::sync::atomic::Ordering;
+    shared.frames_take_moves.load(Ordering::Acquire) && shared.painting.load(Ordering::Acquire)
+}
+
+/// Whether pointer moves or guesses wait to be taken in (see [`take_moves`]).
+pub(crate) fn moves_waiting(shared: &Shared) -> bool {
+    !shared.moves.lock().is_empty() || shared.predicted.lock().is_some()
+}
+
+/// The pointer moves that came while the session was held elsewhere, or waited for the frame,
+/// taken in, in order (a run of a pointer's moves within [`moves_budget`]), then the system's
+/// latest guess of where it goes next.
 pub(crate) fn take_moves(shared: &Shared, st: &mut State) {
     let moves = std::mem::take(&mut *shared.moves.lock());
+    let predicted = shared.predicted.lock().take();
     if moves.is_empty() {
+        if let Some((id, kind, points)) = predicted {
+            st.editor.moves_taking();
+            st.touches.predict(&mut st.editor, id, kind, &points);
+            st.editor.moves_taken();
+        }
         return;
     }
     let now = shared.now();
     let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|e| Some((e.id, e.phase == Phase::Move))).collect();
     let budget = moves_budget(st);
+    // the line's reach to the pen shown once, after the last of them and the guesses
+    st.editor.moves_taking();
     for (event, later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
         if !budget.skips(later) {
             pointer_held(shared, st, now, event);
         }
     }
+    // the guesses of where the pen goes next, after where it went
+    if let Some((id, kind, points)) = predicted {
+        st.touches.predict(&mut st.editor, id, kind, &points);
+    }
+    st.editor.moves_taken();
 }
 
 /// Gathers the frame the session shows with its heavy pictures (effects, symbols' frames, keyed
@@ -1927,6 +1980,9 @@ impl Session {
                 gpu_memory: Mutex::new(applog::gpu_memory::GpuMemoryWatch::default()),
                 last_frame: Mutex::new(FrameTimes::default()),
                 moves: Mutex::new(Vec::new()),
+                predicted: Mutex::new(None),
+                frames_take_moves: std::sync::atomic::AtomicBool::new(false),
+                painting: std::sync::atomic::AtomicBool::new(false),
                 touch_due_at: Mutex::new(None),
                 export_gpu: Mutex::new(None),
             }),
@@ -2011,9 +2067,16 @@ impl Session {
                 self.shared.moves.lock().push(event);
                 return None;
             };
-            return self.held(&mut st, |st| pointer_held(&self.shared, st, now, event));
+            return self.held(&mut st, |st| {
+                take_moves(&self.shared, st);
+                pointer_held(&self.shared, st, now, event)
+            });
         }
-        self.with(|st| pointer_held(&self.shared, st, now, event))
+        self.with(|st| {
+            // (after the moves before it, those waiting for the frame too)
+            take_moves(&self.shared, st);
+            pointer_held(&self.shared, st, now, event)
+        })
     }
 
     /// The places pointer `id` (of `kind`) moved through since its last event, each at its own time
@@ -2037,6 +2100,16 @@ impl Session {
             orientation: p.orientation,
             time: happened(now, p.ago),
         });
+        // a stroke's: the canvas's thread takes them in with its next frame (or the pointer's next
+        // event first), told now unless it is busy with one (it looks for them when it is done)
+        if moves_wait_for_frames(&self.shared) {
+            self.shared.moves.lock().extend(events);
+            if let Some(st) = self.shared.state.try_lock() {
+                self.shared.wake.notify_all();
+                drop(st);
+            }
+            return;
+        }
         let Some(mut st) = self.shared.state.try_lock() else {
             self.shared.moves.lock().extend(events);
             return;
@@ -2078,6 +2151,11 @@ impl Session {
     /// brings new ones.)
     pub fn pointer_predicted(&self, id: u64, kind: PointerKind, points: Vec<PredictedPoint>) {
         let points: Vec<(Vec2, f32)> = points.iter().map(|p| (Vec2::new(p.x, p.y), p.pressure)).collect();
+        // a stroke's moves waiting for the frame: kept to follow them (the latest alone)
+        if moves_wait_for_frames(&self.shared) {
+            *self.shared.predicted.lock() = Some((id, kind, points));
+            return;
+        }
         let Some(mut st) = self.shared.state.try_lock() else { return };
         self.held(&mut st, |st| st.touches.predict(&mut st.editor, id, kind, &points));
     }
@@ -3209,6 +3287,8 @@ impl Session {
                 .spawn(move || render::run(shared, native))
                 .map_err(|e| SessionError::Window { reason: e.to_string() })?;
             *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            // the pen's moves wait for the canvas's frames to take them in from now on
+            self.shared.frames_take_moves.store(true, std::sync::atomic::Ordering::Release);
             Ok(())
         }
         #[cfg(not(target_os = "android"))]
@@ -3234,6 +3314,8 @@ impl Session {
         #[cfg(target_os = "android")]
         {
             let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+            // (no frames to take the moves in: taken as they come again, those waiting now)
+            self.shared.frames_take_moves.store(false, std::sync::atomic::Ordering::Release);
             if let Some(handle) = handle {
                 self.with(|st| st.stop = true);
                 let _ = handle.join();

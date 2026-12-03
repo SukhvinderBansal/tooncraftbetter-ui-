@@ -104,6 +104,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             session.add_effect(false, kind);
         }
     }
+    // `properties-add-effect`: the Add Effect page over the panel; `properties-turbulence`: a
+    // Turbulent Displace picked, its three cards; `properties-new-layer`: "+ › Layer"'s layer of no
+    // kind yet, selected
+    match scene {
+        "properties-add-effect" => state.effects_page = true,
+        // a Turbulent Displace's record kind
+        "properties-turbulence" => {
+            session.add_effect(false, 129);
+            session.quick_guide_skip();
+        }
+        "properties-new-layer" => session.add_drawing_layer(),
+        _ => {}
+    }
     // `properties-stroke-align`: a stroke picked, its Alignment list's page pushed (set to Inside);
     // `properties-path-cap`: a hexagon's path layer, its Cap Style list's page pushed
     if scene == "properties-stroke-align" {

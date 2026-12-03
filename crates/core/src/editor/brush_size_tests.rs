@@ -124,20 +124,24 @@ fn brush_parts_measured() {
 
 /// A big brush keeps up with the pen: a second of pen at the brush's greatest size takes under
 /// six times what it takes at 50 pixels (it took about thirteen: each sample showed the line's
-/// reach ahead again, twice over, and worked out every pixel each stamp reached), the faster of
-/// two goes, so that a busy machine counts less.
+/// reach ahead again, twice over, and worked out every pixel each stamp reached). Each size is
+/// the fastest of three goes, the two sizes taken in turn (a busy spell slows both alike), and the
+/// small brush is counted at [`SMALL_FLOOR`] at least: quicker than that, its time is mostly what
+/// any stroke costs, and the bound would shrink with it.
 #[test]
 fn a_big_brush_keeps_up_with_the_pen() {
     let second = |px: f32| {
-        (0..2)
-            .map(|_| {
-                let (times, _, _) = stroke_with(Tool::Brush, px);
-                times.iter().sum::<Duration>()
-            })
-            .min()
-            .unwrap_or_default()
+        let (times, _, _) = stroke_with(Tool::Brush, px);
+        times.iter().sum::<Duration>()
     };
-    let (small, big) = (second(50.0), second(5000.0));
+    let (mut small, mut big) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        small = small.min(second(50.0));
+        big = big.min(second(5000.0));
+    }
     println!("a second of pen: {:.0} ms at 50 px, {:.0} ms at the greatest size", ms(small), ms(big));
-    assert!(big < small * 6, "{big:?} against {small:?}");
+    assert!(big < small.max(SMALL_FLOOR) * 6, "{big:?} against {small:?}");
 }
+
+/// The least a second of pen at 50 pixels is counted at in [`a_big_brush_keeps_up_with_the_pen`].
+const SMALL_FLOOR: Duration = Duration::from_millis(30);

@@ -9,7 +9,8 @@
 //! drawn for the screen (which is drawn again as they come), so neither the interface nor a played
 //! frame ever waits for one.
 //!
-//! It is off unless asked for (`Editor::set_symbols_drawn_ahead`). A frame drawn here is drawn as the canvas would draw it, and keeps what
+//! The session draws them so (`Editor::set_symbols_drawn_ahead`; an editor of its own draws them
+//! itself unless asked). A frame drawn here is drawn as the canvas would draw it, and keeps what
 //! the canvas would keep: the symbols inside it laid out, their pictures drawn when read and kept
 //! with their layouts within the unpacked pictures' budget, its own frame alone kept drawn; only
 //! the frames the shown clip's layers read are handed over. (Drawing the frames inside it on the

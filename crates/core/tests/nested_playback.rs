@@ -202,8 +202,11 @@ fn a_tester_shaped_project_plays_in_time() {
     println!("made in {:.1} s ({} KB)", made.elapsed().as_secs_f64(), bytes.len() >> 10);
     let s = Session::new();
     s.set_memory(TOTAL, FREE, APP);
-    // (`TC_DRAWN_AHEAD=1`: symbol layers past the GPU's budget drawn ahead on a thread)
-    s.set_symbols_drawn_ahead(std::env::var_os("TC_DRAWN_AHEAD").is_some());
+    // (`TC_DRAWN_AHEAD=0`: symbol layers past the GPU's budget drawn by the canvas itself rather
+    // than ahead on a thread, as the session draws them; `=1`: ahead)
+    if let Ok(v) = std::env::var("TC_DRAWN_AHEAD") {
+        s.set_symbols_drawn_ahead(v != "0");
+    }
     let (w, h) = SCREEN;
     s.set_viewport(w as f32, h as f32, 2.0, 100.0, 100.0, 100.0, 120.0);
     let started = Instant::now();

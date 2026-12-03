@@ -1461,7 +1461,8 @@ impl Session {
                 st.saved = Some((project, state));
             }
             if let Some(plugins) = &st.plugins {
-                plugins.saved();
+                let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                plugins.saved(&name);
             }
         });
         let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len(), packed: fresh };

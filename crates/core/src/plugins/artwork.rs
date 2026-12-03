@@ -12,10 +12,12 @@ use tooncraft_engine::project::{AnimationLayer, DrawingLayer};
 
 use super::Plugins;
 use super::api::{
-    Answer, ApiError, MOST_FILE, flag, labelled, number, opt_number, opt_text, opt_whole, plain, text, unbase64, whole,
+    Answer, ApiError, MOST_FILE, base64, flag, labelled, number, opt_number, opt_text, opt_whole, plain, text,
+    unbase64, whole,
 };
 use super::caps::{AppCommands, AppKeys, AppSide, Area, ArtworkAccess, FilterTargets, PluginRef, Step};
 use super::commands::{self, AppCommand, CommandRefused};
+use super::engines::{BRUSH_KEY, Binding};
 use super::host::HostShared;
 use crate::keys::KeyCombo;
 
@@ -49,6 +51,8 @@ pub(crate) const METHODS: &[&str] = &[
     "tool.get",
     "tool.set",
     "brushes.import",
+    "brush.data",
+    "brush.set_data",
     "view.get",
     "view.set",
 ];
@@ -300,6 +304,35 @@ impl ArtworkAccess for ToonApp {
                 Ok(json!({ "done": picked }))
             }
             "brushes.import" => brushes_import(state, args),
+            "brush.data" => {
+                let (_, binding) = own_brush(state)?;
+                let plugins = self.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+                let data = plugins
+                    .engines
+                    .data_of(&binding.data)
+                    .ok_or_else(|| ApiError::not_found("the brush's data isn't kept any more"))?;
+                Ok(json!({ "data": base64(&data) }))
+            }
+            "brush.set_data" => {
+                let data = unbase64(text(args, "data")?).ok_or_else(|| ApiError::bad("`data` is base64"))?;
+                if data.len() > MOST_FILE {
+                    return Err(ApiError::new("too_big", "the brush's data is too big"));
+                }
+                let (id, binding) = own_brush(state)?;
+                let plugins = self.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+                // kept, and how it looks made now (on the plugin's thread, the session not held)
+                let sha = plugins.engines.keep_data(&data);
+                plugins.engines.make_look_now(&binding.key, &data);
+                let changed = Binding { key: binding.key, data: sha };
+                let set = state
+                    .touch(|st| {
+                        let set = st.editor.set_brush_extra(&id, BRUSH_KEY, Some(changed.to_json(data.len())));
+                        crate::brush_api::keep_library(st);
+                        set
+                    })
+                    .ok_or_else(ApiError::no_document)?;
+                if set { Ok(json!({})) } else { Err(ApiError::not_found("the brush isn't in the library any more")) }
+            }
             "view.get" => {
                 let turn = state.read(|st| st.editor.view().rotation()).ok_or_else(ApiError::no_document)?;
                 Ok(json!({ "turn": turn }))
@@ -733,6 +766,19 @@ fn layers_set(state: &mut Call<'_>, args: &Value) -> Answer {
         })
         .ok_or_else(ApiError::no_document)?;
     Ok(json!({ "done": done }))
+}
+
+/// The brush a plugin's studio works on: the current tool's (the brush editor's while it is open),
+/// if the plugin's own brush engine made it: its id and its binding to the engine.
+fn own_brush(state: &Call<'_>) -> Result<(String, Binding), ApiError> {
+    let found = state.read(|st| {
+        let brush = st.editor.brush();
+        Binding::of(brush).map(|b| (brush.id.clone(), b))
+    });
+    let found = found.ok_or_else(ApiError::no_document)?;
+    found
+        .filter(|(_, b)| b.plugin() == state.by.id)
+        .ok_or_else(|| ApiError::not_found("the brush isn't one of this plugin's brush engines' brushes"))
 }
 
 fn brushes_import(state: &mut Call<'_>, args: &Value) -> Answer {

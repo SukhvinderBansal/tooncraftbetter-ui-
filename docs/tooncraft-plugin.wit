@@ -218,6 +218,10 @@ interface brush {
 
     get: func() -> result<state, error>;
     set: func(size: option<f32>, strength: option<f32>) -> result<_, error>;
+    /// The current brush's data, in base64, if the plugin's own brush engine made it (its studio
+    /// reads it); and the brush keeping `data` from now on, its look asked again.
+    data: func() -> result<string, error>;
+    set-data: func(data: string) -> result<_, error>;
 }
 
 interface colour {
@@ -262,7 +266,7 @@ interface events {
     use types.{error};
 
     /// stroke.end, layer.add, layer.change, document.open, document.save, colour.change,
-    /// tool.change, frame.change.
+    /// tool.change, frame.change, export.done, gallery.open.
     subscribe: func(events: list<string>) -> result<_, error>;
     unsubscribe: func(events: list<string>) -> result<_, error>;
 }
@@ -286,11 +290,16 @@ interface files {
         size: u64,
     }
 
-    /// Its own `data/` folder; data in base64.
-    read: func(path: string) -> result<string, error>;
-    write: func(path: string, data: string) -> result<_, error>;
+    /// Its own `data/` folder; data in base64. With `folder` (a folder control's key on its card),
+    /// that folder outside the app, as someone picked it (one file's name as `path`, at most 256 MiB).
+    read: func(path: string, folder: option<string>) -> result<string, error>;
+    write: func(path: string, data: string, folder: option<string>) -> result<_, error>;
     delete: func(path: string) -> result<bool, error>;
-    %list: func(path: option<string>) -> result<list<entry>, error>;
+    %list: func(path: option<string>, folder: option<string>) -> result<list<entry>, error>;
+    /// A file in a folder granted to it named `to` (never over one there).
+    rename: func(folder: string, path: string, to: string) -> result<_, error>;
+    /// The folders granted to it: each its key (as `folder`) and what it is called.
+    folders: func() -> result<list<tuple<string, string>>, error>;
     /// A file the person picks, copied into `data/picked/` and told as a `picked` message.
     pick: func(accept: option<list<string>>) -> result<u64, error>;
 }
@@ -336,6 +345,18 @@ interface brushes {
     engine: func(id: string, label: string, accepts: list<string>) -> result<_, error>;
 }
 
+/// Doors: the app asking the plugin on its own paths, where nothing may wait for the plugin's thread,
+/// through a copy of its code of its own (`brush_engine`: a brush file imported, a brush's look and
+/// each stroke's dabs, the exports `docs/plugins.md` lists). A door no app has is `not_found`; one
+/// this app hasn't, `unsupported`.
+interface doors {
+    use types.{error};
+
+    open: func(door: string) -> result<_, error>;
+    close: func(door: string) -> result<_, error>;
+    %list: func() -> result<list<string>, error>;
+}
+
 interface keys {
     use types.{error};
 
@@ -365,7 +386,7 @@ interface guest {
     /// subscribes to events. 0 means started.
     start: func() -> s32;
     /// One message, as JSON: command, event, panel, panel_closed, setting, filter, brush_file,
-    /// timer, http, picked.
+    /// timer, http, picked, folder.
     message: func(text: string) -> s32;
     /// Optional: called before it's turned off.
     stop: func();
@@ -395,6 +416,7 @@ world plugin {
     import http;
     import filters;
     import brushes;
+    import doors;
     import keys;
     import log;
     export guest;

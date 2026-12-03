@@ -7,7 +7,7 @@ use tooncraft_engine::brush::BrushMode;
 use tooncraft_engine::brush::{pack, textures};
 
 use crate::brush_editor::{ChoiceGroup, Control, EditorCard, EditorTab, TextureKind};
-use crate::brushes::{BrushLibrary, preview};
+use crate::brushes::BrushLibrary;
 use crate::icons::Icon;
 use crate::{Phase, Session, State, Thumbnail};
 
@@ -670,13 +670,17 @@ fn version(b: &tooncraft_engine::brush::BrushSettings) -> u64 {
 }
 
 /// Keeps the library and the brushes held in the brush folder, if there is one and they changed.
-fn keep_library(st: &mut State) {
+pub(crate) fn keep_library(st: &mut State) {
     if !st.editor.take_library_changed() {
         return;
     }
     let Some(dir) = st.brush_dir.clone() else { return };
     if let Err(e) = st.editor.library().save(&dir) {
         log::warn!("keeping the brushes in {}: {e}", dir.display());
+    }
+    // the brush engines' data no brush names any more let go of
+    if let Some(plugins) = &st.plugins {
+        plugins.engines.forget_unused(&dir, st.editor.library());
     }
     let held = serde_json::json!({"v": 1, "held": st.editor.held_brushes()});
     if let Err(e) = crate::write_whole(&dir.join("held.json"), held.to_string().as_bytes()) {
@@ -698,6 +702,41 @@ fn import_other(bytes: &[u8], file_name: &str) -> Result<pack::Pack, BrushImport
         log::info!("a brush file named pictures it doesn't hold: {}", made.missing.join(", "));
     }
     Ok(pack::Pack { collection: Some(made.collection), brushes: made.brushes, textures: made.textures })
+}
+
+/// The brushes brush engines made of a file (`made`, each with its engine's key) joined with those
+/// the app read of it (`held`): each joins the first brush of its name not joined yet, keeping the
+/// app's settings (so it draws as the app read it while its engine is off), or comes in on a new
+/// brush of its name; either keeps its engine's key and its data's digest.
+fn join_made(mut held: pack::Pack, made: Vec<(String, craft_plugin_host::brushes::Made)>) -> pack::Pack {
+    use crate::plugins::engines::{BRUSH_KEY, Binding};
+    let mut joined = vec![false; held.brushes.len()];
+    for (key, m) in made {
+        let binding = Binding { key, data: crate::plugins::engines::data_digest(&m.data) };
+        let value = binding.to_json(m.data.len());
+        let at = held
+            .brushes
+            .iter()
+            .zip(&joined)
+            .position(|(b, j)| !*j && b.name.trim().eq_ignore_ascii_case(m.name.trim()));
+        match at {
+            Some(at) => {
+                if let (Some(b), Some(j)) = (held.brushes.get_mut(at), joined.get_mut(at)) {
+                    b.extra.insert(BRUSH_KEY.to_owned(), value);
+                    *j = true;
+                }
+            }
+            None => {
+                let mut b = tooncraft_engine::brush::BrushSettings::new_brush();
+                b.id = tooncraft_engine::projfile::random_uuid();
+                b.name = m.name.clone();
+                b.extra.insert(BRUSH_KEY.to_owned(), value);
+                held.brushes.push(b);
+                joined.push(true);
+            }
+        }
+    }
+    held
 }
 
 /// The widest or tallest picture a brush file's shape or grain may be (larger ones are refused
@@ -786,6 +825,10 @@ impl Session {
             .unwrap_or_default();
         let pictures = self.with(|st| {
             st.editor.set_library(library, &held);
+            // the brush engines' data is kept beside the library
+            if let Some(plugins) = &st.plugins {
+                plugins.engines.set_library(Some(dir.clone()));
+            }
             st.brush_dir = Some(dir);
             first_pictures(&st.editor)
         });
@@ -851,9 +894,13 @@ impl Session {
 
     /// Brush `index` of collection `collection` drawn across a `width` × `height` picture.
     pub fn brush_preview(&self, collection: u32, index: u32, width: u32, height: u32) -> Option<Thumbnail> {
-        let brush = self.edit(|e| e.library().get(collection as usize, index as usize).cloned())?;
+        let (brush, plugins) =
+            self.with(|st| (st.editor.library().get(collection as usize, index as usize).cloned(), st.plugins.clone()));
+        let brush = brush?;
         let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        Some(thumbnail(w, h, preview(&brush, w, h)))
+        // a brush a plugin's engine made, drawn by it while it is on
+        let engines = plugins.as_ref().map(|p| &*p.engines as &dyn crate::editor::outside::StrokeEngines);
+        Some(thumbnail(w, h, crate::brushes::preview_by(&brush, w, h, engines)))
     }
 
     // ---- the library's menus ----
@@ -902,6 +949,29 @@ impl Session {
 }
 
 impl Session {
+    /// The studio of the engine that made brush `place` of the library (none: the current brush)
+    /// opened in place of the brush editor, the brush taken by the tool first: whether it was (the
+    /// engine is on and has a studio).
+    fn open_engine_studio(&self, place: Option<(usize, usize)>) -> bool {
+        let (binding, plugins) = self.with(|st| {
+            let brush = match place {
+                Some((c, i)) => st.editor.library().get(c, i),
+                None => Some(st.editor.brush()),
+            };
+            (brush.and_then(crate::plugins::engines::Binding::of), st.plugins.clone())
+        });
+        let (Some(binding), Some(plugins)) = (binding, plugins) else { return false };
+        let Some(studio) = plugins.engines.studio_of(&binding.key) else { return false };
+        if let Some((c, i)) = place {
+            self.with(|st| {
+                st.editor.show_collection(c);
+                st.editor.pick_brush(i);
+                keep_library(st);
+            });
+        }
+        plugins.run_action(studio)
+    }
+
     /// [`Session::import_brushes`]'s work.
     fn import_brushes_from(&self, bytes: Vec<u8>, file_name: &str) -> Result<(), BrushImportError> {
         let done = import_brushes_into(&self.shared, bytes, file_name);
@@ -924,10 +994,21 @@ pub(crate) fn import_brushes_into(
     // can be found in it
     let ours = matches!(tooncraft_engine::brush::imports::ending(file_name).as_str(), "tsbrush" | "tsbrushes");
     let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
+    // the brush engines of the plugins on that read such files make their brushes of it too
+    let plugins = shared.state.lock().plugins.clone();
+    let made = if ours { Vec::new() } else { plugins.map(|p| p.engines.import(file_name, &bytes)).unwrap_or_default() };
     let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
         Some(held) => (held, false),
-        None => (import_other(&bytes, file_name)?, true),
+        None => match import_other(&bytes, file_name) {
+            Ok(held) => (held, true),
+            // read by an engine alone
+            Err(_) if !made.is_empty() => {
+                (pack::Pack { collection: Some(stem.clone()), brushes: Vec::new(), textures: Vec::new() }, true)
+            }
+            Err(e) => return Err(e),
+        },
     };
+    let held = join_made(held, made);
     let dir = shared.state.lock().brush_dir.clone();
     take_in_textures(dir.as_deref(), &held.textures);
     let mut st = shared.state.lock();
@@ -940,6 +1021,15 @@ pub(crate) fn import_brushes_into(
 
 #[uniffi::export]
 impl Session {
+    /// The plugin action that is the current brush's studio, if a plugin's brush engine that is on
+    /// made it and has one: the interfaces run it (`Plugins::run_action`) in place of opening the
+    /// brush editor. None: the brush editor as ever.
+    pub fn brush_studio_action(&self) -> Option<String> {
+        let (binding, plugins) =
+            self.with(|st| (crate::plugins::engines::Binding::of(st.editor.brush()), st.plugins.clone()));
+        plugins?.engines.studio_of(&binding?.key)
+    }
+
     /// The menu of brush `index` of collection `collection`: Delete only for brushes of the
     /// user's own.
     pub fn brush_actions(&self, collection: u32, index: u32) -> Vec<BrushAction> {
@@ -963,6 +1053,10 @@ impl Session {
     /// file goes; Reset and Delete come after the interface's alert). Edit opens the editor.
     pub fn brush_action(&self, collection: u32, index: u32, action: BrushAction) -> bool {
         let (c, i) = (collection as usize, index as usize);
+        // Edit on a brush a plugin's engine made opens that engine's studio, if it has one
+        if action == BrushAction::Edit && self.open_engine_studio(Some((c, i))) {
+            return true;
+        }
         self.with(|st| {
             let done = match action {
                 BrushAction::Edit => st.editor.edit_library_brush(c, i),
@@ -1078,6 +1172,10 @@ impl Session {
 
     /// Opens the brush editor on the tool's brush.
     pub fn open_brush_editor(&self) -> bool {
+        // a brush a plugin's engine made opens that engine's studio, if it has one
+        if self.open_engine_studio(None) {
+            return true;
+        }
         self.edit(|e| e.open_brush_editor())
     }
 

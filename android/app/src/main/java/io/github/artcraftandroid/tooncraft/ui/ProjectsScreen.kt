@@ -189,6 +189,8 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     var dragView by remember { mutableStateOf<DragView?>(null) }
     val scroll = rememberScrollState()
     val context = LocalContext.current
+    // plugins listening told the projects screen opened, each time it does
+    LaunchedEffect(Unit) { vm.plugins.galleryOpened() }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.importFiles(context, uris)
     }

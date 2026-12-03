@@ -53,6 +53,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         io.github.artcraftandroid.tooncraft.core.Plugins(File(app.filesDir, "plugins").absolutePath).also { p ->
             session.usePlugins(p)
             p.usePlatform(AndroidPluginPlatform { Handler(Looper.getMainLooper()).post { pluginsWoke() } })
+            // the folders picked for plugins' folder controls, through the system's document trees
+            p.useFolderAccess(SystemFolders(app))
         }
 
     /** Moves on whenever the plugins may have changed what the interface shows. */

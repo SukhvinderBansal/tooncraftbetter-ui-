@@ -126,58 +126,9 @@ fn stop_of(error: &runtime::Error) -> Stop {
     }
 }
 
-/// What a plugin can be told of as it happens, if it subscribed (`events.subscribe`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PluginEvent {
-    StrokeEnd,
-    LayerAdd,
-    LayerChange,
-    DocumentOpen,
-    DocumentSave,
-    ColourChange,
-    ToolChange,
-    FrameChange,
-}
-
-impl PluginEvent {
-    pub(crate) const ALL: [PluginEvent; 8] = [
-        PluginEvent::StrokeEnd,
-        PluginEvent::LayerAdd,
-        PluginEvent::LayerChange,
-        PluginEvent::DocumentOpen,
-        PluginEvent::DocumentSave,
-        PluginEvent::ColourChange,
-        PluginEvent::ToolChange,
-        PluginEvent::FrameChange,
-    ];
-
-    /// Its name, as a plugin subscribes to it and is told it. Never changed.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            PluginEvent::StrokeEnd => "stroke.end",
-            PluginEvent::LayerAdd => "layer.add",
-            PluginEvent::LayerChange => "layer.change",
-            PluginEvent::DocumentOpen => "document.open",
-            PluginEvent::DocumentSave => "document.save",
-            PluginEvent::ColourChange => "colour.change",
-            PluginEvent::ToolChange => "tool.change",
-            PluginEvent::FrameChange => "frame.change",
-        }
-    }
-
-    pub(crate) fn named(name: &str) -> Option<PluginEvent> {
-        PluginEvent::ALL.into_iter().find(|e| e.name() == name)
-    }
-
-    pub(crate) fn bit(self) -> u64 {
-        1 << (self as u32)
-    }
-
-    /// Whether only the latest of it matters: one waiting is replaced, not added to.
-    fn coalesces(self) -> bool {
-        matches!(self, PluginEvent::LayerChange | PluginEvent::ColourChange | PluginEvent::FrameChange)
-    }
-}
+/// What a plugin can be told of as it happens, if it subscribed (`events.subscribe`): the events
+/// every app shares, each a bit.
+pub(crate) use craft_plugin_host::events::Event as PluginEvent;
 
 /// A command a plugin added (`commands.register`): run by name, `<plugin id>:<name>`.
 #[derive(Clone, Debug, PartialEq)]
@@ -280,6 +231,8 @@ pub(crate) struct HostShared {
     ready: Condvar,
     /// Asked to stop: its thread ends after the message it is on, which is cut short.
     stopping: AtomicBool,
+    /// Its thread has ended: nothing of it runs any more (what it wrote is all written).
+    ended: AtomicBool,
     /// It changed something the interface reads, since the interface was last woken.
     dirty: AtomicBool,
     /// Numbers for its timers and requests.
@@ -323,6 +276,7 @@ impl HostShared {
             queue: Mutex::new(Queue::default()),
             ready: Condvar::new(),
             stopping: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             next: AtomicU64::new(1),
             kept: Mutex::new(kept),
@@ -354,6 +308,12 @@ impl HostShared {
 
     pub(crate) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::Relaxed)
+    }
+
+    /// Whether its thread has ended (after it was asked to stop, or stopped by itself): what it
+    /// was writing is written.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Asks it to stop: it ends after the message it is on, which is cut short.
@@ -787,6 +747,7 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
             Ok(())
         })();
         shared.wake_if_dirty();
+        shared.ended.store(true, Ordering::Release);
         match outcome {
             Ok(()) | Err(Stop::Cancelled) => ended(None),
             Err(stop) => {
@@ -884,17 +845,6 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(family(&mixed), None);
         assert_eq!(family(b"\0asm not a module"), None);
-    }
-
-    #[test]
-    fn events_have_names_of_their_own_and_bits_of_their_own() {
-        let mut bits = 0;
-        for event in PluginEvent::ALL {
-            assert_eq!(PluginEvent::named(event.name()), Some(event));
-            assert_eq!(bits & event.bit(), 0);
-            bits |= event.bit();
-        }
-        assert_eq!(PluginEvent::named("stroke.begin"), None);
     }
 
     #[test]

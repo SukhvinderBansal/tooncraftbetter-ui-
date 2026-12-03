@@ -58,6 +58,7 @@ pub mod markers;
 mod masks;
 pub mod mesh_tool;
 mod multi;
+pub(crate) mod outside;
 mod paper;
 mod path_tool;
 mod paths;
@@ -1010,6 +1011,8 @@ pub struct Editor {
     surround_override: Option<u32>,
     /// The values of the app's own features plugins hold (`app.hold`).
     held: crate::app_values::Held,
+    /// Brush engines outside the app (plugins'), asked as each paint stroke starts.
+    stroke_engines: Option<std::sync::Arc<dyn outside::StrokeEngines>>,
 }
 
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
@@ -1228,6 +1231,7 @@ impl Editor {
             strokes_kept: 0,
             surround_override: None,
             held: crate::app_values::Held::default(),
+            stroke_engines: None,
         };
         e.fit();
         e
@@ -2717,6 +2721,39 @@ impl Editor {
         &self.held
     }
 
+    /// The brush engines outside the app (plugins') asked as each paint stroke starts.
+    pub(crate) fn set_stroke_engines(&mut self, engines: Option<std::sync::Arc<dyn outside::StrokeEngines>>) {
+        self.stroke_engines = engines;
+    }
+
+    /// Brush `id`'s value `key` among what its file keeps beside its settings (none: taken away):
+    /// whether it is in the library. The library is kept.
+    pub(crate) fn set_brush_extra(&mut self, id: &str, key: &str, value: Option<serde_json::Value>) -> bool {
+        let Some((c, i)) = self.library.find(id) else { return false };
+        let Some(b) = self.library.get_mut(c, i) else { return false };
+        match value {
+            Some(v) => {
+                b.extra.insert(key.to_owned(), v);
+            }
+            None => {
+                b.extra.remove(key);
+            }
+        }
+        if let Some(edit) = self.editing.as_mut().filter(|e| e.working.id == id) {
+            match b.extra.get(key) {
+                Some(v) => {
+                    edit.working.extra.insert(key.to_owned(), v.clone());
+                }
+                None => {
+                    edit.working.extra.remove(key);
+                }
+            }
+        }
+        self.library_changed = true;
+        self.changed();
+        true
+    }
+
     pub(crate) fn set_held(&mut self, held: crate::app_values::Held) {
         if self.held != held {
             self.held = held;
@@ -3048,14 +3085,37 @@ impl Editor {
         // a locked transparency keeps the layer's alpha as it is
         let alpha_locked = self.alpha_locked(k);
         let brush = self.stroke_brush();
-        let size = brush.size_px(self.brush_size()) / world.scale_factor().max(1e-6);
+        let scale = world.scale_factor().max(1e-6);
+        let size = brush.size_px(self.brush_size()) / scale;
+        // a brush a plugin's engine made is laid by it while it is on (on a pixel layer); else as
+        // the app read it
+        let engine = if target.is_pixel() && !vector_brush {
+            let start_size = brush.size_px(brush.default_size) / scale;
+            let canvas = [target.pixels.width() as f32, target.pixels.height() as f32];
+            self.outside_stroke(&brush, size, start_size, canvas)
+        } else {
+            None
+        };
+        let (brush, mode) = match &engine {
+            Some(e) => (e.brush.clone(), if e.erases { PaintMode::Erase } else { mode }),
+            None => (brush, mode),
+        };
+        // an engine's brush whose stamps move paint smudges with the brush too
+        let smudging =
+            self.tool == Tool::Smudge || engine.as_ref().is_some_and(|e| e.smudges && mode != PaintMode::Erase);
         let mut held = None;
-        let paint = if self.tool == Tool::Smudge {
+        let paint = if smudging {
             held = clip.map(|m| (m, target.pixels.clone()));
-            let smudge = Smudge::new(&brush, self.brush_strength());
+            let mut smudge = Smudge::new(&brush, self.brush_strength());
+            if let Some(e) = &engine {
+                smudge = smudge.with_tips(e.tips);
+            }
             Painter::Smudge(if alpha_locked { smudge.keeping_alpha() } else { smudge })
         } else {
             let mut p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
+            if let Some(e) = &engine {
+                p = p.with_tips(e.tips, e.second_tips);
+            }
             if alpha_locked {
                 p = p.keeping_alpha();
             }
@@ -3072,8 +3132,7 @@ impl Editor {
         let drawing_layer = target.id;
         // the symmetry guide repeats a pixel brush's or eraser's stamps (in the layer's own pixels;
         // a smudge carries paint from stamp to stamp, so it isn't repeated)
-        let copies =
-            if vector.is_none() && self.tool != Tool::Smudge { self.symmetry_copies(back) } else { Vec::new() };
+        let copies = if vector.is_none() && !smudging { self.symmetry_copies(back) } else { Vec::new() };
         self.strokes = self.strokes.wrapping_add(1);
         // the ruler's hold and Drawing Assist, taken as the guides are now
         self.ge.assist = self.stroke_assist(back);
@@ -3085,12 +3144,12 @@ impl Editor {
             flipped,
             world.rotation(),
         );
+        let builder = match engine {
+            Some(e) => builder.with_engine(e.engine),
+            None => builder,
+        };
         self.stroke = Some(Stroke {
-            builder: if self.tool == Tool::Smudge {
-                builder.smudging(self.brush_strength())
-            } else {
-                builder.carrying(left)
-            },
+            builder: if smudging { builder.smudging(self.brush_strength()) } else { builder.carrying(left) },
             paint,
             scene: self.scene,
             symbol: self.open_symbol(),
@@ -3110,6 +3169,37 @@ impl Editor {
             wet_pending: Vec::new(),
         });
         true
+    }
+
+    /// How the brush engine outside the app that made `brush` (a plugin's) lays a stroke of it at
+    /// `size` pixels of the layer (the brush starting at `start_size`) on a layer `canvas` pixels
+    /// in size, if it is on and ready.
+    fn outside_stroke(
+        &self,
+        brush: &BrushSettings,
+        size: f32,
+        start_size: f32,
+        canvas: [f32; 2],
+    ) -> Option<outside::EngineStroke> {
+        let engines = self.stroke_engines.clone()?;
+        let tool = match self.tool {
+            Tool::Eraser => 1,
+            Tool::Smudge => 2,
+            _ => 0,
+        };
+        let start = outside::EngineStart {
+            colour: self.colour,
+            secondary: self.secondary,
+            size,
+            start_size,
+            strength: self.brush_strength(),
+            tool,
+            pointer: u8::from(!self.finger),
+            seed: u32::try_from(self.strokes.wrapping_add(1) & 0xFFFF_FFFF).unwrap_or(1),
+            turn: self.view_turn().0,
+            canvas,
+        };
+        engines.stroke(brush, &start)
     }
 
     /// The brush or eraser stroke under way begins again as it began, all it laid taken back (for

@@ -324,6 +324,10 @@ impl App {
             library.closed();
         }
         self.showing_projects = true;
+        // plugins listening told the projects screen opened
+        if let Some(plugins) = self.session.as_ref().and_then(|s| s.plugins()) {
+            plugins.gallery_opened();
+        }
     }
 }
 

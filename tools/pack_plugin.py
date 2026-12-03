@@ -11,6 +11,14 @@ for wasm32-unknown-unknown and writes its .craft-plugin file, the same bytes fro
 With --bundle, beside each file goes <name>.sources: the SHA-256 of the sources it was built from
 (the plugin's folder and the SDK), which the core's tests hold the file to.
 Needs Rust with the wasm32-unknown-unknown target.
+
+The universal plugins (one file for every Craft app, built from the shared plugins' sources, not
+here) are taken in as they are:
+
+    python tools/pack_plugin.py --take NAME FILE "where it is built"
+
+which copies FILE to crates/core/bundled-plugins/NAME.craft-plugin and writes NAME.made beside it:
+the file's SHA-256 and where it is built, which the core's tests hold the file to.
 """
 
 import hashlib
@@ -94,7 +102,24 @@ def pack(name, code):
     return out.getvalue()
 
 
+def take(name, path, made_where):
+    """A universal plugin file taken in as it is, with its SHA-256 and where it is built."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    os.makedirs(BUNDLED, exist_ok=True)
+    with open(os.path.join(BUNDLED, name + '.craft-plugin'), 'wb') as f:
+        f.write(data)
+    with open(os.path.join(BUNDLED, name + '.made'), 'w', newline='') as f:
+        f.write(f'{hashlib.sha256(data).hexdigest()}\n{made_where.strip()}\n')
+    print(f'{name}: {len(data)} bytes, taken in')
+
+
 def main(args):
+    if args[:1] == ['--take']:
+        if len(args) != 4:
+            sys.exit('--take NAME FILE "where it is built"')
+        take(args[1], args[2], args[3])
+        return
     bundle = '--bundle' in args
     names = [a for a in args if not a.startswith('--')] or sorted(
         n for n in os.listdir(PLUGINS) if os.path.isfile(os.path.join(PLUGINS, n, 'manifest.json')))

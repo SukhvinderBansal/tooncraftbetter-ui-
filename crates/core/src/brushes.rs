@@ -400,15 +400,44 @@ fn write_json(dir: &Path, name: &str, v: &serde_json::Value) -> std::io::Result<
 /// A brush's preview: a white stroke across a picture `width` × `height` pixels, thinning at its
 /// ends, drawn by the brush itself. Premultiplied RGBA, row by row.
 pub fn preview(b: &BrushSettings, width: u32, height: u32) -> Vec<u8> {
+    preview_by(b, width, height, None)
+}
+
+/// A brush's preview (see [`preview`]), drawn by the brush engine outside the app that made it
+/// (`engines`, a plugin's) while that is on.
+pub(crate) fn preview_by(
+    b: &BrushSettings,
+    width: u32,
+    height: u32,
+    engines: Option<&dyn crate::editor::outside::StrokeEngines>,
+) -> Vec<u8> {
     let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
     let mut raster = Raster::new(w, h);
-    let mut settings = b.clone();
-    settings.smoothing = 0.0;
     let size = h as f32 * 0.24;
     let colours =
         tooncraft_engine::brush::stroke::Colours { primary: Rgba::WHITE, secondary: Rgba::from_rgb_hex(0x9D9D9D) };
+    let start = crate::editor::outside::EngineStart {
+        colour: colours.primary,
+        secondary: colours.secondary,
+        size,
+        start_size: b.size_px(b.default_size),
+        strength: 1.0,
+        tool: 0,
+        pointer: 1,
+        seed: 1,
+        turn: 0.0,
+        canvas: [w as f32, h as f32],
+    };
+    let engine = engines.and_then(|e| e.stroke(b, &start));
+    let mut settings = engine.as_ref().map_or_else(|| b.clone(), |e| e.brush.clone());
+    settings.smoothing = 0.0;
     let mut builder = tooncraft_engine::brush::StrokeBuilder::new(&settings, size, colours, 1);
+    // (an engine's eraser or smudge shows what it lays, there being nothing under it here)
     let mut paint = StrokePaint::new(&raster, Rgba::WHITE, 1.0, &settings, PaintMode::Paint);
+    if let Some(e) = engine {
+        paint = paint.with_tips(e.tips, e.second_tips);
+        builder = builder.with_engine(e.engine);
+    }
     let steps = 48;
     for i in 0..=steps {
         let t = i as f32 / steps as f32;

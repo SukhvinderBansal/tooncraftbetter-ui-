@@ -37,6 +37,11 @@ impl PluginPlatform for DesktopPlatform {
     fn pick_file(&self, _plugin: String, _request: u64, _accept: Vec<String>) -> bool {
         false
     }
+
+    /// (A folder control's folder is picked by the card itself: [`folder_row`].)
+    fn pick_folder(&self, _key: String) -> bool {
+        false
+    }
 }
 
 /// The Plugins page's state between frames.
@@ -186,6 +191,36 @@ fn colour_row(ui: &mut Ui, label: &str, rgb: u32) -> bool {
     response.clicked()
 }
 
+/// A folder setting: its label and the folder picked (or None); true when clicked.
+fn folder_row(ui: &mut Ui, label: &str, chosen: Option<&str>) -> bool {
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let p = ui.painter();
+    p.text(
+        pos2(r.left(), r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        crate::ui::medium(14.0),
+        c(theme().settings_label),
+    );
+    p.text(
+        pos2(r.right(), r.center().y),
+        Align2::RIGHT_CENTER,
+        chosen.unwrap_or("None"),
+        FontId::proportional(14.0),
+        c(theme().secondary_label),
+    );
+    response.clicked()
+}
+
+/// A plugin's folder control `key` clicked: the system's folder picker, the folder picked given to
+/// the plugin (its path, named by its last part).
+fn pick_folder_for(plugins: &Plugins, key: &str) {
+    let Some(path) = rfd::FileDialog::new().pick_folder() else { return };
+    let label =
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    plugins.folder_picked(key.to_owned(), Some(path.to_string_lossy().into_owned()), label);
+}
+
 /// The Plugins tab's cards in `content` (the sheet's right side), alerts over `screen`.
 pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, content: Rect, screen: Rect) {
     let Some(plugins) = session.plugins() else { return };
@@ -298,6 +333,14 @@ fn plugin_card(ui: &mut Ui, plugins: &Arc<Plugins>, plugin: &PluginInfo, st: &mu
                             key.clone(),
                             SETTING_COLOURS.get(at % SETTING_COLOURS.len()).copied().unwrap_or(0),
                         );
+                    }
+                }
+                PluginSetting::Folder { key, label, chosen } => {
+                    if folder_row(ui, label, chosen.as_deref()) {
+                        pick_folder_for(plugins, key);
+                    }
+                    if chosen.is_some() && button_row(ui, &format!("Forget {label}"), true) {
+                        plugins.forget_folder(key.clone());
                     }
                 }
             }

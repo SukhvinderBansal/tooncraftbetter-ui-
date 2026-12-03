@@ -1082,9 +1082,12 @@ fn settings_show_and_are_kept_while_a_plugin_is_off() {
             && matches!(&settings[0], PluginSetting::Slider { label, value, .. } if label == "Grid Size" && *value == 7.0)
     };
     assert!(wait_for(Duration::from_secs(10), || given(&plugins)));
-    // off again: as it last gave them
+    // off again: as it last gave them (once its thread has ended: the list lets go of it at once,
+    // while what it was writing may still be on its way to the disk)
+    let host = plugins.host("jane.off").unwrap();
     assert_eq!(plugins.set_on("jane.off".into(), false), None);
-    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.off").is_none()));
+    assert!(plugins.host("jane.off").is_none());
+    assert!(wait_for(Duration::from_secs(10), || host.has_ended()));
     assert!(given(&plugins));
     // a manifest's settings that don't hold up: refused
     let mut bad = manifest("jane.bad", "1.0.0");
@@ -1185,4 +1188,109 @@ fn one_format_for_every_craft_app_runs_here_where_its_apps_say() {
     }
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saves_exports_and_the_projects_screen_reach_the_plugins_listening() {
+    let start = [Do::Call("events.subscribe", json!({ "events": ["document.save", "export.done", "gallery.open"] }))];
+    let (plugins, _session, dir) = running("told", "jane.told", &scripted(&start, &[]));
+    assert!(wait_for(Duration::from_secs(5), || plugins.plugins()[0]
+        .adds
+        .iter()
+        .any(|a| a == "listens for document.save, export.done, gallery.open")));
+    let last = |event: &str| last_message(&plugins, "jane.told").filter(|m| m["event"] == event);
+    plugins.saved("Cat");
+    assert!(wait_for(Duration::from_secs(5), || last("document.save").is_some()));
+    assert_eq!(last("document.save").unwrap(), json!({ "type": "event", "event": "document.save", "name": "Cat" }));
+    plugins.exported("Cat.mp4", "video/mp4", false);
+    assert!(wait_for(Duration::from_secs(5), || last("export.done").is_some()));
+    assert_eq!(
+        last("export.done").unwrap(),
+        json!({ "type": "event", "event": "export.done", "kind": "video", "name": "Cat.mp4", "mime": "video/mp4" })
+    );
+    plugins.exported("Cat", "image/png", true);
+    assert!(wait_for(Duration::from_secs(5), || last("export.done").is_some_and(|m| m["kind"] == "images")));
+    plugins.gallery_opened();
+    assert!(wait_for(Duration::from_secs(5), || last("gallery.open").is_some()));
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_folder_picked_on_its_card_is_reached_by_its_plugin_alone() {
+    let dir = store("folders");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("restricted"), "off").unwrap();
+    let outside = store("folders-outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let plugins = Plugins::kept_in(Some(dir.clone()), &[]);
+    let mut m = manifest("jane.sync", "1.0.0");
+    m["controls"] = json!([
+        { "key": "folder", "type": "folder", "label": "Folder" },
+        { "key": "keep", "type": "feature", "label": "Keep things there" }
+    ]);
+    let code = scripted(&[], &[]);
+    assert_eq!(plugins.install(package_of(&m, &code, &[])), None);
+    let card = |p: &Plugins| p.plugins().into_iter().find(|c| c.id == "jane.sync").unwrap();
+    let folder = |chosen: Option<&str>| PluginSetting::Folder {
+        key: "jane.sync.folder".into(),
+        label: "Folder".into(),
+        chosen: chosen.map(str::to_owned),
+    };
+    // off, before it first ran: its folder control, none picked (another app's controls passed over)
+    assert_eq!(card(&plugins).settings, [folder(None)]);
+    assert_eq!(plugins.set_on("jane.sync".into(), true), None);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.sync").is_some()));
+    // picked: on its card, the plugin told
+    let location = outside.to_string_lossy().into_owned();
+    assert!(plugins.folder_picked("jane.sync.folder".into(), Some(location.clone()), "Sync".into()));
+    assert!(!plugins.folder_picked("jane.sync.nothing".into(), Some(location.clone()), "Sync".into()));
+    assert!(!plugins.folder_picked("jane.sync.folder".into(), None, String::new()), "cancelled");
+    assert_eq!(card(&plugins).settings, [folder(Some("Sync"))]);
+    assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.sync")
+        == Some(json!({ "type": "folder", "key": "folder", "label": "Sync" }))));
+    // its files, through the methods with a `folder`
+    let mut state = host::HostState::bare(plugins.host("jane.sync").unwrap());
+    let mut call = |method: &str, args: Value| api::call(&mut state, method, args);
+    assert_eq!(call("files.folders", Value::Null).unwrap(), json!([{ "folder": "folder", "label": "Sync" }]));
+    let written = call("files.write", json!({ "folder": "folder", "path": "a.txt", "data": api::base64(b"hello") }));
+    assert_eq!(written.unwrap()["size"], 5);
+    assert_eq!(std::fs::read(outside.join("a.txt")).unwrap(), b"hello");
+    let listed = call("files.list", json!({ "folder": "folder" })).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["name"], "a.txt");
+    assert_eq!(
+        call("files.read", json!({ "folder": "folder", "path": "a.txt" })).unwrap()["data"],
+        api::base64(b"hello")
+    );
+    assert_eq!(
+        call("files.rename", json!({ "folder": "folder", "path": "a.txt", "to": "b.txt" })).unwrap()["name"],
+        "b.txt"
+    );
+    assert!(outside.join("b.txt").is_file() && !outside.join("a.txt").exists());
+    // nothing out of it, nor any folder it wasn't given
+    assert_eq!(call("files.read", json!({ "folder": "folder", "path": "../x" })).unwrap_err().code, "bad_arguments");
+    assert_eq!(call("files.list", json!({ "folder": "other" })).unwrap_err().code, "not_found");
+    assert_eq!(call("files.rename", json!({ "path": "b.txt", "to": "c.txt" })).unwrap_err().code, "bad_arguments");
+    // its own folder as ever, without one
+    assert!(call("files.write", json!({ "path": "mine.txt", "data": api::base64(b"own") })).is_ok());
+    assert!(!outside.join("mine.txt").exists());
+    // a newer copy imported keeps the folder it was given
+    assert_eq!(plugins.install(package_of(&manifest_versioned(&m, "1.0.1"), &code, &[])), None);
+    assert_eq!(card(&plugins).settings, [folder(Some("Sync"))]);
+    // taken back: no longer reached
+    assert!(plugins.forget_folder("jane.sync.folder".into()));
+    assert_eq!(card(&plugins).settings, [folder(None)]);
+    let mut state = host::HostState::bare(plugins.host("jane.sync").unwrap());
+    assert_eq!(api::call(&mut state, "files.list", json!({ "folder": "folder" })).unwrap_err().code, "not_found");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// `manifest` at `version`.
+fn manifest_versioned(manifest: &Value, version: &str) -> Value {
+    let mut m = manifest.clone();
+    m["version"] = json!(version);
+    m
 }

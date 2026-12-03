@@ -1438,7 +1438,13 @@ impl Session {
             };
             let gpu = self.export_gpu_told();
             crate::applog::work::told("export", false, &format!("export made {took}: {}, {size}{gpu}", made.mime));
-            self.with(|st| st.export.started = None);
+            self.with(|st| {
+                st.export.started = None;
+                // plugins listening told
+                if let Some(plugins) = &st.plugins {
+                    plugins.exported(&made.file_name, &made.mime, made.folder);
+                }
+            });
         }
         made
     }

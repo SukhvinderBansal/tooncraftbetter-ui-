@@ -281,6 +281,19 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             }
             Ok(json!({}))
         }
+        "doors.open" | "doors.close" => doors_change(state, method, &args),
+        "doors.list" => {
+            let doors =
+                state.shared.plugins.upgrade().map(|p| p.engines.doors_of(&state.shared.id)).unwrap_or_default();
+            Ok(json!(doors))
+        }
+        "files.read" | "files.write" | "files.list" | "files.rename" if arg(&args, "folder").is_some() => {
+            folder_call(state, method, &args)
+        }
+        "files.folders" => folder_call(state, method, &args),
+        "files.rename" => {
+            Err(ApiError::bad("`folder` names a folder granted to the plugin (its own files aren't renamed)"))
+        }
         "storage.get" => {
             let key = text(&args, "key")?;
             Ok(json!({ "value": state.shared.kept.lock().map(|k| k.storage.get(key).cloned()).ok().flatten() }))
@@ -401,6 +414,11 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "settings.get",
     "events.subscribe",
     "events.unsubscribe",
+    "doors.open",
+    "doors.close",
+    "doors.list",
+    "files.folders",
+    "files.rename",
     "storage.get",
     "storage.set",
     "storage.delete",
@@ -422,6 +440,43 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "keys.unbind",
     "keys.list",
 ];
+
+/// A door opened (`doors.open { door }`) or closed (`doors.close { door }`): the copy of the plugin's
+/// code its doors go through started again on those open, told its settings. A door no app has is
+/// `not_found`; one another app has but this one hasn't, `unsupported`.
+fn doors_change(state: &HostState, method: &str, args: &Value) -> Answer {
+    let name = text(args, "door")?;
+    let door = craft_plugin_host::doors::may_open(name, super::engines::ANSWERED)
+        .map_err(|(code, words)| ApiError::new(code, words))?;
+    let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+    let mut doors = plugins.engines.doors_of(&state.shared.id);
+    if method == "doors.open" {
+        if doors.contains(&door.name) {
+            return Ok(json!({}));
+        }
+        doors.push(door.name);
+    } else {
+        if !doors.contains(&door.name) {
+            return Ok(json!({}));
+        }
+        doors.retain(|d| *d != door.name);
+    }
+    plugins.open_doors(&state.shared, doors).map_err(ApiError::refused)?;
+    mark(state);
+    Ok(json!({}))
+}
+
+/// `method` on a folder granted to the plugin (a folder control on its card, by its key): through
+/// the shared host and the app's way into folders. `files.folders` lists them.
+fn folder_call(state: &HostState, method: &str, args: &Value) -> Answer {
+    let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+    let store = state.shared.store.as_deref().ok_or_else(|| ApiError::unsupported("no plugin folder"))?;
+    let grants = plugins.folder_grants(&state.shared.id);
+    let access = plugins.folder_access();
+    let scratch = data_folder(store, &state.shared.id).join(".passing");
+    let at = craft_plugin_host::folders::FolderCall { grants: &grants, access: access.as_deref(), scratch: &scratch };
+    craft_plugin_host::folders::call(method, args, &at)
+}
 
 /// Something the interface shows changed: it is woken once the message is done.
 fn mark(state: &HostState) {

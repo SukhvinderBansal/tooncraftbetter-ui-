@@ -1,14 +1,16 @@
 //! The plugins that come inside the app: each the packed file of its folder under `plugins/`, kept
 //! in `crates/core/bundled-plugins/` (`python tools/pack_plugin.py --bundle` builds and writes
-//! them). [`super::Plugins::new`] adds each to the plugin folder the first time the app comes with
+//! them), or a universal plugin (one file for every Craft app, built from the shared plugins'
+//! sources) taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `<name>.made`). [`super::Plugins::new`] adds each to the plugin folder the first time the app comes with
 //! it, off, and from then on it is like any imported plugin: the same file format, checked, kept and
 //! run the same way. The app holds no code for any of them.
 
-/// Each by its folder's name under `plugins/`, and the file packed from it.
+/// Each by its name (its folder's under `plugins/`, for those packed here), and its file.
 pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
     ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.craft-plugin")),
     ("interface-look", include_bytes!("../../bundled-plugins/interface-look.craft-plugin")),
     ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.craft-plugin")),
+    ("krita-brushes", include_bytes!("../../bundled-plugins/krita-brushes.craft-plugin")),
     ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.craft-plugin")),
 ];
 
@@ -83,10 +85,26 @@ mod tests {
             .filter(|e| e.path().join("manifest.json").is_file())
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
-        assert_eq!(folders.len(), BUNDLED.len(), "every plugin folder is bundled: {REPACK}");
+        let bundled_dir = root().join("crates/core/bundled-plugins");
+        let taken = |name: &str| bundled_dir.join(format!("{name}.made")).is_file();
+        let packed_here = BUNDLED.iter().filter(|(name, _)| !taken(name)).count();
+        assert_eq!(folders.len(), packed_here, "every plugin folder is bundled: {REPACK}");
         for (name, bytes) in BUNDLED {
-            assert!(folders.contains(&(*name).to_owned()), "{name}");
             let package = read_package(bytes).unwrap_or_else(|why| panic!("{name}: {why:?}"));
+            if taken(name) {
+                // a universal plugin, taken in as it is: the file its note records, naming this app
+                let made = std::fs::read_to_string(bundled_dir.join(format!("{name}.made"))).unwrap();
+                let recorded = made.lines().next().unwrap_or_default().trim();
+                assert_eq!(
+                    recorded,
+                    sha256(bytes),
+                    "{name} changed since it was taken in: python tools/pack_plugin.py --take"
+                );
+                assert!(package.manifest.apps.contains_key("tooncraft"), "{name} names this app");
+                assert!(package.manifest.id.starts_with("io.github.artcraftandroid."), "{name}");
+                continue;
+            }
+            assert!(folders.contains(&(*name).to_owned()), "{name}");
             let manifest = std::fs::read_to_string(root().join("plugins").join(name).join("manifest.json")).unwrap();
             assert_eq!(String::from_utf8_lossy(&package.text), manifest.replace("\r\n", "\n"), "{name}: {REPACK}");
             let recorded =
@@ -129,6 +147,7 @@ mod tests {
             ("interface-look", "the interface's colours"),
             ("keyboard-shortcuts", "8 keys"),
             ("colour-tools", "3 filters"),
+            ("krita-brushes", "a brush engine for .kpp, .bundle, .myb files"),
         ] {
             assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || has(end, adds)), "{end}: {adds}");
         }
@@ -182,6 +201,36 @@ mod tests {
     fn a_bundled_plugin_starts_in_milliseconds() {
         for (name, bytes) in BUNDLED {
             let package = read_package(bytes).unwrap();
+            let engine = craft_plugin_host::runtime::preferred();
+            let most_first = if engine == craft_plugin_host::runtime::EngineKind::Compiler { 5000.0 } else { 1000.0 };
+            // one that opens a door as it starts needs the app's list around it: started there,
+            // until its door is open (the copy behind it started too)
+            if crate::plugins::card::read(&package.text).is_some_and(|c| !c.engines.is_empty()) {
+                let dir = crate::plugins::tests::store(&format!("bundled-start-{name}"));
+                let plugins = Plugins::kept_in(Some(dir.clone()), &[(name, bytes)]);
+                let id = package.manifest.id.clone();
+                let start = || {
+                    let started = Instant::now();
+                    assert_eq!(plugins.set_on(id.clone(), true), None, "{name}");
+                    let open = crate::plugins::tests::wait_for(Duration::from_secs(30), || {
+                        !plugins.engines.engines().is_empty()
+                    });
+                    assert!(open, "{name}'s door");
+                    let took = started.elapsed().as_secs_f64() * 1000.0;
+                    let host = plugins.host(&id).unwrap();
+                    assert_eq!(plugins.set_on(id.clone(), false), None);
+                    assert!(crate::plugins::tests::wait_for(Duration::from_secs(10), || host.has_ended()));
+                    took
+                };
+                let (first, again) = (start(), start());
+                println!("{name}: started on the {engine:?}, its door open, in {first:.1} ms, again in {again:.1} ms");
+                // (two modules readied: its own and the copy behind its door, the tests' load around)
+                assert!(first < most_first * 2.0, "{name} took {first} ms to start");
+                assert!(again < 3000.0, "{name} took {again} ms to start again");
+                plugins.stop_all();
+                let _ = std::fs::remove_dir_all(&dir);
+                continue;
+            }
             let code = &package.files.iter().find(|(p, _)| p == "plugin.wasm").unwrap().1;
             let shared = host::HostShared::new(
                 package.manifest.id.clone(),
@@ -200,12 +249,10 @@ mod tests {
                 started.elapsed().as_secs_f64() * 1000.0
             };
             let (first, again) = (start(), start());
-            let engine = craft_plugin_host::runtime::preferred();
             println!(
                 "{name}: {} KB module on the {engine:?}: checked, readied and started in {first:.1} ms, again in {again:.1} ms",
                 code.len() / 1024
             );
-            let most_first = if engine == craft_plugin_host::runtime::EngineKind::Compiler { 5000.0 } else { 1000.0 };
             assert!(first < most_first, "{name} took {first} ms to start");
             assert!(again < 1000.0, "{name} took {again} ms to start again");
         }

@@ -20,7 +20,10 @@ mod api;
 mod artwork;
 mod bundled;
 pub(crate) mod caps;
+mod card;
 pub(crate) mod commands;
+pub(crate) mod engines;
+mod folders;
 mod host;
 mod package;
 mod panel;
@@ -71,9 +74,32 @@ pub struct PluginInfo {
 /// One of a plugin's settings, shown on its card; `key` is `<plugin id>.<key>`.
 #[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum PluginSetting {
-    Switch { key: String, label: String, on: bool },
-    Slider { key: String, label: String, least: f32, most: f32, step: f32, value: f32, unit: String },
-    Colour { key: String, label: String, rgb: u32 },
+    Switch {
+        key: String,
+        label: String,
+        on: bool,
+    },
+    Slider {
+        key: String,
+        label: String,
+        least: f32,
+        most: f32,
+        step: f32,
+        value: f32,
+        unit: String,
+    },
+    Colour {
+        key: String,
+        label: String,
+        rgb: u32,
+    },
+    /// A folder outside the app someone picks for it (its manifest's folder control): `chosen`
+    /// names the folder picked, if one is.
+    Folder {
+        key: String,
+        label: String,
+        chosen: Option<String>,
+    },
 }
 
 /// `value` stepped from `least` and kept between `least` and `most`.
@@ -90,7 +116,19 @@ impl PluginSetting {
         match self {
             PluginSetting::Switch { key, .. }
             | PluginSetting::Slider { key, .. }
-            | PluginSetting::Colour { key, .. } => key,
+            | PluginSetting::Colour { key, .. }
+            | PluginSetting::Folder { key, .. } => key,
+        }
+    }
+
+    /// Its value as the copy of a plugin's code behind its doors is told it: a switch 1 or 0, a
+    /// slider's value, a colour's 0xRRGGBB, a folder 1 if one is picked.
+    pub(crate) fn number(&self) -> f32 {
+        match self {
+            PluginSetting::Switch { on, .. } => f32::from(u8::from(*on)),
+            PluginSetting::Slider { value, .. } => *value,
+            PluginSetting::Colour { rgb, .. } => *rgb as f32,
+            PluginSetting::Folder { chosen, .. } => f32::from(u8::from(chosen.is_some())),
         }
     }
 
@@ -100,6 +138,7 @@ impl PluginSetting {
             PluginSetting::Switch { on, .. } => json!(on),
             PluginSetting::Slider { value, .. } => json!(value),
             PluginSetting::Colour { rgb, .. } => json!(rgb),
+            PluginSetting::Folder { chosen, .. } => json!(chosen),
         }
     }
 
@@ -113,6 +152,8 @@ impl PluginSetting {
             PluginSetting::Colour { rgb, .. } => {
                 *rgb = u32::try_from(value.as_u64()?).ok().filter(|&c| c <= 0xFF_FFFF)?
             }
+            // picked through the platform's folder picker, not set by a value
+            PluginSetting::Folder { .. } => return None,
         }
         Some(())
     }
@@ -226,6 +267,9 @@ pub trait PluginPlatform: Send + Sync {
     /// `accept` types (MIME types; none: any); false if this app can't show one. The file comes back
     /// through [`Plugins::file_picked`].
     fn pick_file(&self, plugin: String, request: u64, accept: Vec<String>) -> bool;
+    /// The system's folder picker shown for a plugin's folder control `key` (`<plugin id>.<key>`);
+    /// false if this app can't show one. The folder comes back through [`Plugins::folder_picked`].
+    fn pick_folder(&self, key: String) -> bool;
 }
 
 /// What turning Restricted mode off asks first.
@@ -249,6 +293,8 @@ const ADDED_FILE: &str = "added";
 #[derive(Clone, Debug)]
 struct Kept {
     manifest: package::Manifest,
+    /// What its manifest carries for its card (actions, brush engines, folder controls).
+    card: card::Card,
     on: bool,
     problem: Option<String>,
 }
@@ -300,6 +346,10 @@ pub struct Plugins {
     platform: Mutex<Option<Arc<dyn PluginPlatform>>>,
     /// The plugin whose panel shows, if one does.
     panel: Mutex<Option<Arc<HostShared>>>,
+    /// The doors plugins opened, and the brush engines behind them.
+    pub(crate) engines: Arc<engines::EngineDoors>,
+    /// The app's way into folders outside it (granted to plugins), if the platform gave one.
+    folder_access: Mutex<Option<Arc<dyn folders::FolderAccess>>>,
     restricted: AtomicBool,
     safe: Mutex<craft_plugin_host::trust::SafeMode>,
     watched: Mutex<Watched>,
@@ -380,6 +430,7 @@ impl Plugins {
         let plugins = Arc::new_cyclic(|me| {
             let app = artwork::ToonApp::new(me.clone());
             let side = app.side();
+            let engines = engines::EngineDoors::new(store.clone(), me.clone());
             Plugins {
                 list: Mutex::new(Listed::default()),
                 store,
@@ -393,6 +444,8 @@ impl Plugins {
                 commands_queue: Mutex::new(Vec::new()),
                 platform: Mutex::new(None),
                 panel: Mutex::new(None),
+                engines,
+                folder_access: Mutex::new(None),
                 restricted: AtomicBool::new(restricted.unwrap_or(true)),
                 safe: Mutex::new(craft_plugin_host::trust::SafeMode::default()),
                 watched: Mutex::new(Watched::default()),
@@ -435,7 +488,8 @@ impl Plugins {
             .into_iter()
             .map(|manifest| {
                 let on = on.get(&manifest.id).and_then(Value::as_bool).unwrap_or(false);
-                Kept { manifest, on, problem: None }
+                let card = package::read_card(&store, &manifest.id, &manifest.version);
+                Kept { manifest, card, on, problem: None }
             })
             .collect();
         list.added = read_lines(&store.join(ADDED_FILE)).into_iter().collect();
@@ -595,6 +649,9 @@ impl Plugins {
     /// Plugin `host` ended by itself (`stop` says why; none: asked to).
     fn ended(&self, host: &Arc<HostShared>, stop: Option<Stop>) {
         lock(&self.hosts).retain(|h| !Arc::ptr_eq(h, host));
+        if self.host(&host.id).is_none() {
+            self.engines.close(&host.id);
+        }
         self.release_panel(host);
         if let Some(stop) = stop {
             lock(&self.stopped).push((host.id.clone(), stop));
@@ -616,8 +673,55 @@ impl Plugins {
             host.stop();
             self.release_panel(&host);
         }
+        self.engines.close(id);
         self.rehook();
         self.note_live();
+    }
+
+    /// The copy behind plugin `id`'s doors stopped (`stop` says why): the plugin is turned off, its
+    /// card saying why.
+    pub(crate) fn door_stopped(&self, id: &str, stop: craft_plugin_host::stop::Stop) {
+        let stop = match stop {
+            craft_plugin_host::stop::Stop::TooSlow => Stop::TooSlow,
+            craft_plugin_host::stop::Stop::Crashed => Stop::Crashed,
+            craft_plugin_host::stop::Stop::Memory => Stop::Memory,
+            craft_plugin_host::stop::Stop::Nonsense => Stop::Nonsense,
+            craft_plugin_host::stop::Stop::Damaged => Stop::Damaged,
+            craft_plugin_host::stop::Stop::Cancelled => return,
+        };
+        lock(&self.stopped).push((id.to_owned(), stop));
+        self.take_off(id);
+        self.bump();
+        self.wake();
+    }
+
+    /// Plugin `host`'s doors, `doors` open now (`doors.open`): a copy of its code of its own behind
+    /// them, told its settings in their order, its card's brush engines with the `brush_engine`
+    /// door; none open, none. Why not, if they can't be.
+    pub(crate) fn open_doors(&self, host: &Arc<HostShared>, doors: Vec<&'static str>) -> Result<(), String> {
+        let controls: Vec<f32> = host.registry().settings.iter().map(PluginSetting::number).collect();
+        if doors.is_empty() {
+            self.engines.close(&host.id);
+            return Ok(());
+        }
+        let store = self.store.as_deref().ok_or("there is no plugin folder")?;
+        let code = package::read_code(store, &host.id, &host.version).ok_or("its code couldn't be read again")?;
+        let card = self.listed().files.iter().find(|p| p.manifest.id == host.id).map(|p| p.card.clone());
+        let engines = card.map(|c| engines::engines_of(&c, &host.id)).unwrap_or_default();
+        self.engines.open(&host.id, doors, &code, controls, engines)?;
+        // turned off while its copy started (compiling it takes a moment): closed again
+        if host.stopping() || self.host(&host.id).is_none_or(|h| !Arc::ptr_eq(&h, host)) {
+            self.engines.close(&host.id);
+            return Err("it was turned off".to_owned());
+        }
+        // a setting changed while the copy started: told again, as they are now
+        let registry = host.registry();
+        for (at, setting) in registry.settings.iter().enumerate() {
+            self.engines.tell(&host.id, at, setting.number());
+        }
+        drop(registry);
+        self.bump();
+        Ok(())
     }
 
     /// The plugin running with id `id`.
@@ -773,13 +877,36 @@ impl Plugins {
         }
     }
 
-    /// The project was saved: plugins listening are told.
-    pub(crate) fn saved(&self) {
-        if self.listening.load(Ordering::Relaxed) & PluginEvent::DocumentSave.bit() != 0 {
-            for host in self.hosts() {
-                host.post_event(PluginEvent::DocumentSave, &json!({}));
-            }
+    /// `event` happened, with `fields` (made only if a plugin listens): each plugin listening told.
+    fn tell(&self, event: PluginEvent, fields: impl FnOnce() -> Value) {
+        if self.listening.load(Ordering::Relaxed) & event.bit() == 0 {
+            return;
         }
+        let fields = fields();
+        for host in self.hosts() {
+            host.post_event(event, &fields);
+        }
+    }
+
+    /// The project was saved (as the file named `name`): plugins listening are told.
+    pub(crate) fn saved(&self, name: &str) {
+        self.tell(PluginEvent::DocumentSave, || json!({ "name": name }));
+    }
+
+    /// Something was exported: a file named `file_name` of media type `mime` (a folder of them with
+    /// `folder`). Plugins listening are told (`kind`: `video`, `image`, `images`, `audio`,
+    /// `document`).
+    pub(crate) fn exported(&self, file_name: &str, mime: &str, folder: bool) {
+        self.tell(PluginEvent::ExportDone, || {
+            let kind = match mime.split('/').next().unwrap_or_default() {
+                _ if folder => "images",
+                "video" => "video",
+                "image" => "image",
+                "audio" => "audio",
+                _ => "document",
+            };
+            json!({ "kind": kind, "name": file_name, "mime": mime })
+        });
     }
 
     /// Keys pressed that the app's own keys don't use, offered to the plugins' bindings: the
@@ -917,6 +1044,18 @@ impl Plugins {
                 let endings: Vec<String> = e.accepts.iter().map(|a| format!(".{a}")).collect();
                 info.adds.push(format!("a brush engine for {} files", endings.join(", ")));
             }
+            // the brush engines behind its door, and its card's actions
+            for (_, engines) in self.engines.engines().into_iter().filter(|(id, _)| *id == m.id) {
+                for e in engines {
+                    let endings: Vec<String> = e.accepts.iter().map(|a| format!(".{a}")).collect();
+                    info.adds.push(format!("a brush engine for {} files", endings.join(", ")));
+                }
+            }
+            info.actions.extend(p.card.actions.iter().map(|a| PluginAction {
+                key: format!("{}.{}", m.id, a.key),
+                label: a.label.clone(),
+                place: PluginPlace::Card,
+            }));
             if r.look != PluginLook::default() {
                 info.adds.push("the interface's colours".to_owned());
             }
@@ -930,7 +1069,38 @@ impl Plugins {
             // off: its settings as it last gave them (or as its manifest does), at the values kept
             info.settings = api::Kept::read(self.store.as_deref(), &m.id).settings_of(&m.id, &m.settings);
         }
+        // its card's folders, on or off
+        if !p.card.folders.is_empty() {
+            let grants = self.store.as_deref().map(|s| folders::grants(s, &m.id)).unwrap_or_default();
+            info.settings.extend(p.card.folders.iter().map(|f| PluginSetting::Folder {
+                key: format!("{}.{}", m.id, f.key),
+                label: f.label.clone(),
+                chosen: grants.get(&f.key).map(|g| g.label.clone()),
+            }));
+        }
         info
+    }
+
+    /// The folders granted to plugin `id` (its card's folder controls with a folder picked, by their
+    /// keys).
+    pub(crate) fn folder_grants(&self, id: &str) -> craft_plugin_host::folders::Grants {
+        self.store.as_deref().map(|s| folders::grants(s, id)).unwrap_or_default()
+    }
+
+    /// The app's way into folders outside it: the platform's, else (the desktop) plain paths.
+    pub(crate) fn folder_access(&self) -> Option<Arc<dyn craft_plugin_host::folders::FolderAccess>> {
+        if let Some(access) = lock(&self.folder_access).clone() {
+            return Some(Arc::new(folders::Platform(access)));
+        }
+        if cfg!(target_os = "android") { None } else { Some(Arc::new(craft_plugin_host::folders::PlainFolderAccess)) }
+    }
+
+    /// Folder control `key` (`<plugin id>.<key>`) of a plugin kept: its plugin, its short key.
+    fn folder_control(&self, key: &str) -> Option<(String, String)> {
+        let (id, short) = key.rsplit_once('.')?;
+        let list = self.listed();
+        let p = list.files.iter().find(|p| p.manifest.id == id)?;
+        p.card.folders.iter().any(|f| f.key == short).then(|| (id.to_owned(), short.to_owned()))
     }
 
     /// The import of `bytes` as `package`: kept, listed, its older copy stopped. The refusal if it
@@ -956,7 +1126,8 @@ impl Plugins {
             return Err(package::Refusal::NotKept);
         }
         let mut list = self.listed();
-        let kept = Kept { manifest: package.manifest, on: was_on, problem: None };
+        let card = card::read(&package.text).unwrap_or_default();
+        let kept = Kept { manifest: package.manifest, card, on: was_on, problem: None };
         match list.files.iter_mut().find(|p| p.manifest.id == id) {
             Some(slot) => *slot = kept,
             None => {
@@ -1030,6 +1201,11 @@ impl Plugins {
             runtime::set_cache_dir(parent.join("plugin-code"));
         }
         Plugins::kept_in(Some(dir), bundled::BUNDLED)
+    }
+
+    /// The projects screen opened: plugins listening are told (`gallery.open`).
+    pub fn gallery_opened(&self) {
+        self.tell(PluginEvent::GalleryOpen, || json!({}));
     }
 
     /// Every plugin's card, by id.
@@ -1181,6 +1357,21 @@ impl Plugins {
     /// A plugin's row `key` tapped: what it runs is run (a plugin's command is told the row, drawing,
     /// layer and frame selected). False if it is no plugin's row.
     pub fn run_action(&self, key: String) -> bool {
+        // its card's action: sent to it as a command of its own
+        let card_action = key.rsplit_once('.').and_then(|(id, short)| {
+            let list = self.listed();
+            let p = list.files.iter().find(|p| p.manifest.id == id)?;
+            p.card.actions.iter().any(|a| a.key == short).then(|| (id.to_owned(), short.to_owned()))
+        });
+        if let Some((id, short)) = card_action {
+            let Some(host) = self.host(&id) else { return false };
+            host.post(
+                json!({ "type": "command", "command": format!("{id}:{short}"), "args": self.side.artwork.context() }),
+            );
+            host.mark_dirty();
+            self.wake();
+            return true;
+        }
         let found = self.hosts().into_iter().find_map(|h| {
             let command = h.registry().menu_items.iter().find(|m| m.action.key == key).map(|m| m.command.clone())?;
             Some((h, command))
@@ -1284,6 +1475,8 @@ impl Plugins {
                     PluginSetting::Colour { label, rgb, .. } => {
                         rows.push(PanelRow::Colours { label: label.clone(), colours: vec![*rgb], chosen: Some(0) });
                     }
+                    // (a filter's settings are rows of its panel: no folders)
+                    PluginSetting::Folder { .. } => continue,
                 }
                 keys.push(short);
             }
@@ -1393,6 +1586,49 @@ impl Plugins {
         host.post(json!({ "type": "picked", "request": request, "files": files }));
     }
 
+    /// The platform's way into the folders picked for plugins (Android's document trees; the
+    /// desktop reaches plain paths without one).
+    pub fn use_folder_access(&self, access: Arc<dyn folders::FolderAccess>) {
+        *lock(&self.folder_access) = Some(access);
+    }
+
+    /// A plugin's folder control `key` tapped: the platform's folder picker shown for it. False if
+    /// it is no folder control, or the app can't show a picker.
+    pub fn choose_folder(&self, key: String) -> bool {
+        if self.folder_control(&key).is_none() {
+            return false;
+        }
+        self.platform().is_some_and(|p| p.pick_folder(key))
+    }
+
+    /// The folder picked for folder control `key`: at `location` (what the platform's access reads:
+    /// a document tree's address, a path), called `label` on the card; none: cancelled. Kept for
+    /// the plugin alone; a plugin running is told (`{"type": "folder", "key", "label"}`).
+    pub fn folder_picked(&self, key: String, location: Option<String>, label: String) -> bool {
+        let Some((id, short)) = self.folder_control(&key) else { return false };
+        let (Some(location), Some(store)) = (location, self.store.as_deref()) else { return false };
+        if location.is_empty() || !folders::choose(store, &id, &short, Some((location, label.clone()))) {
+            return false;
+        }
+        if let Some(host) = self.host(&id) {
+            host.post(json!({ "type": "folder", "key": short, "label": label }));
+        }
+        self.bump();
+        true
+    }
+
+    /// The folder picked for folder control `key` taken back: the plugin no longer reaches it.
+    pub fn forget_folder(&self, key: String) -> bool {
+        let Some((id, short)) = self.folder_control(&key) else { return false };
+        let Some(store) = self.store.as_deref() else { return false };
+        let done = folders::choose(store, &id, &short, None);
+        if let Some(host) = self.host(&id) {
+            host.post(json!({ "type": "folder", "key": short, "label": Value::Null }));
+        }
+        self.bump();
+        done
+    }
+
     /// Whether Restricted mode is on: plugins from outside the app don't run.
     pub fn restricted(&self) -> bool {
         self.is_restricted()
@@ -1497,11 +1733,16 @@ impl Plugins {
         self.note_live();
     }
 
-    /// Every plugin stopped, as the app closes.
+    /// Every plugin stopped, as the app closes: each told, and given a moment (half a second at
+    /// most, all told) to end, so what it was writing is written.
     pub fn stop_all(&self) {
-        let ids: Vec<String> = self.hosts().iter().map(|h| h.id.clone()).collect();
-        for id in ids {
-            self.take_off(&id);
+        let hosts = self.hosts();
+        for host in &hosts {
+            self.take_off(&host.id);
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while hosts.iter().any(|h| !h.has_ended()) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         self.set_foreground(false);
     }
@@ -1534,7 +1775,21 @@ impl Plugins {
     fn set_setting(&self, key: &str, value: &Value) -> Option<Value> {
         let id = key.rsplit_once('.').map(|(id, _)| id)?;
         let set = match self.host(id) {
-            Some(host) => api::set_setting(&host, key, value),
+            Some(host) => {
+                let set = api::set_setting(&host, key, value);
+                // the copy behind its doors told too, by the setting's place
+                let told = host
+                    .registry()
+                    .settings
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.key() == key)
+                    .map(|(at, s)| (at, s.number()));
+                if let (Some(_), Some((at, number))) = (&set, told) {
+                    self.engines.tell(id, at, number);
+                }
+                set
+            }
             // off: kept for it, read as it starts
             None => {
                 let given = self.listed().files.iter().find(|p| p.manifest.id == id)?.manifest.settings.clone();
@@ -1572,9 +1827,14 @@ impl Plugins {
         self.release_panel(host);
     }
 
-    /// The plugins hand over to the session `shared`: what they read and change.
+    /// The plugins hand over to the session `shared`: what they read and change, and the brush
+    /// engines its strokes ask.
     pub(crate) fn take_session(&self, shared: &Arc<crate::Shared>) {
         self.app.take_session(shared);
-        self.seen(&shared.state.lock());
+        let mut st = shared.state.lock();
+        self.engines.set_library(st.brush_dir.clone());
+        let engines: Arc<dyn crate::editor::outside::StrokeEngines> = self.engines.clone();
+        st.editor.set_stroke_engines(Some(engines));
+        self.seen(&st);
     }
 }

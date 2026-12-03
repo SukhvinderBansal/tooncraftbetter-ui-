@@ -160,6 +160,37 @@ private fun ColourRow(label: String, colour: UInt, onSet: (UInt) -> Unit) {
 }
 
 /**
+ * A folder setting: its label and the folder picked (or None); a tap picks one with the system's
+ * folder picker, kept for the plugin alone (its permission kept by the app), and Forget takes it back.
+ */
+@Composable
+private fun FolderRow(vm: CanvasViewModel, key: String, label: String, chosen: String?) {
+    val t = Look.theme
+    val context = LocalContext.current
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree == null) return@rememberLauncherForActivityResult
+        runCatching { context.contentResolver.takePersistableUriPermission(tree, io.github.artcraftandroid.tooncraft.canvas.SystemFolders.KEPT) }
+        val name = io.github.artcraftandroid.tooncraft.canvas.SystemFolders.shownName(context, tree) ?: tree.lastPathSegment ?: "Folder"
+        vm.plugins.folderPicked(key, tree.toString(), name)
+        vm.pluginsChanged()
+    }
+    Row(
+        Modifier.fillMaxWidth().height(47.dp).quietTap { picker.launch(null) }.padding(horizontal = 11.25.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { Words(label, 14f, rgb(t.settingsLabel), weight = FontWeight.Medium) }
+        Words(chosen ?: "None", 14f, rgb(t.secondaryLabel))
+    }
+    if (chosen != null) {
+        Line()
+        ButtonRow("Forget $label", destructive = true) {
+            vm.plugins.forgetFolder(key)
+            vm.pluginsChanged()
+        }
+    }
+}
+
+/**
  * The Plugins tab of the Settings sheet: Restricted mode and Import at the top, then a card for each
  * plugin (its name, version and author, what it does, what it may reach and what it put in the app,
  * why it doesn't run, its settings and rows while it runs, the switch that turns it on, and Remove,
@@ -282,6 +313,7 @@ private fun PluginCard(vm: CanvasViewModel, plugin: PluginInfo, onRemove: () -> 
                     plugins.setColour(setting.key, it)
                     vm.pluginsChanged()
                 }
+                is PluginSetting.Folder -> FolderRow(vm, setting.key, setting.label, setting.chosen)
             }
         }
         val actions = plugin.actions.filter { it.place == PluginPlace.CARD }

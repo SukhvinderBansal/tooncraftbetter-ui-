@@ -87,6 +87,9 @@ A `.craft-plugin` file is a zip holding:
 | `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
 | `repo` | optional | `owner/name` of its GitHub repository. |
 | `settings` | optional | Its settings as `ui.settings` takes them: what its card shows before it first runs. |
+| `actions` | optional | Rows on its card (`{ "key", "label" }`, at most 32): tapping one sends it the command `<id>:<key>`. |
+| `brush_engines` | optional | The brush engines behind its `brush_engine` door (see [Brush engines](#brush-engines)). |
+| `controls` | optional | Its card's controls; ToonCraft shows those of type `folder` (`{ "key", "type": "folder", "label" }`): a folder outside the app someone picks for it (see [Folders](#folders)). Other kinds are another app's and are passed over. |
 
 A field the app doesn't know is passed over. Text is checked to show plainly: no control or
 invisible characters, nothing that reorders the words around it.
@@ -235,10 +238,12 @@ none cost anything while no plugin listens.
 | `layer.add` | |
 | `layer.change` | `revision`: rows or layers changed (also by undo) |
 | `document.open` | `width`, `height` |
-| `document.save` | |
+| `document.save` | `name`: the project's file's name |
 | `colour.change` | `rgb` |
 | `tool.change` | `tool` |
 | `frame.change` | `frame` |
+| `export.done` | `kind` (`video`, `image`, `images` for a folder of them, `audio`, `document`), `name` (the file's), `mime` |
+| `gallery.open` | the projects screen opened |
 
 A plugin's own changes send no events, so plugins can't set each other off in a loop.
 
@@ -252,6 +257,16 @@ A plugin's own changes send no events, so plugins can't set each other off in a 
 | `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (where the platform offers a picker to plugins). |
 | `timers.after { ms }`, `timers.every { ms }`, `timers.cancel { timer }` | A `timer` message after `ms` (at least 10). |
 | `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Android makes the request; the desktop answers status 0 and why. |
+| `files.list { folder }`, `files.read { folder, path }`, `files.write { folder, path, data }`, `files.rename { folder, path, to }`, `files.folders` | A folder granted to it (see [Folders](#folders)): `path` one file's name there, at most 256 MiB a file. Nothing there is ever deleted. |
+
+### Folders
+
+A folder control on its card (its manifest's `controls`) lets the person pick a folder outside the
+app for it, such as one a sync app keeps the same on their other devices: Android's folder picker
+(the app keeps its permission to that folder), the system's on the desktop. The folder is the
+plugin's alone, kept with it (`folders.json` beside its versions: an update keeps it, Remove takes it
+away), named by the control's key in `files.* { folder }`; the plugin is told `{ "type": "folder",
+"key", "label" }` as it is picked (`label` `null` once it is taken back with Forget on its card).
 
 ## Commands
 
@@ -375,7 +390,42 @@ storage).
 
 ### Brush engines
 
-`brushes.engine { id, label, accepts }` makes the plugin a brush engine for brush files ending in
+A brush engine reads brush files of a kind the app doesn't draw as their own app does, and draws the
+brushes it makes of them its own way. Its manifest lists them, at most four:
+
+```json
+  "actions": [{ "key": "studio", "label": "Pen studio" }],
+  "brush_engines": [{ "key": "pens", "label": "Pen brushes", "accepts": ["pens"], "studio": "studio" }]
+```
+
+and it opens the `brush_engine` door as it starts (`doors.open { door: "brush_engine" }`; `doors.close`,
+`doors.list`). The app then asks a copy of its code of its own, on its own paths, through the exports
+the Craft apps' plugin host gives (`<prefix>_brush_in`, `_out`, `_import`, `_load`, `_begin`, `_add`,
+`_end`, optional `_under`; their records, looks and dabs are the same in every Craft app):
+
+- **Import.** A brush file whose ending an engine on accepts goes to it as the app imports it (on a
+  copy with an import's limits: two trillion steps, ten minutes, 2 GiB). Each brush it makes joins the
+  brush of its name the app read of the file, or comes in on a new brush: the brush keeps the
+  engine's key and its data's digest in its file, its data beside the library (`engine-data/`).
+  With the plugin off or gone it draws as the app read it.
+- **Look.** How a brush looks is asked once for each brush's data and kept (on the disk with the
+  plugin, until it is imported again): its tips (one picked per stamp; masks, or pictures painting
+  as far as they are opaque), how its stamps build up (over each other, or towards their opacity),
+  its blend mode, whether it erases, a texture each stamp reads where it lands (as a grain), a second
+  stroke combined with the first (as a dual brush), and whether its stamps move paint (laid as a
+  smudge's). Not laid yet: an airbrush's dabs while the pen holds still, the colours under a dab it
+  asks about, a texture moved per dab, lightness and threshold words.
+- **Strokes.** Each stroke's samples (as the brush's smoothing settles them) go to it, and the dabs it
+  answers are laid by the app's own stamp engine: the sliders, the colour, the tools, undo and every
+  layer work as with any brush. A start, a batch of samples or an end may take 40 million steps, a
+  quarter of a second; a copy that runs over, traps or answers nonsense turns its plugin off. The
+  brush's preview in the library is a stroke the engine draws.
+- **Studio.** `studio` names one of its actions: `brush.data` hands it the current brush's data (in
+  base64, while its own engine made the brush) and `brush.set_data { data }` keeps new data, its look
+  asked again. The app's interfaces run that action in place of the brush editor
+  (`Session::brush_studio_action`).
+
+The older way stays: `brushes.engine { id, label, accepts }` makes the plugin a brush engine for brush files ending in
 `accepts` (one to eight endings, letters and digits). While it is on, a brush file the person imports
 with one of those endings goes to the plugin instead of the app's own reading: it is copied into the
 plugin's folder (`imported/<name>`) and the plugin is sent a `brush_file` message. The engine reads
@@ -502,6 +552,7 @@ them.
 | `keyboard-shortcuts` | Ready-made keys for rows, layers and turning the view, and a panel to bind any free key to any command. | keys, commands, panels, settings, storage |
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
+| `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
 
 ## Add only
 

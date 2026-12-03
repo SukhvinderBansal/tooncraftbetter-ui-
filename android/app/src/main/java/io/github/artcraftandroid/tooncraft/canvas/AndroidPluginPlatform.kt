@@ -52,6 +52,9 @@ class AndroidPluginPlatform(private val wakeUp: () -> Unit) : PluginPlatform {
 
     override fun pickFile(plugin: String, request: ULong, accept: List<String>): Boolean = false
 
+    /** A folder control's folder is picked by its card itself (the Plugins page's folder row). */
+    override fun pickFolder(key: String): Boolean = false
+
     private companion object {
         const val TIMEOUT_MS = 30_000
         /** The most bytes of an answer handed to a plugin. */

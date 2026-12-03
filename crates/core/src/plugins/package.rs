@@ -57,6 +57,7 @@ pub(crate) fn read_package(bytes: &[u8]) -> Result<Package, Refusal> {
     }
     let package = craft_plugin_host::package::read(&zip, &app(), &[OTHER_MANIFEST])?;
     settings_hold_up(&package.manifest)?;
+    super::card::read(&package.text).ok_or(Refusal::Described)?;
     Ok(package)
 }
 
@@ -132,11 +133,13 @@ pub(crate) fn keep(store: &Path, package: &Package) -> bool {
         let _ = std::fs::remove_dir_all(&fresh);
         return false;
     }
-    // the other versions go; what it keeps beside them stays
+    // the other versions go (and the looks its brush engines gave); what it keeps beside them
+    // stays, and the folders granted to it
     if let Ok(entries) = std::fs::read_dir(&home) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name != m.version && !KEPT_BESIDE.contains(&name.as_str()) && !name.starts_with('.') {
+            let kept = KEPT_BESIDE.contains(&name.as_str()) || name == craft_plugin_host::folders::GRANTS_FILE;
+            if name != m.version && !kept && !name.starts_with('.') {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
@@ -184,6 +187,7 @@ pub(crate) fn read_folder(folder: &Path, id: &str, version: &str) -> Option<Mani
     paths_under(folder, "", &mut found);
     let kept = craft_plugin_host::package::read_folder(folder, id, version, &found, &app())?;
     settings_hold_up(&kept.manifest).ok()?;
+    super::card::read(&kept.text)?;
     Some(kept.manifest)
 }
 
@@ -218,6 +222,13 @@ pub(crate) fn read_all(store: &Path) -> Vec<Manifest> {
     }
     kept.sort_by(|a, b| a.id.cmp(&b.id));
     kept
+}
+
+/// The card plugin `id` at `version` kept in `store` carries (its manifest's actions, brush
+/// engines and folder controls); an empty one if it can't be read.
+pub(crate) fn read_card(store: &Path, id: &str, version: &str) -> super::card::Card {
+    let text = read_capped(&version_folder(store, id, version).join(MANIFEST), MOST_MANIFEST);
+    text.and_then(|t| super::card::read(&t)).unwrap_or_default()
 }
 
 /// The folder plugin `id` at `version` is kept in.

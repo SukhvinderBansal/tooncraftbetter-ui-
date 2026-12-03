@@ -354,7 +354,7 @@ fn a_look_is_fitted_onto_the_apps_painting() {
         .field(field::TIP_HEIGHT, &1_u32.to_le_bytes())
         .field(field::TIP_PIXELS, &[255]);
     let mut second = Record::default();
-    second.field(field::TIP, &second_tip.bytes()).field(field::SECOND_COMBINE, &1_u32.to_le_bytes());
+    second.field(field::TIP, &second_tip.clone().bytes()).field(field::SECOND_COMBINE, &1_u32.to_le_bytes());
     let mut look = Record::default();
     look.field(field::TIP_KIND, &[1])
         .field(field::TIP, &tip.bytes())
@@ -391,6 +391,37 @@ fn a_look_is_fitted_onto_the_apps_painting() {
     // one that only asks what is under it lays nothing
     words[8] = flag::TELLS_UNDER;
     assert!(dab_of(&door::Dab { words }, &fitted, false).is_none());
+    // the newer look fields: a build, a texture fixed to the canvas and turned, an opacity range
+    let mut fixed = Record::default();
+    fixed
+        .field(field::TIP_WIDTH, &2_u32.to_le_bytes())
+        .field(field::TIP_HEIGHT, &1_u32.to_le_bytes())
+        .field(field::TIP_PIXELS, &[10, 200])
+        .floats(field::TEXTURE_FIXED, &[0.4])
+        .floats(field::TEXTURE_TURN, &[std::f32::consts::FRAC_PI_2])
+        .field(field::TEXTURE_MODE, &door::blend::MULTIPLY.to_le_bytes());
+    let mut newer = Record::default();
+    newer
+        .field(field::TIP, &second_tip.bytes())
+        .field(field::BUILD, &[3])
+        .field(field::TEXTURE, &fixed.bytes())
+        .floats(field::OPACITY_RANGE, &[0.2, 0.9]);
+    let fitted = fit(door::read_look(&newer.bytes()).unwrap(), &"cd".repeat(32)).unwrap();
+    let brush = drawn_brush(&BrushSettings::new_brush(), &fitted);
+    assert_eq!((brush.min_opacity, brush.max_opacity), (0.2, 0.9));
+    assert_eq!((brush.grain_mode, brush.grain_depth), (GrainMode::PerStroke, 0.4));
+    assert_eq!(build_of(fitted.look.build), BuildUp::Gradual);
+    // turned a quarter: two across became two down, the first at the top
+    let (_, grain_scale, _) = fitted.grain.unwrap();
+    assert_eq!(grain_scale, 1.0);
+    assert_eq!(quarter_turned(2, 1, &[10, 200], std::f32::consts::FRAC_PI_2), (1, 2, vec![10, 200]));
+    assert_eq!(quarter_turned(2, 1, &[10, 200], std::f32::consts::PI), (2, 1, vec![200, 10]));
+    assert_eq!(quarter_turned(2, 1, &[10, 200], 0.3), (2, 1, vec![10, 200]), "not a quarter: as it is");
+    // a fixed texture bites the whole stroke: no dab carries its strength
+    words[8] = 0;
+    assert_eq!(dab_of(&door::Dab { words }, &fitted, false).unwrap().grain_depth, 0.0);
+    // the texture's soft rules are its rules
+    assert_eq!(texture_blend_of(door::texture::OVERLAY + door::texture::SOFT), BlendMode::Overlay);
     // the blends a look names, as the app's
     assert_eq!(blend_of(0), Some(BlendMode::Normal));
     assert_eq!(blend_of(25), Some(BlendMode::Luminosity));
@@ -593,6 +624,159 @@ fn krita_presets_and_bundles_come_in_and_draw_their_squares_where_krita_lays_the
     let off = draw(&session, 60.0);
     assert!(off.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
     assert_ne!(off, bigger);
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- the universal brush engine plugin the app comes with: .brush and .brushset files
+
+const BRUSH_ENGINE: &str = "io.github.artcraftandroid.brush-engine";
+
+/// Three brush sets of our own (ProCraft's legacy brushes) to bring in through it.
+const SETS: [(&str, &[u8]); 3] = [
+    ("Abstract.brushset", include_bytes!("brushsets/Abstract.brushset")),
+    ("Calligraphy.brushset", include_bytes!("brushsets/Calligraphy.brushset")),
+    ("Pixel.brushset", include_bytes!("brushsets/Pixel.brushset")),
+];
+
+/// The diameters ProCraft's own test of the plugin hands it for the brushes of [`SETS`], in their
+/// order (its brush model at the size slider's 0.45).
+const PROCRAFT_DIAMETERS: [f32; 24] = [
+    14.754749, 28.834597, 13.346765, 13.346765, 42.914444, 23.202656, 9.45792, 7.714825, 11.184027, 12.910132,
+    6.005708, 16.362345, 6.462199, 16.362345, 11.184027, 9.45792, 4.998575, 5.180453, 28.834597, 17.57072, 28.834597,
+    2.3644834, 6.350929, 1.2380954,
+];
+
+/// The SHA-256 of the dabs [`brush_engine_dabs`] answers: as ProCraft's side reaches it from the same
+/// module and the same records (`scratchpad/tc4/be-golden`, against ProCraft's engine and the shared
+/// host), on either engine.
+const BRUSH_ENGINE_DABS: &str = "fee098d767bfc655d87e207172cc846a51be65535ad2c5a435fa1d24dc587068";
+
+/// What the brush engine plugin answers for every brush of [`SETS`], called on a copy of its code as
+/// the app calls it and handed what ProCraft's own test hands it (its wavy stroke, colours, seed and
+/// diameters): the brushes' names in order, how many dabs, and the SHA-256 of their words.
+fn brush_engine_dabs() -> (Vec<String>, usize, String) {
+    // the app's picture decoder for the plugin's shapes and grains, as a list of plugins gives it
+    crate::plugins::host::give_decoder();
+    let bytes = crate::plugins::bundled::BUNDLED.iter().find(|(n, _)| *n == "brush-engine").unwrap().1;
+    let package = super::super::package::read_package(bytes).unwrap();
+    let code = &package.files.iter().find(|(p, _)| p == "plugin.wasm").unwrap().1;
+    let limits = Limits { memory: 1 << 30, table: 10_000, start_fuel: 1_000_000_000, control_fuel: 100_000 };
+    let mut copy = DoorCopy::start(code, Owner::new("brush-engine"), limits, &[]).unwrap();
+    let calls = BrushCalls::of(&mut copy).unwrap();
+    let (mut names, mut words) = (Vec::new(), Vec::new());
+    let mut count = 0;
+    for (name, file) in SETS {
+        let made = door::read_made(
+            &calls
+                .import(&mut copy, 0, &door::file_record(name, file), (door::IMPORT_FUEL, door::MOST_IMPORT_TIME))
+                .unwrap(),
+        );
+        for m in made {
+            let id = ((names.len() + 1) as u64) << 8;
+            let look = calls.load(&mut copy, 0, &door::load_record(id, &m.data, false)).unwrap().unwrap();
+            assert!(door::read_look(&look).is_some(), "{name} {}: a look", m.name);
+            let diameter = PROCRAFT_DIAMETERS.get(names.len()).copied().unwrap_or(20.0);
+            names.push(m.name);
+            let begin = door::Begin {
+                brush: id,
+                colour: [0.2, 0.4, 0.8],
+                secondary: [0.9, 0.8, 0.1],
+                diameter,
+                start_diameter: diameter,
+                opacity: 1.0,
+                tool: 0,
+                pointer: 1,
+                seed: 0x1234_5679,
+                turn: 0.0,
+                canvas: [2048.0, 2048.0],
+                under: None,
+            };
+            let stroke = calls.begin(&mut copy, &begin.record()).unwrap().unwrap();
+            let n = 90;
+            let samples: Vec<door::Sample> = (0..n)
+                .map(|i| {
+                    let t = i as f32 / (n - 1) as f32;
+                    door::Sample {
+                        x: 40.0 + 420.0 * t,
+                        y: 200.0 + 60.0 * (t * 9.0).sin(),
+                        pressure: 0.15 + 0.85 * (t * std::f32::consts::PI).sin(),
+                        tilt: 0.3 + 0.5 * t,
+                        azimuth: 1.0 + t,
+                        roll: 0.0,
+                        time_ms: 4.0 * f64::from(i),
+                    }
+                })
+                .collect();
+            let mut dabs = Vec::new();
+            for batch in samples.chunks(door::SAMPLES_A_CALL) {
+                dabs.extend(calls.add(&mut copy, stroke, &door::samples_record(batch)).unwrap());
+            }
+            dabs.extend(calls.end(&mut copy, stroke).unwrap());
+            count += dabs.len();
+            words.extend(dabs.iter().flat_map(|d| d.words));
+        }
+    }
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    (names, count, super::super::package::sha256(&bytes))
+}
+
+#[test]
+fn brush_sets_come_in_through_the_brush_engine_plugin_and_draw_as_procraft_draws_them() {
+    // the engine's dabs, as ProCraft's side has them, on either engine
+    let (names, count, digest) = brush_engine_dabs();
+    println!(
+        "the brush engine laid {count} dabs for {} brushes on the {:?}: {digest}",
+        names.len(),
+        craft_plugin_host::runtime::preferred()
+    );
+    assert_eq!(names.len(), PROCRAFT_DIAMETERS.len(), "{names:?}");
+    assert_eq!(count, 10_760, "the dabs ProCraft's side has");
+    assert_eq!(digest, BRUSH_ENGINE_DABS, "the brush engine's dabs");
+    // through the app: the plugin the app comes with, turned on
+    let dir = store("brush-engine");
+    let only: Vec<(&str, &[u8])> =
+        crate::plugins::bundled::BUNDLED.iter().filter(|(n, _)| *n == "brush-engine").copied().collect();
+    let plugins = Plugins::kept_in(Some(dir.clone()), &only);
+    let session = Session::with_canvas(200, 120, 24);
+    session.use_plugins(Arc::clone(&plugins));
+    assert_eq!(plugins.set_on(BRUSH_ENGINE.into(), true), None);
+    assert!(wait_for(Duration::from_secs(60), || !plugins.engines.engines().is_empty()), "its door opened");
+    let card = plugins.plugins().into_iter().find(|p| p.id == BRUSH_ENGINE).unwrap();
+    assert!(card.adds.iter().any(|a| a == "a brush engine for .brush, .brushset files"), "{:?}", card.adds);
+    // each set: the app reads it too, the engine's brushes join its own by name
+    for (name, file) in SETS {
+        assert!(session.import_brushes(file.to_vec(), name.into()).is_ok(), "{name}");
+    }
+    let joined = {
+        let st = session.shared.state.lock();
+        let lib = st.editor.library();
+        names
+            .iter()
+            .filter(|n| {
+                lib.collections.iter().flat_map(|c| &c.brushes).any(|b| b.name == **n && Binding::of(b).is_some())
+            })
+            .count()
+    };
+    assert_eq!(joined, names.len(), "every brush the engine made is in the library, drawn by it");
+    // a few of them drawn by the engine, as the app read them with it off
+    let mut drawn = Vec::new();
+    for name in ["Hearts", "Chisel Nib", "Pixel"] {
+        let binding = pick_engine_brush(&session, name);
+        assert!(wait_for(Duration::from_secs(20), || plugins.engines.look_settled(&binding)), "{name}'s look");
+        session.shared.state.lock().editor.set_colour(Rgba::BLACK);
+        let on = draw(&session, 60.0);
+        assert!(on.as_chunks::<4>().0.iter().any(|p| p[3] > 0), "{name} drew");
+        drawn.push((name, on));
+    }
+    let host = plugins.host(BRUSH_ENGINE).unwrap();
+    assert_eq!(plugins.set_on(BRUSH_ENGINE.into(), false), None);
+    assert!(wait_for(Duration::from_secs(10), || host.has_ended()));
+    for (name, on) in drawn {
+        pick_engine_brush(&session, name);
+        let off = draw(&session, 60.0);
+        assert_ne!(off, on, "{name}: drawn by the engine, not as the app read it");
+    }
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }

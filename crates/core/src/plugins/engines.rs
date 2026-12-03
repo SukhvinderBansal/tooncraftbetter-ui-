@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use tooncraft_engine::brush::textures::{self, BrushTexture, TextureKind};
 use tooncraft_engine::brush::{BlendMode, BrushSettings, Dab, GrainMode, Outside, OutsideEngine, Sample};
 use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::paint::BuildUp;
 
 use super::Plugins;
 use crate::editor::outside::{EngineStart, EngineStroke, StrokeEngines};
@@ -583,6 +584,8 @@ impl StrokeEngines for EngineDoors {
             brush: drawn,
             tips: fitted.tips,
             second_tips: fitted.second_tips,
+            build: build_of(look.build),
+            second_build: look.second.as_ref().map_or(BuildUp::Capped, |s| build_of(s.build)),
             smudges: look.smudges,
             erases: look.erases,
             engine: Outside(Arc::new(Mutex::new(run))),
@@ -681,61 +684,110 @@ impl Drop for Run {
 
 // ---- fitting a look onto ToonCraft's painting
 
-/// A blend mode's number as looks give it (the layers' modes from Normal 0, Multiply 1, Darken 2,
-/// …, Luminosity 25, Shade 26; 27 and 28 the heights) as ToonCraft's; none for one it hasn't.
+/// A blend mode's number as looks give it (the host's [`door::blend`] names) as ToonCraft's; none
+/// for one it hasn't (behind is the brush's own switch, not a mode).
 pub(crate) fn blend_of(number: u32) -> Option<BlendMode> {
     use BlendMode as B;
+    use door::blend as n;
     Some(match number {
-        0 => B::Normal,
-        1 => B::Multiply,
-        2 => B::Darken,
-        3 => B::ColorBurn,
-        4 => B::LinearBurn,
-        5 => B::DarkerColor,
-        6 => B::Lighten,
-        7 => B::Screen,
-        8 => B::ColorDodge,
-        9 => B::Add,
-        10 => B::LighterColor,
-        11 => B::Overlay,
-        12 => B::SoftLight,
-        13 => B::HardLight,
-        14 => B::VividLight,
-        15 => B::LinearLight,
-        16 => B::PinLight,
-        17 => B::HardMix,
-        18 => B::Difference,
-        19 => B::Exclusion,
-        20 => B::Subtract,
-        21 => B::Divide,
-        22 => B::Hue,
-        23 => B::Saturation,
-        24 => B::Color,
-        25 => B::Luminosity,
-        26 => B::Darken,
-        27 => B::Height,
-        28 => B::LinearHeight,
+        n::NORMAL => B::Normal,
+        n::MULTIPLY => B::Multiply,
+        n::DARKEN => B::Darken,
+        n::COLOR_BURN => B::ColorBurn,
+        n::LINEAR_BURN => B::LinearBurn,
+        n::DARKER_COLOR => B::DarkerColor,
+        n::LIGHTEN => B::Lighten,
+        n::SCREEN => B::Screen,
+        n::COLOR_DODGE => B::ColorDodge,
+        n::ADD => B::Add,
+        n::LIGHTER_COLOR => B::LighterColor,
+        n::OVERLAY => B::Overlay,
+        n::SOFT_LIGHT => B::SoftLight,
+        n::HARD_LIGHT => B::HardLight,
+        n::VIVID_LIGHT => B::VividLight,
+        n::LINEAR_LIGHT => B::LinearLight,
+        n::PIN_LIGHT => B::PinLight,
+        n::HARD_MIX => B::HardMix,
+        n::DIFFERENCE => B::Difference,
+        n::EXCLUSION => B::Exclusion,
+        n::SUBTRACT => B::Subtract,
+        n::DIVIDE => B::Divide,
+        n::HUE => B::Hue,
+        n::SATURATION => B::Saturation,
+        n::COLOR => B::Color,
+        n::LUMINOSITY => B::Luminosity,
+        // (ToonCraft has no shade: the darker of the two is nearest)
+        n::SHADE => B::Darken,
+        n::HEIGHT => B::Height,
+        n::LINEAR_HEIGHT => B::LinearHeight,
         _ => return None,
     })
 }
 
-/// How a look's texture combines with a stamp (its mode: 32 and on the texture's own, else a blend
-/// mode's number) as ToonCraft's grain blends.
+/// How a look's texture combines with a stamp (below 32 a blend mode, combining as a grain does;
+/// from 32 the host's [`door::texture`] rules, each taken softly with [`door::texture::SOFT`] added)
+/// as ToonCraft's grain blends: the nearest where ToonCraft has no such rule.
 pub(crate) fn texture_blend_of(mode: u32) -> BlendMode {
     use BlendMode as B;
-    match mode {
-        32 | 46 | 47 | 48 => B::Multiply,
-        33 => B::Subtract,
-        34 => B::Darken,
-        35 => B::Overlay,
-        36 => B::ColorDodge,
-        37 => B::ColorBurn,
-        38 => B::Add,
-        39 => B::LinearBurn,
-        40 | 41 => B::HardMix,
-        42 | 44 => B::Height,
-        43 | 45 => B::LinearHeight,
+    use door::texture as t;
+    let rule = if (t::MULTIPLY + t::SOFT..=t::WEIGHED_LINEAR_HEIGHT + t::SOFT).contains(&mode) {
+        mode - t::SOFT
+    } else {
+        mode
+    };
+    match rule {
+        t::MULTIPLY | t::LIGHTNESS | t::GRADIENT => B::Multiply,
+        t::SUBTRACT => B::Subtract,
+        t::DARKEN => B::Darken,
+        t::OVERLAY => B::Overlay,
+        t::COLOR_DODGE => B::ColorDodge,
+        t::COLOR_BURN => B::ColorBurn,
+        t::LINEAR_DODGE => B::Add,
+        t::LINEAR_BURN => B::LinearBurn,
+        t::HARD_MIX | t::SOFTER_HARD_MIX => B::HardMix,
+        t::HEIGHT | t::WEIGHED_HEIGHT => B::Height,
+        t::LINEAR_HEIGHT | t::WEIGHED_LINEAR_HEIGHT => B::LinearHeight,
         other => blend_of(other).unwrap_or(B::Multiply),
+    }
+}
+
+/// How a look's dabs build up, as ToonCraft's painting lays them (over and towards are both laid
+/// over what the stroke has, held to each dab's cap: [`dab_of`] sets the cap).
+pub(crate) fn build_of(build: Build) -> BuildUp {
+    match build {
+        Build::Over | Build::Towards => BuildUp::Capped,
+        Build::Strongest => BuildUp::Strongest,
+        Build::Gradual => BuildUp::Gradual,
+    }
+}
+
+/// `pixels` (`width` × `height`, a byte each) turned `turn` radians, if it is a whole number of
+/// quarter turns (a grain turned otherwise wouldn't repeat): the picture and its size.
+fn quarter_turned(width: usize, height: usize, pixels: &[u8], turn: f32) -> (usize, usize, Vec<u8>) {
+    let quarters = (turn / std::f32::consts::FRAC_PI_2).round();
+    let whole = (turn - quarters * std::f32::consts::FRAC_PI_2).abs() < 1e-3;
+    let q = if whole { (quarters as i64).rem_euclid(4) } else { 0 };
+    let at = |x: usize, y: usize| pixels.get(y * width + x).copied().unwrap_or(0);
+    match q {
+        1 => (
+            height,
+            width,
+            (0..width).flat_map(|y| (0..height).map(move |x| (x, y))).map(|(x, y)| at(y, height - 1 - x)).collect(),
+        ),
+        2 => (
+            width,
+            height,
+            (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .map(|(x, y)| at(width - 1 - x, height - 1 - y))
+                .collect(),
+        ),
+        3 => (
+            height,
+            width,
+            (0..width).flat_map(|y| (0..height).map(move |x| (x, y))).map(|(x, y)| at(width - 1 - y, x)).collect(),
+        ),
+        _ => (width, height, pixels.to_vec()),
     }
 }
 
@@ -794,13 +846,14 @@ fn fit(look: Look, sha: &str) -> Option<Fitted> {
         look.tips.iter().map(|t| if look.tip_kind == TipKind::Mask { None } else { tip_colour(t) }).collect();
     let grain = look.texture.as_ref().and_then(|t| {
         let short = sha.get(..16).unwrap_or(sha);
+        let (w, h, pixels) = quarter_turned(t.tip.width as usize, t.tip.height as usize, &t.tip.pixels, t.turn);
         let picture = textures::import_picture(
             &format!("tooncraft.engine.{short}.texture"),
             "Brush engine texture",
             TextureKind::Grain,
-            t.tip.width as usize,
-            t.tip.height as usize,
-            t.tip.pixels.clone(),
+            w,
+            h,
+            pixels,
         )?;
         Some((picture, t.scale, texture_blend_of(t.mode)))
     });
@@ -822,30 +875,33 @@ fn drawn_brush(brush: &BrushSettings, f: &Fitted) -> BrushSettings {
     b.anti_aliasing = true;
     b.pixel_perfect = false;
     // what the app's own stamps vary is the engine's to say
-    b.min_opacity = 0.0;
-    b.max_opacity = 1.0;
     b.wetness = 0.0;
     b.colour_jitter = 0.0;
     b.colour_pressure = 0.0;
     b.hue_jitter = 0.0;
     b.saturation_jitter = 0.0;
     b.brightness_jitter = 0.0;
+    // the stroke's opacity from the slider's least to its most, as the look ranges it
+    [b.min_opacity, b.max_opacity] = look.opacity;
     match &f.grain {
         Some((picture, scale, blend)) => {
             b.grain = picture.id.to_owned();
-            b.grain_mode = GrainMode::default();
+            // read by each dab where it lands, at the dab's strength; or fixed to the canvas over
+            // the whole stroke at its own
+            let fixed = look.texture.as_ref().and_then(|t| t.fixed);
+            b.grain_mode = if fixed.is_some() { GrainMode::PerStroke } else { GrainMode::PerStamp };
             b.grain_scale = *scale;
             b.grain_blend_mode = *blend;
             b.grain_inverted = false;
             b.grain_brightness = 0.0;
             b.grain_contrast = 0.0;
-            b.grain_depth = 1.0;
+            b.grain_depth = fixed.unwrap_or(1.0);
         }
         None => b.grain = tooncraft_engine::brush::PLAIN_GRAIN.to_owned(),
     }
     b.draw_behind = false;
     if let Some(blend) = look.blend {
-        if blend == 29 {
+        if blend == door::blend::BEHIND {
             b.draw_behind = true;
             b.blend_mode = BlendMode::Normal;
         } else if let Some(mode) = blend_of(blend) {
@@ -884,7 +940,7 @@ fn dab_of(d: &door::Dab, f: &Fitted, smudges: bool) -> Option<Dab> {
     };
     let (opacity, flow) = (unit(d.float(5), 1.0), unit(d.float(6), 1.0));
     let (flow, cap) = match build {
-        Build::Over => (opacity * flow, 1.0),
+        Build::Over | Build::Strongest | Build::Gradual => (opacity * flow, 1.0),
         Build::Towards => (flow, opacity),
     };
     let mut dab = Dab::round(x, y, (diameter * 0.5).min(16_384.0));
@@ -909,7 +965,9 @@ fn dab_of(d: &door::Dab, f: &Fitted, smudges: bool) -> Option<Dab> {
         tip_colour.filter(|_| f.look.tip_kind == TipKind::Picture)
     };
     dab.grain_movement = 1.0;
-    dab.grain_depth = if f.grain.is_some() { unit(d.float(12), 1.0) } else { 0.0 };
+    // (a texture fixed to the canvas bites the whole stroke at its own strength instead)
+    let per_dab = f.look.texture.as_ref().is_some_and(|t| t.fixed.is_none());
+    dab.grain_depth = if f.grain.is_some() && per_dab { unit(d.float(12), 1.0) } else { 0.0 };
     if smudges {
         // what a stamp keeps of the paint it carries: as the app's own smudge at that strength
         dab.wet = 0.8 * cap.max(flow).clamp(0.0, 1.0);

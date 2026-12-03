@@ -7,6 +7,7 @@
 
 /// Each by its name (its folder's under `plugins/`, for those packed here), and its file.
 pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
+    ("brush-engine", include_bytes!("../../bundled-plugins/brush-engine.craft-plugin")),
     ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.craft-plugin")),
     ("interface-look", include_bytes!("../../bundled-plugins/interface-look.craft-plugin")),
     ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.craft-plugin")),
@@ -148,6 +149,7 @@ mod tests {
             ("keyboard-shortcuts", "8 keys"),
             ("colour-tools", "3 filters"),
             ("krita-brushes", "a brush engine for .kpp, .bundle, .myb files"),
+            ("brush-engine", "a brush engine for .brush, .brushset files"),
         ] {
             assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || has(end, adds)), "{end}: {adds}");
         }

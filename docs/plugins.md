@@ -410,9 +410,11 @@ the Craft apps' plugin host gives (`<prefix>_brush_in`, `_out`, `_import`, `_loa
   With the plugin off or gone it draws as the app read it.
 - **Look.** How a brush looks is asked once for each brush's data and kept (on the disk with the
   plugin, until it is imported again): its tips (one picked per stamp; masks, or pictures painting
-  as far as they are opaque), how its stamps build up (over each other, or towards their opacity),
-  its blend mode, whether it erases, a texture each stamp reads where it lands (as a grain), a second
-  stroke combined with the first (as a dual brush), and whether its stamps move paint (laid as a
+  as far as they are opaque), how its stamps build up (over each other, towards their opacity, the
+  strongest kept, or gradually), its blend mode (the shared host's named numbers), whether it erases,
+  a texture each stamp reads where it lands or one fixed to the canvas over the whole stroke at its
+  own strength (as a grain; turned by whole quarters), a second stroke combined with the first (as a
+  dual brush), the opacity range its slider gives, and whether its stamps move paint (laid as a
   smudge's). Not laid yet: an airbrush's dabs while the pen holds still, the colours under a dab it
   asks about, a texture moved per dab, lightness and threshold words.
 - **Strokes.** Each stroke's samples (as the brush's smoothing settles them) go to it, and the dabs it
@@ -553,6 +555,7 @@ them.
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 | `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
+| `brush-engine` | Brushes from `.brush` and `.brushset` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |
 
 ## Add only
 

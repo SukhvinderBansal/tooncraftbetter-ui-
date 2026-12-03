@@ -435,7 +435,7 @@ pub(crate) fn preview_by(
     // (an engine's eraser or smudge shows what it lays, there being nothing under it here)
     let mut paint = StrokePaint::new(&raster, Rgba::WHITE, 1.0, &settings, PaintMode::Paint);
     if let Some(e) = engine {
-        paint = paint.with_tips(e.tips, e.second_tips);
+        paint = paint.with_tips(e.tips, e.second_tips).building(e.build, e.second_build);
         builder = builder.with_engine(e.engine);
     }
     let steps = 48;

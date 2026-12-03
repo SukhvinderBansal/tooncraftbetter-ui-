@@ -7,6 +7,7 @@
 use tooncraft_engine::brush::textures::BrushTexture;
 use tooncraft_engine::brush::{BrushSettings, Outside};
 use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::paint::BuildUp;
 
 /// A stroke starting, as an outside engine is told it.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +39,9 @@ pub(crate) struct EngineStroke {
     /// The pictures its stamps pick from (each names one), and its second stroke's.
     pub tips: &'static [&'static BrushTexture],
     pub second_tips: &'static [&'static BrushTexture],
+    /// How its stamps build up where they cross, and its second stroke's.
+    pub build: BuildUp,
+    pub second_build: BuildUp,
     /// Its stamps move paint (laid as a smudge's, whatever the tool but the eraser).
     pub smudges: bool,
     /// It erases, whatever the tool.

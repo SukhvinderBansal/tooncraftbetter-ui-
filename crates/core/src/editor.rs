@@ -3118,7 +3118,7 @@ impl Editor {
         } else {
             let mut p = StrokePaint::new(&target.pixels, self.colour, self.brush_strength(), &brush, mode);
             if let Some(e) = &engine {
-                p = p.with_tips(e.tips, e.second_tips);
+                p = p.with_tips(e.tips, e.second_tips).building(e.build, e.second_build);
             }
             if alpha_locked {
                 p = p.keeping_alpha();

@@ -336,7 +336,7 @@ pub fn cards(primary: &BrushSettings, b: &BrushSettings, tab: EditorTab, seconda
         }
         EditorTab::Size => {
             if secondary {
-                spec.push((None, vec![N(Setting::RelativeDualSize, "Relative Size")]));
+                spec.push((None, vec![N(Setting::RelativeDualSize, "Relative Secondary Brush Size")]));
             }
             spec.push((None, vec![N(Setting::SizeJitter, "Jitter")]));
             spec.push((
@@ -995,7 +995,9 @@ mod tests {
         assert_eq!(e.tabs().len(), 9);
         e.select_tab(EditorTab::Size);
         e.set_slider(number(Setting::Spacing), 0.5);
-        assert!(row(&e.cards(), "Relative Size").label == "Relative Size");
+        // the second brush's size against the first's, named for what it sizes, a card of its own
+        assert_eq!(row(&e.cards(), "Relative Secondary Brush Size").control, number(Setting::RelativeDualSize));
+        assert_eq!(e.cards().first().map(|c| c.rows.len()), Some(1));
         e.select_tab(EditorTab::Stroke);
         e.set_slider(number(Setting::Spacing), 0.25);
         assert_eq!(e.working.dual.as_ref().map(|d| d.spacing), Some(0.5));

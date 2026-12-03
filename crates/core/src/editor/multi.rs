@@ -341,7 +341,7 @@ impl Editor {
     }
 
     /// Clears every drawing of row `index` and, when it is the selected one, of every row selected
-    /// beside it (groups of rows are left). One undo step.
+    /// beside it (groups of rows are left; see `clear_drawn`). One undo step.
     pub fn clear_chosen_rows(&mut self, index: usize) -> bool {
         let targets = self.acting_on(LayerList::Rows, index);
         self.step(Step::RowCleared, |e| {
@@ -351,8 +351,7 @@ impl Editor {
                     continue;
                 };
                 for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
-                    had |= !l.pixels.is_clear();
-                    l.pixels.clear();
+                    had |= super::clear_drawn(l);
                 }
             }
             had

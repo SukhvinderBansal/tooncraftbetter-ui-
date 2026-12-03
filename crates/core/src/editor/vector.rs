@@ -466,6 +466,56 @@ mod tests {
         assert_eq!(layers(&e).len(), 2);
     }
 
+    /// Clear, from the layer's menu, the row's menu or the row itself, empties a vector layer's
+    /// shapes along with its picture: the next stroke shows alone, as on a layer never drawn on,
+    /// the cleared lines not back (they came back with it: the stroke draws every shape again). On
+    /// a pixel layer the same; and undo brings the cleared lines back.
+    #[test]
+    fn after_clear_and_a_stroke_only_the_new_stroke_is_there() {
+        let old = [[(20.0, 50.0), (150.0, 50.0)], [(20.0, 80.0), (150.0, 80.0)]];
+        let new = [(20.0, 20.0), (60.0, 30.0), (150.0, 20.0)];
+        for mode in [BrushMode::VectorStroke, BrushMode::Pixel] {
+            for clear in ["layer", "row menu", "row"] {
+                let mut e = editor();
+                with_mode(&mut e, mode);
+                for line in &old {
+                    e.select_drawing_layer(0);
+                    assert!(drag(&mut e, line));
+                }
+                let row = e.layer;
+                let cleared = match clear {
+                    "layer" => e.clear_drawing_layer(0),
+                    "row menu" => e.clear_chosen_rows(row),
+                    _ => e.clear_layer(row),
+                };
+                assert!(cleared, "{mode:?}, {clear}");
+                let layer = &e.current_drawing().unwrap().layers[0];
+                assert!(layer.pixels.is_clear() && layer.is_clear(), "{mode:?}, {clear}: nothing left");
+                // the new stroke alone on a layer never drawn on (its random stamps seeded alike)
+                let mut fresh = editor();
+                with_mode(&mut fresh, mode);
+                fresh.strokes = e.strokes;
+                assert!(drag(&mut fresh, &new));
+                let alone = fresh.current_drawing().unwrap().layers[0].pixels.clone();
+                e.select_drawing_layer(0);
+                assert!(drag(&mut e, &new));
+                let layer = &e.current_drawing().unwrap().layers[0];
+                if mode == BrushMode::VectorStroke {
+                    assert_eq!(layer.vector.as_ref().map(|a| a.shapes.len()), Some(1), "{clear}: the new line alone");
+                }
+                // the old lines' pixels clear, the new one's there: the picture as the new stroke alone lays it
+                assert_eq!(layer.pixels.pixel(100, 50)[3], 0, "{mode:?}, {clear}: an old line back");
+                assert_eq!(layer.pixels.pixel(100, 80)[3], 0, "{mode:?}, {clear}: an old line back");
+                assert!((12..40).any(|y| layer.pixels.pixel(100, y)[3] > 0), "{mode:?}, {clear}: the new line");
+                assert_eq!(layer.pixels.cropped(), alone.cropped(), "{mode:?}, {clear}");
+                // undo takes back the stroke, then the Clear: the old lines again
+                assert!(e.undo() && e.undo());
+                let layer = &e.current_drawing().unwrap().layers[0];
+                assert!(layer.pixels.pixel(100, 50)[3] > 0 && layer.pixels.pixel(100, 80)[3] > 0, "{mode:?}, {clear}");
+            }
+        }
+    }
+
     #[test]
     fn a_vector_shape_brush_traces_its_stroke_and_merges_what_overlaps() {
         let mut e = editor();

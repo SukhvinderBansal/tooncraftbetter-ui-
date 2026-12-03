@@ -223,6 +223,45 @@ fn thirty_shown_4096_layers_are_laid_within_the_budget() {
 
 /// A picture painted in a corner takes a texture round what is painted, not its whole size; a
 /// cleared one lets its texture go down to a tile.
+/// Cleared and painted again (Clear, then a stroke) between two frames: the layer's texture shows
+/// the new paint alone, as a renderer that never saw the old paint draws it.
+#[test]
+fn a_layer_cleared_and_painted_again_shows_only_the_new_paint() {
+    let Some(gpu) = gpu() else { return };
+    let side = 1024;
+    let px = |d: &Drawn, x: u32, y: u32| {
+        let i = ((y * side + x) * 4) as usize;
+        <[u8; 4]>::try_from(&d.canvas[i..i + 4]).unwrap()
+    };
+    let white = [255, 255, 255, 255];
+    let mut ink = Raster::new(side, side);
+    let red = tile_of([200, 0, 0, 255]);
+    for ty in 2..6 {
+        for tx in 2..6 {
+            ink.set_tile(tx, ty, Some(Arc::clone(&red)));
+        }
+    }
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let layers = [ink];
+    let before = draw(&gpu, &mut r, side, &layers, 1);
+    assert_ne!(px(&before, 2 * TILE + 3, 2 * TILE + 3), white);
+    // Clear (a new picture of the same size), then a stroke over a row of the old paint and past it
+    let [mut ink] = layers;
+    ink.clear();
+    let blue = tile_of([0, 0, 200, 255]);
+    for tx in 4..9 {
+        ink.set_tile(tx, 4, Some(Arc::clone(&blue)));
+    }
+    let layers = [ink];
+    let after = draw(&gpu, &mut r, side, &layers, 2);
+    let fresh = draw(&gpu, &mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), side, &layers, 1);
+    assert_eq!(px(&after, 2 * TILE + 3, 2 * TILE + 3), white, "the old paint back");
+    assert_eq!(px(&after, 5 * TILE + 3, 5 * TILE + 3), white, "the old paint back");
+    assert_ne!(px(&after, 4 * TILE + 3, 4 * TILE + 3), white);
+    assert_ne!(px(&after, 8 * TILE + 3, 4 * TILE + 3), white);
+    assert!(after.canvas == fresh.canvas, "as a renderer that never saw the old paint draws it");
+}
+
 #[test]
 fn a_layer_texture_covers_its_painted_tiles() {
     let Some(gpu) = gpu() else { return };

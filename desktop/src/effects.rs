@@ -20,26 +20,13 @@ const ROW_INSET: f32 = 2.0;
 const ROW_RADIUS: u8 = 8;
 const HEADER: f32 = k::CARD_HEADER;
 
-/// The effect's badge: a round disc with a mark of its kind's group (our own marks).
+/// The effect's badge: a round disc with its kind's icon (our own drawings) in it.
 fn badge(p: &egui::Painter, at: egui::Pos2, kind: i64) {
-    p.circle_filled(at, 11.0, c(theme().effect_disc));
-    let mark = c(theme().accent1);
-    match kind {
-        // layer styles: a square in its outline
-        101 | 128 => {
-            let r = Rect::from_center_size(at, vec2(8.0, 8.0));
-            p.rect_filled(r, 1.5, mark);
-            p.rect_stroke(r.expand(2.5), 2.0, Stroke::new(1.0, mark.gamma_multiply(0.6)), egui::StrokeKind::Middle);
-        }
-        // filters: a soft dot
-        100..=106 => {
-            p.circle_filled(at, 4.5, mark);
-            p.circle_stroke(at, 7.0, Stroke::new(1.0, mark.gamma_multiply(0.5)));
-        }
-        // rigging and modifiers: a stroke
-        _ => {
-            p.line_segment([at + vec2(-5.0, 4.0), at + vec2(5.0, -4.0)], Stroke::new(1.5, mark));
-        }
+    let z = tooncraft_core::effect_page_sizes();
+    p.circle_filled(at, z.badge / 2.0, c(theme().effect_disc));
+    if let Some(icon) = tooncraft_core::icons::effect_icon(kind) {
+        let r = Rect::from_center_size(at, vec2(z.badge_icon, z.badge_icon));
+        crate::icons::draw_on(p, r, icon, c(theme().accent1), c(theme().effect_disc));
     }
 }
 
@@ -523,6 +510,7 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
     }
     state.effect_scroll = chrome::scroll_within(scroll, page.content, list.height());
     let p = p.with_clip_rect(list);
+    let z = tooncraft_core::effect_page_sizes();
     for r in &page.rows {
         let line = Rect::from_min_size(
             pos2(panel.left(), list.top() + r.y - state.effect_scroll),
@@ -535,13 +523,13 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
             p.rect_filled(line, 0, c(theme().row));
             crate::icons::draw_on(
                 &p,
-                Rect::from_center_size(pos2(line.left() + 22.0, line.center().y), vec2(20.0, 20.0)),
-                Icon::FolderFront,
+                Rect::from_center_size(pos2(line.left() + z.icon_x, line.center().y), vec2(z.folder, z.folder)),
+                Icon::FolderBack,
                 c(theme().accent1),
                 c(theme().row),
             );
             p.text(
-                pos2(line.left() + 40.0, line.center().y),
+                pos2(line.left() + z.text_x, line.center().y),
                 Align2::LEFT_CENTER,
                 &r.title,
                 semibold(15.0),
@@ -549,10 +537,13 @@ pub fn add_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect
             );
             continue;
         };
-        badge(&p, pos2(line.left() + 26.0, line.center().y), kind);
         let colour = if r.available { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.35) };
+        if let Some(icon) = tooncraft_core::icons::effect_icon(kind) {
+            let at = Rect::from_center_size(pos2(line.left() + z.icon_x, line.center().y), vec2(z.icon, z.icon));
+            crate::icons::draw_on(&p, at, icon, colour, c(theme().background1));
+        }
         p.text(
-            pos2(line.left() + 48.0, line.center().y),
+            pos2(line.left() + z.text_x, line.center().y),
             Align2::LEFT_CENTER,
             &r.title,
             FontId::proportional(17.5),

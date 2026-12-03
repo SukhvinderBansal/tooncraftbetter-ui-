@@ -177,6 +177,30 @@ are alike, and that Redo is Undo mirrored.
 | ExportPsd | A page with three bands across it, one above another |
 | ExportProject | A document, its corner folded, a play mark cut in it |
 
+## The effects
+
+| Icon | Idea |
+|---|---|
+| EffectBlur | A solid dot in two soft halos, each larger and fainter |
+| EffectShadow | A rounded square with a fainter copy of it behind, down and to the right |
+| EffectPixelate | A disc built of square blocks, its edge in steps |
+| EffectChromaKey | Three bars of colour, the middle one taken out to an outline |
+| EffectAdjustments | Two arrows side by side, one pointing up and one down: values turned up and down |
+| EffectSharpness | A sparkle: four sharp points round a middle, the upright ones longer |
+| EffectHalftone | Dots in three rows, growing from small at the left to large at the right |
+| EffectTurbulence | Three wavy lines one above another, each wave set off from the one above |
+| EffectNoise | A jagged line wandering up and down at random |
+| EffectOrient | An arrow following a curved path, turned along it |
+| EffectSpin | A pinwheel: four pointed blades swept round a middle |
+| EffectParallax | A near square in front of a fainter far one, a two-headed arrow under them |
+| EffectBones | A rig: two bones joined at a round joint, bent at it |
+| EffectMesh | A hexagon split into six triangles from its middle, a dot at every point |
+| EffectPerspective | A road running back: two sides meeting toward the top, dashes up its middle |
+| EffectWarp | A square outline bent into a wave: its top and bottom sides wavy |
+| EffectStroke | A solid disc with a ring round it, a gap between |
+
+The Add Effect page's group headers show the FolderBack drawing in the accent colour.
+
 ## Tool options: transform, selection, bones, mesh, liquify
 
 | Icon | Idea |

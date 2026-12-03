@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from shapes import ICONS  # noqa: E402
 
 # the drawings, each file registering its icons on ICONS
-SETS = ['icons_bar', 'icons_timeline', 'icons_panels', 'icons_tools', 'icons_paths']
+SETS = ['icons_bar', 'icons_timeline', 'icons_panels', 'icons_tools', 'icons_paths', 'icons_effects']
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MASTERS = os.path.join(ROOT, 'assets', 'icons', 'tooncraft')

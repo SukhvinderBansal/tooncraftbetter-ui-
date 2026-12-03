@@ -226,6 +226,51 @@ pub enum Icon {
     /// The onion skin's link between its two opacities: on and off.
     Linked,
     Unlinked,
+    /// Each kind of effect's, in the Add Effect page's list and on the Effects card's rows (see
+    /// [`effect_icon`]).
+    EffectBlur,
+    EffectShadow,
+    EffectPixelate,
+    EffectChromaKey,
+    EffectAdjustments,
+    EffectSharpness,
+    EffectHalftone,
+    EffectTurbulence,
+    EffectNoise,
+    EffectOrient,
+    EffectSpin,
+    EffectParallax,
+    EffectBones,
+    EffectMesh,
+    EffectPerspective,
+    EffectWarp,
+    EffectStroke,
+}
+
+/// The icon of an effect of record kind `kind`; none for a kind the app doesn't make.
+#[uniffi::export]
+pub fn effect_icon(kind: i64) -> Option<Icon> {
+    use tooncraft_engine::effects as fx;
+    Some(match kind {
+        fx::GAUSSIAN_BLUR => Icon::EffectBlur,
+        fx::DROP_SHADOW => Icon::EffectShadow,
+        fx::PIXELATE => Icon::EffectPixelate,
+        fx::CHROMA_KEY => Icon::EffectChromaKey,
+        fx::ADJUSTMENTS => Icon::EffectAdjustments,
+        fx::SHARPNESS => Icon::EffectSharpness,
+        fx::HALFTONE => Icon::EffectHalftone,
+        fx::TURBULENT_DISPLACE => Icon::EffectTurbulence,
+        fx::NOISE => Icon::EffectNoise,
+        fx::ORIENT => Icon::EffectOrient,
+        fx::SPIN => Icon::EffectSpin,
+        fx::PARALLAX => Icon::EffectParallax,
+        fx::BONES => Icon::EffectBones,
+        fx::MESH => Icon::EffectMesh,
+        fx::PERSPECTIVE => Icon::EffectPerspective,
+        fx::WARP => Icon::EffectWarp,
+        fx::STROKE => Icon::EffectStroke,
+        _ => return None,
+    })
 }
 
 /// One part of an icon: closed outlines in the 50-unit box (`points` as `[x0, y0, x1, y1, ...]`;
@@ -342,7 +387,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_drawn_in_closed_outlines_inside_its_box() {
-        assert_eq!(drawn::ALL.len(), 169);
+        assert_eq!(drawn::ALL.len(), 186);
         for &icon in drawn::ALL {
             let shapes = icon_shapes(icon);
             assert!(!shapes.is_empty(), "{icon:?}");

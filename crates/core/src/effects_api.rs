@@ -270,10 +270,80 @@ pub fn effect_list_top() -> f32 {
     EFFECT_LIST_TOP
 }
 
+/// Where the Add Effect page's rows put their icon and name, and the Effects card's badge (as
+/// measured): from the list's left edge, the icon's middle and the name's start; the box an
+/// effect's icon is drawn in (its 50-unit box) and a group header's folder's; the badge's disc and
+/// the box its icon is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct EffectPageSizes {
+    pub icon_x: f32,
+    pub text_x: f32,
+    pub icon: f32,
+    pub folder: f32,
+    pub badge: f32,
+    pub badge_icon: f32,
+}
+
+pub const EFFECT_ICON_X: f32 = 29.75;
+pub const EFFECT_TEXT_X: f32 = 60.5;
+pub const EFFECT_ICON_BOX: f32 = 25.0;
+pub const EFFECT_FOLDER_BOX: f32 = 24.4;
+pub const EFFECT_BADGE: f32 = 22.0;
+pub const EFFECT_BADGE_ICON: f32 = 16.0;
+
+#[uniffi::export]
+pub fn effect_page_sizes() -> EffectPageSizes {
+    EffectPageSizes {
+        icon_x: EFFECT_ICON_X,
+        text_x: EFFECT_TEXT_X,
+        icon: EFFECT_ICON_BOX,
+        folder: EFFECT_FOLDER_BOX,
+        badge: EFFECT_BADGE,
+        badge_icon: EFFECT_BADGE_ICON,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chrome::scroll_within;
+
+    /// Every effect the page lists has its own icon; in the list's 25-point box the measured
+    /// slots are a blur's 15.5 × 21 points and the adjustments' 18.5 × 15.5, about the row's middle
+    /// 29.75 points in, the names from 60.5; the folder 19.5 points across.
+    #[test]
+    fn each_listed_effect_has_its_own_icon_placed_as_measured() {
+        use crate::icons::{Icon, effect_icon, icon_ink};
+        let s = Session::new();
+        s.edit(|e| e.open(tooncraft_engine::project::Project::new("fx", 64, 64, 24), &Default::default()));
+        let mut seen = std::collections::HashSet::new();
+        for row in [false, true] {
+            for g in s.effect_groups(row) {
+                for i in g.items {
+                    let icon = effect_icon(i.kind).unwrap_or_else(|| panic!("{} has no icon", i.name));
+                    seen.insert((i.kind, icon));
+                }
+            }
+        }
+        let icons: std::collections::HashSet<Icon> = seen.iter().map(|(_, i)| *i).collect();
+        assert_eq!(icons.len(), seen.len(), "two effects share an icon");
+        assert_eq!(effect_icon(10), None);
+        let z = effect_page_sizes();
+        let points = |icon: Icon, box_: f32| {
+            let ink = icon_ink(icon);
+            let k = box_ / 50.0;
+            ((ink[2] - ink[0]) * k, (ink[3] - ink[1]) * k, (ink[0] + ink[2]) / 2.0 * k - box_ / 2.0)
+        };
+        // each fills its slot across or down, keeping its proportions, about the middle
+        let (w, h, off) = points(Icon::EffectAdjustments, z.icon);
+        assert!(w <= 18.6 && h <= 15.6 && (w - 18.5).abs().min((h - 15.5).abs()) < 0.3, "{w} {h}");
+        assert!(off.abs() < 0.2, "{off}");
+        let (w, h, _) = points(Icon::EffectBlur, z.icon);
+        assert!(w <= 15.6 && h <= 21.1 && (w - 15.5).abs().min((h - 21.0).abs()) < 0.3, "{w} {h}");
+        let (w, h, _) = points(Icon::FolderBack, z.folder);
+        assert!((w - 19.5).abs() < 0.2 && (h - 16.0).abs() < 0.7, "{w} {h}");
+        assert_eq!((z.icon_x, z.text_x), (29.75, 60.5));
+    }
 
     #[test]
     fn the_add_effect_pages_list_is_taller_than_a_phone_shows_and_scrolls_to_its_last_row() {

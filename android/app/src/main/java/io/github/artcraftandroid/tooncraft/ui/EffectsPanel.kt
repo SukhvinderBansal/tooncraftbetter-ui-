@@ -27,9 +27,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,7 +43,9 @@ import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
+import io.github.artcraftandroid.tooncraft.core.effectIcon
 import io.github.artcraftandroid.tooncraft.core.effectListTop
+import io.github.artcraftandroid.tooncraft.core.effectPageSizes
 import io.github.artcraftandroid.tooncraft.core.fieldLeft
 import io.github.artcraftandroid.tooncraft.core.fieldWidth
 import io.github.artcraftandroid.tooncraft.core.nextCardTop
@@ -63,27 +62,18 @@ private const val ROW_RADIUS = 8f
 /** How tall the Effects card is with [count] effects. */
 fun effectsCardHeight(count: Int): Float = io.github.artcraftandroid.tooncraft.core.effectsCardHeight(count.toUInt())
 
-/** An effect's badge: a round disc with a mark of its kind's group (our own marks). */
+/** An effect's badge: a round disc with its kind's icon (our own drawings) in it. */
 @Composable
 private fun Badge(x: Float, y: Float, kind: Long) {
     val accent = rgb(Look.theme.accent1)
     val disc = rgb(Look.theme.effectDisc)
-    At(x - 11f, y - 11f, 22f, 22f) {
-        Canvas(Modifier.fillMaxSize()) {
-            val u = density
-            drawCircle(disc, 11f * u)
-            when (kind) {
-                101L, 128L -> {
-                    drawRoundRect(accent, Offset(center.x - 4f * u, center.y - 4f * u), Size(8f * u, 8f * u), CornerRadius(1.5f * u))
-                    drawRoundRect(accent.copy(alpha = 0.6f), Offset(center.x - 6.5f * u, center.y - 6.5f * u), Size(13f * u, 13f * u), CornerRadius(2f * u), style = Stroke(u))
-                }
-                in 100L..106L -> {
-                    drawCircle(accent, 4.5f * u)
-                    drawCircle(accent.copy(alpha = 0.5f), 7f * u, style = Stroke(u))
-                }
-                else -> drawLine(accent, Offset(center.x - 5f * u, center.y + 4f * u), Offset(center.x + 5f * u, center.y - 4f * u), 1.5f * u)
-            }
-        }
+    val z = remember { effectPageSizes() }
+    val icon = remember(kind) { effectIcon(kind) }
+    val r = z.badge / 2f
+    At(x - r, y - r, z.badge, z.badge) { Canvas(Modifier.fillMaxSize()) { drawCircle(disc, r * density) } }
+    if (icon != null) {
+        val g = z.badgeIcon
+        At(x - g / 2f, y - g / 2f, g, g) { Canvas(Modifier.fillMaxSize()) { drawIcon(icon, accent, disc) } }
     }
 }
 
@@ -504,6 +494,7 @@ fun AddEffectPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w: F
         }
     }
     val page = remember(vm.version, row, search) { s.effectPage(row, search) }
+    val z = remember { effectPageSizes() }
     // the list under the search field, scrolled (with a fling) once it doesn't fit
     val listTop = top + effectListTop()
     val visible = (top + h - listTop).coerceAtLeast(0f)
@@ -516,10 +507,13 @@ fun AddEffectPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w: F
             val y = listTop + r.y - shown
             if (y >= listTop + visible || y + r.height <= listTop) continue
             val kind = r.kind
+            val iconBox = if (kind == null) z.folder else z.icon
+            val iconAt = left + z.iconX - iconBox / 2f
+            val iconTop = y + r.height / 2f - iconBox / 2f
             if (kind == null) {
                 Box(Modifier.offset(left.dp, y.dp).size(w.dp, r.height.dp).background(rgb(t.row)))
-                At(left + 12f, y + 5f, 20f, 20f) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.FOLDER_FRONT, rgb(t.accent1), rgb(t.row)) } }
-                At(left + 40f, y, w - 50f, r.height) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.title, 15f, rgb(t.foreground), semibold = true) } }
+                At(iconAt, iconTop, iconBox, iconBox) { Canvas(Modifier.fillMaxSize()) { drawIcon(Icon.FOLDER_BACK, rgb(t.accent1), rgb(t.row)) } }
+                At(left + z.textX, y, w - z.textX - 10f, r.height) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(r.title, 15f, rgb(t.foreground), semibold = true) } }
                 continue
             }
             Box(
@@ -528,10 +522,13 @@ fun AddEffectPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w: F
                     vm.changed()
                 },
             )
-            Badge(left + 26f, y + r.height / 2f, kind)
-            At(left + 48f, y, w - 60f, r.height) {
+            val ink = if (r.available) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.35f)
+            effectIcon(kind)?.let { icon ->
+                At(iconAt, iconTop, iconBox, iconBox) { Canvas(Modifier.fillMaxSize()) { drawIcon(icon, ink, rgb(t.background1)) } }
+            }
+            At(left + z.textX, y, w - z.textX - 12f, r.height) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                    Label(r.title, 17.5f, if (r.available) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.35f))
+                    Label(r.title, 17.5f, ink)
                 }
             }
         }

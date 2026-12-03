@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use super::{Pcm, to_i16};
 
-/// A piece's volume along it: its value at each of its frames (from its first, `fps` a second),
-/// straight between them, the last held after; one value is the volume throughout.
+/// A piece's volume along it: its value at each of its frames (from its first, `rate` a second,
+/// whole or not), straight between them, the last held after; one value is the volume throughout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Volume {
-    pub fps: u32,
+    pub rate: f64,
     pub values: Vec<f32>,
     /// Seconds into these values the piece starts (a piece cut from a longer one).
     pub skip: f64,
@@ -19,7 +19,7 @@ pub struct Volume {
 impl Volume {
     /// One volume throughout.
     pub fn plain(v: f32) -> Volume {
-        Volume { fps: 1, values: vec![v], skip: 0.0 }
+        Volume { rate: 1.0, values: vec![v], skip: 0.0 }
     }
 
     /// The volume `t` seconds into the piece.
@@ -28,7 +28,8 @@ impl Volume {
         if last == 0 {
             return self.values.first().copied().unwrap_or(1.0);
         }
-        let x = ((t + self.skip) * f64::from(self.fps.max(1))).max(0.0);
+        let rate = if self.rate.is_finite() { self.rate.max(1.0) } else { 1.0 };
+        let x = ((t + self.skip) * rate).max(0.0);
         let i = x.floor() as usize;
         if i >= last {
             return self.values.get(last).copied().unwrap_or(1.0);

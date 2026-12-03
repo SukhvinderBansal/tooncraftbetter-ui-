@@ -571,6 +571,11 @@ pub struct EditView {
     pub hidden_tracks: Vec<(String, Vec<(String, String)>)>,
     pub open_tracks: Vec<(String, Vec<(String, String)>)>,
     pub selected_points: Vec<(usize, usize)>,
+    /// The selected effect's UUID, keyframe mode's selected rows (each its owner's UUID and
+    /// channel, in order) and their selected keys' places.
+    pub effect: Option<String>,
+    pub key_rows: Vec<(String, String)>,
+    pub key_picks: Vec<((String, String), Vec<usize>)>,
 }
 
 /// `state` in `p` (whose scenes have UUIDs `scenes`), by UUID.
@@ -631,6 +636,24 @@ pub fn edit_view(p: &Project, state: &EditState, scenes: &[String]) -> EditView 
         hidden_tracks: tracks(&state.hidden_tracks),
         open_tracks: tracks(&state.open_tracks),
         selected_points: state.selected_points.clone(),
+        effect: uuid(state.selected_effect),
+        key_rows: {
+            let mut rows: Vec<(String, String)> =
+                state.key_rows.iter().map(|k| (row_uuid(k.owner), k.channel.clone())).collect();
+            rows.sort();
+            rows.dedup();
+            rows
+        },
+        key_picks: {
+            let mut picks: Vec<((String, String), Vec<usize>)> = state
+                .key_picks
+                .iter()
+                .filter(|(_, places)| !places.is_empty())
+                .map(|(k, places)| ((row_uuid(k.owner), k.channel.clone()), places.clone()))
+                .collect();
+            picks.sort();
+            picks
+        },
     }
 }
 

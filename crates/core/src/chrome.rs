@@ -598,6 +598,31 @@ pub const LABELS_TEXT_Y: f32 = 67.75;
 pub const FULLSCREEN: f32 = 42.0;
 pub const FULLSCREEN_INSET: f32 = 4.0;
 
+/// A window whose shorter side is under this (interface units) shows the canvas alone, as
+/// fullscreen does, until it is made larger.
+pub const FORCED_FULLSCREEN_BELOW: f32 = 500.0;
+
+/// Whether the editor is held in fullscreen in a window `width` × `height` (interface units): its
+/// shorter side under [`FORCED_FULLSCREEN_BELOW`] while it is a window that can be made larger
+/// (`resizable`: a split or floating window on Android). A phone's whole screen is never held, as
+/// nothing could make it larger, nor the desktop's window, which keeps the interface's least room
+/// (`interface_size::LEAST_ROOM_SHORT`) and lays the whole editor out there.
+#[uniffi::export]
+pub fn forced_fullscreen(width: f32, height: f32, resizable: bool) -> bool {
+    resizable && width.min(height) < FORCED_FULLSCREEN_BELOW
+}
+
+/// What the fullscreen button (or its key) says while the window holds the editor in
+/// fullscreen: a title and a message, with OK.
+#[uniffi::export]
+pub fn forced_fullscreen_alert() -> crate::brush_api::Confirm {
+    crate::brush_api::Confirm {
+        title: "Window Too Small".to_owned(),
+        message: "Make the window larger to leave fullscreen.".to_owned(),
+        confirm: "OK".to_owned(),
+    }
+}
+
 /// The Layers panel docked beside the right bar: its width, header and rows; in a row, the
 /// thumbnail (inset from the row's top), the type badge, the name and the eye, from the panel's
 /// left; the header's add button from the panel's left.
@@ -2189,6 +2214,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_window_too_small_holds_the_editor_in_fullscreen_until_it_grows() {
+        // its shorter side under 500: a split or floating window on Android
+        assert!(forced_fullscreen(800.0, 499.0, true));
+        assert!(forced_fullscreen(480.0, 900.0, true));
+        assert!(!forced_fullscreen(800.0, 500.0, true));
+        assert!(!forced_fullscreen(1133.0, 744.0, true));
+        // a phone's whole screen, which nothing can make larger, never
+        assert!(!forced_fullscreen(571.0, 411.0, false));
+        assert!(!forced_fullscreen(f32::NAN, 400.0, false));
+        let a = forced_fullscreen_alert();
+        assert!(!a.title.is_empty() && !a.message.is_empty() && a.confirm == "OK");
+    }
 
     #[test]
     fn the_light_theme_follows_the_dark_ones_recipe_over_its_own_grounds() {

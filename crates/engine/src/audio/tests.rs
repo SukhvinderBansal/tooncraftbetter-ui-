@@ -236,7 +236,7 @@ fn another_rate_is_read_between_samples() {
 
 #[test]
 fn a_keyed_volume_runs_straight_between_frames() {
-    let v = Volume { fps: 24, values: vec![0.0, 1.0, 0.5], skip: 0.0 };
+    let v = Volume { rate: 24.0, values: vec![0.0, 1.0, 0.5], skip: 0.0 };
     assert_eq!(v.at(0.0), 0.0);
     assert_eq!(v.at(1.0 / 48.0), 0.5);
     assert_eq!(v.at(1.0 / 24.0), 1.0);

@@ -719,15 +719,15 @@ fn brush_picture(bytes: &[u8]) -> Option<tooncraft_engine::brush::imports::Pictu
 }
 
 /// The shape and grain pictures a user needs first: those of the brushes the tools hold, and of the
-/// collection the library opens on (the brush tool's), each once.
+/// collection the brush tool's library opens on, each once.
 fn first_pictures(e: &crate::editor::Editor) -> Vec<String> {
     let lib = e.library();
     let held = e.held_brushes();
-    let shown = held.first().and_then(|id| lib.find(id)).map(|(c, _)| c);
+    let shown = e.shown_collection_of(0);
     let brushes = held
         .iter()
         .filter_map(|id| lib.find(id).and_then(|(c, i)| lib.get(c, i)))
-        .chain(shown.and_then(|c| lib.collections.get(c)).into_iter().flat_map(|c| &c.brushes));
+        .chain(lib.collections.get(shown).into_iter().flat_map(|c| &c.brushes));
     let mut ids: Vec<String> = Vec::new();
     for b in brushes {
         for b in std::iter::once(b).chain(b.dual.as_deref()) {
@@ -792,8 +792,8 @@ impl Session {
         draw_ahead(pictures);
     }
 
-    /// The library popover opens (a second tap on a brush tool): it shows the tool brush's
-    /// collection.
+    /// The library popover opens (a second tap on a brush tool): it shows the tool's own
+    /// collection (each brush tool keeps the one last shown in it).
     pub fn open_brush_library(&self) {
         self.edit(|e| e.open_library());
     }
@@ -826,11 +826,13 @@ impl Session {
         })
     }
 
-    /// Collection `index` shown; true when it was already: a second tap on it opens its menu.
+    /// Collection `index` shown, the tool's from now on (kept between runs); true when it was
+    /// already: a second tap on it opens its menu.
     pub fn show_brush_collection(&self, index: u32) -> bool {
-        self.edit(|e| {
-            let again = e.shown_collection() == index as usize;
-            e.show_collection(index as usize);
+        self.with(|st| {
+            let again = st.editor.shown_collection() == index as usize;
+            st.editor.show_collection(index as usize);
+            crate::settings_api::keep_settings(st);
             again
         })
     }
@@ -1102,8 +1104,12 @@ impl Session {
         self.edit(|e| e.brush_edit().map(|edit| edit.cards()).unwrap_or_default())
     }
 
+    /// The brush editor shows tab `tab`; it opens on it next time too (kept between runs).
     pub fn select_editor_tab(&self, tab: EditorTab) {
-        self.edit(|e| e.edit_brush(|b| b.select_tab(tab)));
+        self.with(|st| {
+            st.editor.select_brush_editor_tab(tab);
+            crate::settings_api::keep_settings(st);
+        });
     }
 
     /// Shows the second brush's settings (or the first's), with the dual brush on.
@@ -1902,6 +1908,75 @@ mod tests {
         let lib = again.brush_library();
         assert_eq!((lib.shown, lib.selected), (0, Some(2)));
         assert_eq!(lib.brushes[2].name, "My Crayon");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn each_brush_tool_keeps_its_own_collection_between_openings_and_runs() {
+        use crate::editor::Tool;
+        let dir = std::env::temp_dir().join(format!("tooncraft-tool-collections-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = |s: &Session| {
+            s.set_settings_folder(dir.join("settings").to_string_lossy().into_owned());
+            s.set_brush_folder(dir.join("brushes").to_string_lossy().into_owned());
+        };
+        let s = Session::new();
+        open(&s);
+        let count = s.brush_library().collections.len() as u32;
+        // the first time, each tool's library opens on its own brush's collection
+        s.tap_tool(Tool::Brush);
+        s.open_brush_library();
+        let brush_held = s.brush_library().shown;
+        s.tap_tool(Tool::Eraser);
+        s.open_brush_library();
+        let eraser_held = s.brush_library().shown;
+        // a collection shown without a brush picked stays the tool's, the held brush unchanged
+        let mut others = (0..count).filter(|c| *c != brush_held && *c != eraser_held);
+        let (brushes, erasers) = (others.next().unwrap(), others.next().unwrap());
+        s.tap_tool(Tool::Brush);
+        s.open_brush_library();
+        s.show_brush_collection(brushes);
+        let held = s.with(|st| st.editor.held_brushes());
+        s.tap_tool(Tool::Eraser);
+        s.open_brush_library();
+        assert_eq!(s.brush_library().shown, eraser_held);
+        s.show_brush_collection(erasers);
+        assert_eq!(s.brush_library().selected, None);
+        s.tap_tool(Tool::Brush);
+        s.open_brush_library();
+        assert_eq!((s.brush_library().shown, s.brush_library().selected), (brushes, None));
+        s.tap_tool(Tool::Eraser);
+        s.open_brush_library();
+        assert_eq!(s.brush_library().shown, erasers);
+        assert_eq!(s.with(|st| st.editor.held_brushes()), held);
+        // the smudge tool still opens on its own brush's
+        s.tap_tool(Tool::Smudge);
+        s.open_brush_library();
+        let smudge_held = s.brush_library().shown;
+        assert_eq!(Some(smudge_held), s.with(|st| st.editor.brush_place().map(|(c, _)| c as u32)));
+        // kept between runs
+        let _ = s.save();
+        let again = Session::new();
+        open(&again);
+        for (tool, shown) in [(Tool::Brush, brushes), (Tool::Eraser, erasers), (Tool::Smudge, smudge_held)] {
+            again.tap_tool(tool);
+            again.open_brush_library();
+            assert_eq!(again.brush_library().shown, shown, "{tool:?}");
+        }
+        // a collection a tool showed, deleted: it shows the one after
+        again.tap_tool(Tool::Eraser);
+        let made = again.new_collection();
+        assert_eq!(again.brush_library().shown, made);
+        again.tap_tool(Tool::Brush);
+        again.open_brush_library();
+        assert_eq!(again.brush_library().shown, brushes + 1);
+        again.tap_tool(Tool::Eraser);
+        assert!(again.collection_action(made, CollectionAction::Delete));
+        again.open_brush_library();
+        assert_eq!(again.brush_library().shown, made);
+        again.tap_tool(Tool::Brush);
+        again.open_brush_library();
+        assert_eq!(again.brush_library().shown, brushes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

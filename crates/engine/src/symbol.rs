@@ -132,20 +132,39 @@ pub fn fill_picture(colour: Rgba) -> Raster {
     r
 }
 
-/// `pixels` laid over a picture of its size filled with `paper`'s colour (a [`fill_picture`]):
-/// what a symbol layer's own effects run over while its clip's paper fills everything round it
-/// (the effects then work on the paper too, within the layer's picture).
+/// `pixels` laid over `paper`'s colour (a [`fill_picture`]) filling the box round what it shows
+/// (its content's bounds): what a symbol layer's own effects run over while its clip's paper fills
+/// everything round it (the effects then work on the paper too, there alone: outside that box
+/// the symbol's effects show no paper).
 pub fn over_paper(pixels: &Raster, paper: &Raster) -> Raster {
+    use crate::raster::TILE;
     let colour = paper.pixel(1, 1);
+    let mut out = Raster::new(pixels.width(), pixels.height());
+    let b = pixels.painted_bounds();
+    if b.is_empty() {
+        return out;
+    }
     let tile = std::sync::Arc::new(crate::raster::Tile {
         px: colour.repeat(crate::raster::TILE_BYTES / 4).into_boxed_slice(),
         version: crate::raster::next_version(),
     });
-    let mut out = Raster::new(pixels.width(), pixels.height());
+    let t = TILE as i32;
     let (cols, rows) = out.grid();
     for ty in 0..rows {
         for tx in 0..cols {
-            out.set_tile(tx, ty, Some(tile.clone()));
+            let (x0, y0) = (tx as i32 * t, ty as i32 * t);
+            let cell = crate::geom::IRect::new(x0, y0, x0 + t, y0 + t);
+            let part = cell.intersect(b);
+            if part.is_empty() {
+                continue;
+            }
+            if part == cell {
+                // a whole tile of paper: shared
+                out.set_tile(tx, ty, Some(tile.clone()));
+            } else {
+                let (w, h) = (part.width(), part.height());
+                out.paste(part.x0, part.y0, w, h, &colour.repeat((w * h) as usize));
+            }
         }
     }
     out.composite_over(pixels, 1.0);
@@ -187,19 +206,21 @@ impl SymbolUse {
     }
 
     /// The frame of its clip (from 1) shown `local` frames into its drawing, with `keys` its
-    /// layer's keys, the drawing's clip at `parent_fps`, its own at `clip_fps` and reaching
-    /// `last`. Past its clip's end without a loop it is a frame with nothing on it.
-    pub fn frame_at(&self, keys: &Keyframes, local: i64, parent_fps: u32, clip_fps: u32, last: u32) -> u32 {
+    /// layer's keys, the drawing's clip at `parent_rate` frames a second, its own at `clip_rate`
+    /// (each the clip's [`Clip::rate`], whole or not) and reaching `last`. Past its clip's end
+    /// without a loop it is a frame with nothing on it.
+    pub fn frame_at(&self, keys: &Keyframes, local: i64, parent_rate: f64, clip_rate: f64, last: u32) -> u32 {
         // whole and at least 1, so the cast keeps it
-        self.time_at(keys, local as f64, parent_fps, clip_fps, last).floor() as u32
+        self.time_at(keys, local as f64, parent_rate, clip_rate, last).floor() as u32
     }
 
     /// Where in its clip it is (a frame from 1, not whole) `local` frames into its drawing (not
     /// whole between frames): [`SymbolUse::frame_at`] before it is cut to a whole frame. What it
     /// plays runs between frames at its rate; Time keys give whole frames, read at the whole frame
     /// `local` is in.
-    pub fn time_at(&self, keys: &Keyframes, local: f64, parent_fps: u32, clip_fps: u32, last: u32) -> f64 {
-        let rate = if self.own_rate { f64::from(clip_fps.max(1)) / f64::from(parent_fps.max(1)) } else { 1.0 };
+    pub fn time_at(&self, keys: &Keyframes, local: f64, parent_rate: f64, clip_rate: f64, last: u32) -> f64 {
+        let ratio = clip_rate / parent_rate;
+        let rate = if self.own_rate && ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
         // from `value` at `from` on: played at the rate, looped
         let played = |value: f64, from: f64| -> f64 {
             if local < from {
@@ -939,6 +960,7 @@ impl Project {
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
+            exact_fps: None,
         };
         let (width, height) = size;
         self.symbols.push(Symbol { clip: clip.into(), width, height });
@@ -961,14 +983,18 @@ impl Project {
         inner.drawings = vec![moved];
         let name = self.next_symbol_name();
         let symbol = self.new_symbol(&name, size, clip.fps, vec![inner]);
+        // (at the clip's own rate, whole or not)
+        if let Some(s) = self.symbols.iter_mut().find(|s| s.clip.id == symbol) {
+            s.clip.exact_fps = clip.exact_fps;
+        }
         let layer = self.new_symbol_layer("Layer 1", symbol, centre);
         let id = layer.id;
         let replacement = Drawing { id: self.new_id(), start: d.start, length: d.length, layers: vec![layer] };
-        let (fps, outer) = (clip.fps, clip.id);
+        let (rate, outer) = (clip.rate(), clip.id);
         let slot = clip.layers.get_mut(row)?.drawings.get_mut(index)?;
         *slot = replacement;
         let mut pictures = SymbolPictures::of(&self.file);
-        show_drawing(&self.symbols, fps, size, slot, 0, &mut pictures, &mut vec![outer]);
+        show_drawing(&self.symbols, rate, size, slot, 0, &mut pictures, &mut vec![outer]);
         Some(id)
     }
 
@@ -1034,10 +1060,10 @@ impl Project {
         }
         clip.settle_groups();
         let mut pictures = SymbolPictures::of(&self.file);
-        let (fps, outer) = (clip.fps, clip.id);
+        let (rate, outer) = (clip.rate(), clip.id);
         if let Some(d) = clip.layers.get_mut(at).and_then(|r| r.drawings.first_mut()) {
             let local = i64::from(frame) - 1;
-            show_drawing(&self.symbols, fps, size, d, local, &mut pictures, &mut vec![outer]);
+            show_drawing(&self.symbols, rate, size, d, local, &mut pictures, &mut vec![outer]);
         }
         Some(at)
     }
@@ -1155,7 +1181,7 @@ fn show_in(
         return;
     }
     let times = clip.row_times(frame);
-    let fps = clip.fps;
+    let rate = clip.rate();
     for (row, time) in clip.layers.iter_mut().zip(times) {
         let Some(time) = time else { continue };
         if let Some(video) = row.video {
@@ -1164,7 +1190,7 @@ fn show_in(
         }
         let Some(d) = row.drawings.iter_mut().find(|d| d.covers(time.frame)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
-        show_drawing(symbols, fps, canvas, d, local, pictures, chain);
+        show_drawing(symbols, rate, canvas, d, local, pictures, chain);
     }
 }
 
@@ -1180,11 +1206,11 @@ fn show_video(video: Id, row: &mut AnimationLayer, frame: u32, canvas: (u32, u32
     pictures.pending |= !exact;
 }
 
-/// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `fps` on `canvas`,
+/// Gives the symbol layers of drawing `d`, `local` frames into it in a clip at `rate` on `canvas`,
 /// their pictures, and its keyed path layers theirs.
 pub(crate) fn show_drawing(
     symbols: &[Symbol],
-    fps: u32,
+    rate: f64,
     canvas: (u32, u32),
     d: &mut Drawing,
     local: i64,
@@ -1206,7 +1232,7 @@ pub(crate) fn show_drawing(
             Some(open) if open.clip.id == u.clip => Some(open),
             _ => symbols.iter().find(|s| s.clip.id == u.clip),
         };
-        let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, fps, s.clip.fps, s.clip.length()));
+        let at = found.map_or(1, |s| u.frame_at(&l.keyframes, local, rate, s.clip.rate(), s.clip.length()));
         let want = (u.clip, at, canvas);
         if pictures.shown.get(&l.id) == Some(&want) && (l.pixels.width(), l.pixels.height()) == canvas {
             // (its frame stays kept while it shows, and takes its share of the frames' budget)
@@ -1474,7 +1500,7 @@ fn show_layer_at(l: &mut DrawingLayer, local: i64, pictures: &mut SymbolPictures
 
 /// Gives the symbol layers of every drawing of `clip` the picture of their drawing's first frame.
 fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pictures: &mut SymbolPictures) {
-    let (fps, id) = (clip.fps, clip.id);
+    let (rate, id) = (clip.rate(), clip.id);
     for row in clip.layers.iter_mut().filter(|r| r.video.is_some()) {
         if let Some(video) = row.video {
             show_video(video, row, 1, canvas, pictures);
@@ -1485,7 +1511,7 @@ fn show_first_frames(symbols: &[Symbol], clip: &mut Clip, canvas: (u32, u32), pi
             return;
         }
         if d.layers.iter().any(per_frame) {
-            show_drawing(symbols, fps, canvas, d, 0, pictures, &mut vec![id]);
+            show_drawing(symbols, rate, canvas, d, 0, pictures, &mut vec![id]);
         }
     }
 }
@@ -1954,6 +1980,7 @@ fn empty_clip(id: Id) -> Clip {
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),
+        exact_fps: None,
     }
 }
 
@@ -2040,8 +2067,9 @@ mod tests {
     fn a_symbol_runs_from_its_time_and_loops_round_or_back_and_forth() {
         let none = Keyframes::default();
         let mut u = SymbolUse::new(1);
-        let frames =
-            |u: &SymbolUse, n: i64, last: u32| (0..n).map(|k| u.frame_at(&none, k, 24, 24, last)).collect::<Vec<_>>();
+        let frames = |u: &SymbolUse, n: i64, last: u32| {
+            (0..n).map(|k| u.frame_at(&none, k, 24.0, 24.0, last)).collect::<Vec<_>>()
+        };
         assert_eq!(frames(&u, 9, 8), [1, 2, 3, 4, 5, 6, 7, 8, 1]);
         u.time = 5;
         assert_eq!(frames(&u, 5, 8), [5, 6, 7, 8, 1]);
@@ -2056,16 +2084,16 @@ mod tests {
         assert_eq!(frames(&u, 4, 4), [3, 4, 5, 6]);
         // a clip at 12 frames a second in a scene at 24: each of its frames shown twice
         let u = SymbolUse::new(1);
-        assert_eq!((0..5).map(|k| u.frame_at(&none, k, 24, 12, 8)).collect::<Vec<_>>(), [1, 1, 2, 2, 3]);
+        assert_eq!((0..5).map(|k| u.frame_at(&none, k, 24.0, 12.0, 8)).collect::<Vec<_>>(), [1, 1, 2, 2, 3]);
         let slow = SymbolUse { own_rate: false, ..u };
-        assert_eq!((0..3).map(|k| slow.frame_at(&none, k, 24, 12, 8)).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!((0..3).map(|k| slow.frame_at(&none, k, 24.0, 12.0, 8)).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]
     fn time_keys_tween_whole_frames_then_play_on_unless_held() {
         let u = SymbolUse::new(1);
         let keys = keyed(&[(0, 1, EaseKind::Linear), (3, 4, EaseKind::Linear)]);
-        let at = |k: &Keyframes, f: i64| u.frame_at(k, f, 24, 24, 20);
+        let at = |k: &Keyframes, f: i64| u.frame_at(k, f, 24.0, 24.0, 20);
         assert_eq!((0..7).map(|f| at(&keys, f)).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7]);
         let held = keyed(&[(0, 1, EaseKind::Linear), (3, 4, EaseKind::Hold)]);
         assert_eq!((3..6).map(|f| at(&held, f)).collect::<Vec<_>>(), [4, 4, 4]);
@@ -2168,11 +2196,40 @@ mod tests {
         key.kind = crate::effects::EffectKind::ChromaKey { colour: Rgba::WHITE, threshold: 0.12, feathering: 0.0 };
         p.scenes[0].layers[0].drawings[0].layers[0].effects.push(key);
         assert_eq!(shown(&p), (vec![0, 255, 0, 255], vec![255, 0, 0, 255]));
-        // the picture its effects run over: the paper's colour under the symbol's own
+        // the picture its effects run over: the paper's colour under the symbol's own, over the
+        // box round its ink alone (here its one green pixel)
         let pixels = &p.with_symbols_at(&p.scenes[0], 1, (8, 8)).layers[0].drawings[0].layers[0];
         let paper = pixels.symbol.as_ref().and_then(|u| u.fills.clone()).unwrap();
         let under = over_paper(&pixels.pixels, &paper);
-        assert_eq!((under.pixel(1, 1), under.pixel(6, 6)), ([0, 255, 0, 255], [255, 255, 255, 255]));
+        assert_eq!((under.pixel(1, 1), under.pixel(6, 6)), ([0, 255, 0, 255], [0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn a_symbols_effects_show_its_paper_only_over_the_box_round_its_ink() {
+        // ink from (100, 40) to (219, 99) across tiles on a 300 × 200 picture: the paper fills
+        // that box (whole tiles shared, the edges' parts painted), nothing round it
+        let mut pixels = Raster::new(300, 200);
+        pixels.paste(100, 40, 120, 60, &[0, 0, 255, 255].repeat(120 * 60));
+        pixels.paste(150, 70, 1, 1, &[255, 0, 0, 255]);
+        let paper = fill_picture(Rgba::WHITE);
+        let under = over_paper(&pixels, &paper);
+        assert_eq!(under.painted_bounds(), pixels.painted_bounds());
+        assert_eq!(under.pixel(150, 70), [255, 0, 0, 255]);
+        assert_eq!(under.pixel(100, 40), [0, 0, 255, 255]);
+        for (x, y) in [(99, 40), (100, 39), (220, 99), (219, 100), (0, 0), (299, 199)] {
+            assert_eq!(under.pixel(x, y), [0, 0, 0, 0], "({x}, {y})");
+        }
+        // a few faint pixels apart: the paper spans the box round all of them, white where clear
+        let mut sparse = Raster::new(300, 200);
+        sparse.paste(10, 10, 1, 1, &[0, 0, 0, 40]);
+        sparse.paste(250, 150, 1, 1, &[0, 0, 0, 40]);
+        let under = over_paper(&sparse, &paper);
+        assert_eq!(
+            (under.pixel(130, 80), under.pixel(9, 10), under.pixel(251, 150)),
+            ([255, 255, 255, 255], [0; 4], [0; 4])
+        );
+        // nothing drawn: no paper
+        assert!(over_paper(&Raster::new(300, 200), &paper).is_clear());
     }
     #[test]
     fn create_symbol_on_rows_puts_one_row_of_their_name_where_they_were() {

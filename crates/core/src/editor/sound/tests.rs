@@ -68,12 +68,12 @@ fn a_sound_row_goes_above_the_camera_row_as_any_new_top_row() {
 
 #[test]
 fn a_piece_runs_the_whole_frames_its_sound_fills() {
-    assert_eq!(frames_of(1.0, 24), 24);
-    assert_eq!(frames_of(1.5, 24), 36);
-    assert_eq!(frames_of(0.99, 24), 23);
-    assert_eq!(frames_of(0.01, 24), 1);
-    assert_eq!(frames_of(35.0, 24), 840);
-    assert_eq!(frames_of(f64::NAN, 24), 1);
+    assert_eq!(frames_of(1.0, 24.0), 24);
+    assert_eq!(frames_of(1.5, 24.0), 36);
+    assert_eq!(frames_of(0.99, 24.0), 23);
+    assert_eq!(frames_of(0.01, 24.0), 1);
+    assert_eq!(frames_of(35.0, 24.0), 840);
+    assert_eq!(frames_of(f64::NAN, 24.0), 1);
 }
 
 #[test]

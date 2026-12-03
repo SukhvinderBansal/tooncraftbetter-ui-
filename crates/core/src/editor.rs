@@ -26,7 +26,7 @@ use tooncraft_engine::transform::place;
 use tooncraft_engine::view::View;
 use tooncraft_gpu::{Frame, FrameItem, FrameLayer, FrameSelection, UNMOVED};
 
-use crate::brush_editor::BrushEdit;
+use crate::brush_editor::{self, BrushEdit};
 use crate::brushes::{self, BrushLibrary};
 pub use step_name::Step;
 
@@ -202,11 +202,14 @@ pub struct ToolBrush {
     /// The other brushes' own size and strength as the tool last left them, by id (never the
     /// brush held's: its own are the two above).
     pub others: std::collections::BTreeMap<String, (f32, f32)>,
+    /// The collection the library shows for this tool (its id): the one last shown in it, kept
+    /// between runs; none (or one gone) shows the held brush's.
+    pub collection: Option<String>,
 }
 
 impl ToolBrush {
     fn new(id: &str) -> ToolBrush {
-        ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0, others: Default::default() }
+        ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0, others: Default::default(), collection: None }
     }
 
     /// The tool takes brush `id` (its default size `default_size`): the brush it held leaves its
@@ -721,10 +724,10 @@ pub struct Editor {
     /// The brushes, and the one each brush tool holds.
     library: BrushLibrary,
     tool_brushes: [ToolBrush; 3],
-    /// The collection the brush library popover shows.
-    shown_collection: usize,
     /// The brush being edited in the brush editor.
     editing: Option<BrushEdit>,
+    /// The brush editor's tab last picked: it opens on it while the brush has it.
+    brush_tab: brush_editor::EditorTab,
     /// The library changed since it was last kept.
     library_changed: bool,
     /// Counts strokes, each one's random stamps seeded by it.
@@ -1081,8 +1084,8 @@ impl Editor {
             pen_button: PenButtonAction::EraserAndBack,
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(ToolBrush::new),
-            shown_collection: 0,
             editing: None,
+            brush_tab: brush_editor::EditorTab::Stroke,
             library_changed: false,
             strokes: 0,
             loads_left: Vec::new(),
@@ -1879,6 +1882,7 @@ impl Editor {
             nearest: self.resizing_filter().nearest(),
             mesh_mode: self.mt.mode.raw(),
             brushes: self.tool_brushes.each_ref().map(ToolBrush::infos),
+            collections: self.tool_brushes.each_ref().map(|t| t.collection.clone()),
         }
     }
 
@@ -1894,7 +1898,8 @@ impl Editor {
         let filter = if p.nearest { tooncraft_engine::lift::ResizingFilter::Nearest } else { Default::default() };
         self.set_resizing_filter(filter);
         self.mt.mode = mesh_tool::MeshMode::from_raw(p.mesh_mode);
-        for (t, infos) in self.tool_brushes.iter_mut().zip(&p.brushes) {
+        for ((t, infos), collection) in self.tool_brushes.iter_mut().zip(&p.brushes).zip(&p.collections) {
+            t.collection.clone_from(collection);
             t.others = infos.clone();
             if let Some((size, strength)) = t.others.remove(&t.brush) {
                 t.size = size.clamp(0.0, 1.0);
@@ -1923,23 +1928,37 @@ impl Editor {
         self.library.find(&self.tool_brush().brush)
     }
 
-    /// The library popover opens: it shows the collection of the tool's brush.
+    /// The library popover opens: it shows the tool's own collection, the one last shown for it
+    /// (each brush tool keeps its own), or the held brush's the first time.
     pub fn open_library(&mut self) {
-        if let Some((c, _)) = self.brush_place() {
-            self.shown_collection = c;
-        }
         self.changed();
     }
 
+    /// The collection the library shows for the current tool.
     pub fn shown_collection(&self) -> usize {
-        self.shown_collection.min(self.library.collections.len().saturating_sub(1))
+        self.shown_collection_of(Editor::slot(self.tool))
     }
 
+    /// The collection the library shows for brush tool `slot` (0 brush, 1 eraser, 2 smudge): its
+    /// own, else the collection of the brush it holds, else the first.
+    pub(crate) fn shown_collection_of(&self, slot: usize) -> usize {
+        let lib = &self.library;
+        let Some(t) = self.tool_brushes.get(slot) else { return 0 };
+        t.collection
+            .as_deref()
+            .and_then(|id| lib.collections.iter().position(|c| c.id == id))
+            .or_else(|| lib.find(&t.brush).map(|(c, _)| c))
+            .unwrap_or(0)
+            .min(lib.collections.len().saturating_sub(1))
+    }
+
+    /// The current tool's library shows collection `index` from now on.
     pub fn show_collection(&mut self, index: usize) {
-        if index < self.library.collections.len() {
-            self.shown_collection = index;
-            self.changed();
+        let Some(id) = self.library.collections.get(index).map(|c| c.id.clone()) else { return };
+        if let Some(t) = self.tool_brush_mut() {
+            t.collection = Some(id);
         }
+        self.changed();
     }
 
     /// The tool takes brush `index` of the shown collection; its size slider goes to the
@@ -1948,12 +1967,14 @@ impl Editor {
         let c = self.shown_collection();
         let Some(b) = self.library.get(c, index) else { return };
         let (id, size) = (b.id.clone(), b.default_size);
+        let collection = self.library.collections.get(c).map(|c| c.id.clone());
         let mut was = None;
-        if let Some(t) = self.tool_brush_mut()
-            && t.brush != id
-        {
-            was = Some(t.brush.clone());
-            t.take(&id, size);
+        if let Some(t) = self.tool_brush_mut() {
+            t.collection = collection;
+            if t.brush != id {
+                was = Some(t.brush.clone());
+                t.take(&id, size);
+            }
         }
         // a brush picked in place of another starts with its paint load whole
         if let Some(was) = was {
@@ -1970,7 +1991,6 @@ impl Editor {
         let held = self.held_brushes();
         let library = std::mem::replace(&mut self.library, BrushLibrary { collections: Vec::new() });
         self.set_library(library, &held);
-        self.shown_collection = self.shown_collection();
         self.library_changed = true;
         self.changed();
     }
@@ -1988,7 +2008,7 @@ impl Editor {
     /// New Collection: an empty one at the top of the library, shown. Its place.
     pub fn new_collection(&mut self) -> usize {
         let c = self.library.new_collection();
-        self.shown_collection = c;
+        self.show_collection(c);
         self.library_edited();
         c
     }
@@ -2029,17 +2049,24 @@ impl Editor {
     pub fn duplicate_collection(&mut self, collection: usize) -> bool {
         let done = self.library.duplicate_collection(collection).is_some();
         if done {
-            self.shown_collection += 1;
             self.library_edited();
         }
         done
     }
 
+    /// Deletes collection `collection`; a tool whose library showed it shows the one after it
+    /// (the one before when it was the last).
     pub fn delete_collection(&mut self, collection: usize) -> bool {
+        let cols = &self.library.collections;
+        let gone = cols.get(collection).map(|c| c.id.clone());
+        let next = cols.get(collection + 1).or_else(|| collection.checked_sub(1).and_then(|c| cols.get(c)));
+        let next = next.map(|c| c.id.clone());
         let done = self.library.delete_collection(collection);
         if done {
-            if self.shown_collection > collection {
-                self.shown_collection -= 1;
+            for t in &mut self.tool_brushes {
+                if t.collection.is_some() && t.collection == gone {
+                    t.collection.clone_from(&next);
+                }
             }
             self.library_edited();
         }
@@ -2092,7 +2119,7 @@ impl Editor {
     /// Takes in what a brush file held (see [`BrushLibrary::import`]) and shows where it landed.
     pub fn import_brushes(&mut self, held: tooncraft_engine::brush::pack::Pack, file_stem: &str, at_top: bool) -> bool {
         let Some((c, _)) = self.library.import(held, file_stem, self.shown_collection(), at_top) else { return false };
-        self.shown_collection = c;
+        self.show_collection(c);
         self.library_edited();
         true
     }
@@ -2114,9 +2141,33 @@ impl Editor {
         self.end_stroke();
         let Some((c, i)) = self.brush_place() else { return false };
         let Some(b) = self.library.get(c, i) else { return false };
-        self.editing = Some(BrushEdit::new(c, i, b));
+        let mut edit = BrushEdit::new(c, i, b);
+        edit.select_tab(self.brush_tab);
+        self.editing = Some(edit);
         self.changed();
         true
+    }
+
+    /// The brush editor's tab last picked.
+    pub fn brush_editor_tab(&self) -> brush_editor::EditorTab {
+        self.brush_tab
+    }
+
+    /// The tab the brush editor opens on (while the brush has it).
+    pub fn set_brush_editor_tab(&mut self, tab: brush_editor::EditorTab) {
+        self.brush_tab = tab;
+    }
+
+    /// The open brush editor shows tab `tab` (one the brush has), and opens on it from now on.
+    pub fn select_brush_editor_tab(&mut self, tab: brush_editor::EditorTab) {
+        let mut shown = false;
+        self.edit_brush(|b| {
+            b.select_tab(tab);
+            shown = b.tab == tab;
+        });
+        if shown {
+            self.brush_tab = tab;
+        }
     }
 
     pub fn brush_edit(&self) -> Option<&BrushEdit> {
@@ -4865,9 +4916,12 @@ impl Editor {
         self.header_press = None;
         self.effects_enabled = state.effects_enabled;
         self.export = state.export;
-        // keyframe mode's hidden rows and open groups as the file keeps them; nothing selected
+        // keyframe mode's hidden rows and open groups as the file keeps them; the effect, rows and
+        // keys selected as it keeps them
         self.take_kept_tracks(&state.hidden_tracks, &state.open_tracks);
+        self.effect_pick = state.selected_effect.filter(|id| self.has_effect(*id));
         self.key_pick = keys::KeyPick::default();
+        self.take_kept_key_picks(&state.key_rows, &state.key_picks);
         // the selected path layer's selected points as the file keeps them
         self.take_kept_points(&state.selected_points);
         self.flip = (false, false);
@@ -4890,6 +4944,9 @@ impl Editor {
             }
         }
         let (hidden_tracks, open_tracks) = self.kept_tracks();
+        // what is selected in the scene (not in a symbol opened in it)
+        let in_scene = self.open_symbol().is_none();
+        let (key_rows, key_picks) = if in_scene { self.kept_key_picks() } else { Default::default() };
         EditState {
             scene: self.scene,
             frame,
@@ -4912,6 +4969,9 @@ impl Editor {
             hidden_tracks,
             open_tracks,
             selected_points: self.kept_points(),
+            selected_effect: self.effect_pick.filter(|_| in_scene),
+            key_rows,
+            key_picks,
         }
     }
 
@@ -4935,14 +4995,15 @@ impl Editor {
         })
     }
 
-    /// Sets the open clip's frame rate (1 to 60): one undo step, changes in a row (the FPS slider
-    /// dragged) merging into it.
+    /// Sets the open clip's frame rate (1 to 60, whole: a rate read that wasn't whole is let go
+    /// of): one undo step, changes in a row (the FPS slider dragged) merging into it.
     pub fn set_fps(&mut self, fps: u32) -> bool {
         let fps = fps.clamp(MIN_FPS, MAX_FPS);
         let Some(id) = self.clip().map(|c| c.id) else { return false };
         self.step_merging(Step::FrameRate, ("frame rate", id), |e| match e.clip_mut() {
             Some(c) if c.fps != fps => {
                 c.fps = fps;
+                c.exact_fps = None;
                 true
             }
             _ => false,
@@ -5051,6 +5112,11 @@ impl Editor {
         self.clip().map_or(24, |c| c.fps)
     }
 
+    /// The open clip's frames a second as its time runs (see [`Clip::rate`]).
+    fn rate(&self) -> f64 {
+        self.clip().map_or(24.0, Clip::rate)
+    }
+
     fn length(&self) -> u32 {
         self.clip().map_or(1, Clip::length)
     }
@@ -5071,8 +5137,8 @@ impl Editor {
             }
         } else {
             self.play_from = self.frame;
-            let (fps, len, lp) = (self.fps(), self.length(), self.looping);
-            self.frame = self.player.play(now, self.frame, fps, len, &lp);
+            let (rate, len, lp) = (self.rate(), self.length(), self.looping);
+            self.frame = self.player.play(now, self.frame, rate, len, &lp);
         }
         self.changed();
     }
@@ -5084,9 +5150,9 @@ impl Editor {
         if !self.player.is_playing() {
             return liquified;
         }
-        let (fps, len, lp) = (self.fps(), self.length(), self.looping);
+        let (rate, len, lp) = (self.rate(), self.length(), self.looping);
         let was_playing = self.player.is_playing();
-        let f = self.player.tick(now, self.frame, fps, len, &lp);
+        let f = self.player.tick(now, self.frame, rate, len, &lp);
         let changed = f != self.frame || was_playing != self.player.is_playing();
         if !self.player.is_playing() {
             self.clear_secondary();
@@ -5991,6 +6057,37 @@ mod tests {
         assert_eq!(e.undo_steps(), before + 1);
         assert!(e.undo());
         assert_eq!((cells(&e), e.timeline().fps), (drawn + 1, 20));
+    }
+
+    #[test]
+    fn a_clip_at_a_rate_that_isnt_whole_plays_at_it_until_a_whole_one_is_set() {
+        let mut e = editor();
+        let rate = 30_000.0 / 1001.0;
+        if let Some(c) = e.clip_mut() {
+            c.fps = 30;
+            c.exact_fps = Some(rate);
+        }
+        assert_eq!((e.fps(), e.rate()), (30, rate));
+        assert_eq!(e.sound_cue().rate, rate);
+        // playing: frame 2 is due a 29.97th of a second in, not a 30th
+        for _ in 0..3 {
+            e.add_drawing();
+        }
+        e.go_to_frame(1);
+        e.play_pause(0.0);
+        e.tick(1.0 / 30.0 + 1e-6);
+        assert_eq!(e.frame, 1);
+        e.tick(1.0 / rate + 1e-6);
+        assert_eq!(e.frame, 2);
+        e.play_pause(1.0);
+        e.go_to_frame(1);
+        // the FPS slider sets a whole rate, the other let go of; undo brings it back
+        assert!(e.set_fps(24));
+        assert_eq!((e.rate(), e.clip().and_then(|c| c.exact_fps)), (24.0, None));
+        assert!(e.set_fps(30));
+        assert_eq!(e.rate(), 30.0);
+        assert!(e.undo());
+        assert_eq!(e.rate(), rate);
     }
 
     #[test]

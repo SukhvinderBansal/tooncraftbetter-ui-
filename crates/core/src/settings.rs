@@ -535,6 +535,12 @@ pub struct AppSettings {
     pub curve: Option<Curve>,
     /// The Settings sheet's tab last shown.
     pub tab: u32,
+    /// The editor's Library: the tab it was left on and its order (one of
+    /// [`crate::editor::LIBRARY_SORTS`]).
+    pub library_tab: crate::editor::LibraryTab,
+    pub library_sort: crate::library::SortOrder,
+    /// The brush editor's tab last picked (its place in [`crate::brush_editor::EditorTab::ALL`]).
+    pub brush_tab: u32,
     /// The export settings the app keeps.
     pub export: crate::export::ExportPrefs,
     /// The selection tool's options.
@@ -566,6 +572,8 @@ pub struct EditorPrefs {
     pub nearest: bool,
     pub mesh_mode: u32,
     pub brushes: [BTreeMap<String, (f32, f32)>; 3],
+    /// The collection each brush tool's library shows (ids; brush, eraser, smudge).
+    pub collections: [Option<String>; 3],
 }
 
 impl Default for EditorPrefs {
@@ -578,6 +586,7 @@ impl Default for EditorPrefs {
             nearest: false,
             mesh_mode: 0,
             brushes: Default::default(),
+            collections: Default::default(),
         }
     }
 }
@@ -635,6 +644,10 @@ impl EditorPrefs {
                 }
             }
         }
+        for (slot, key) in e.collections.iter_mut().zip(keys) {
+            let id = v.get("brushCollection").and_then(|b| b.get(key)).and_then(Value::as_str);
+            *slot = id.filter(|id| !id.is_empty()).map(str::to_owned);
+        }
         e
     }
 
@@ -644,6 +657,8 @@ impl EditorPrefs {
             m.iter().map(|(id, (size, strength))| (id.clone(), json!({"size": size, "strength": strength}))).collect()
         };
         let [brush, eraser, smudge] = &self.brushes;
+        let collection = |c: &Option<String>| c.as_deref().map_or(Value::Null, |id| json!(id));
+        let [c_brush, c_eraser, c_smudge] = &self.collections;
         json!({
             "tool": tool,
             "primaryColor": colour_json(self.colour),
@@ -652,6 +667,11 @@ impl EditorPrefs {
             "resizingFilter": if self.nearest { 0 } else { 1 },
             "meshMode": self.mesh_mode,
             "brushInfo": {"brush": infos(brush), "eraser": infos(eraser), "smudge": infos(smudge)},
+            "brushCollection": {
+                "brush": collection(c_brush),
+                "eraser": collection(c_eraser),
+                "smudge": collection(c_smudge),
+            },
         })
     }
 }
@@ -774,6 +794,19 @@ impl AppSettings {
         if let Some(t) = int(v.get("tab")) {
             s.tab = t.round().clamp(0.0, 7.0) as u32;
         }
+        let tabs = crate::editor::LibraryTab::ALL;
+        if let Some(t) = int(v.get("libraryTab")).and_then(|t| tabs.get(t.round().clamp(0.0, 9.0) as usize)) {
+            s.library_tab = *t;
+        }
+        s.library_sort = match v.get("librarySortOption").and_then(Value::as_str) {
+            Some("name") => crate::library::SortOrder::Name,
+            Some("kind") => crate::library::SortOrder::Kind,
+            _ => crate::library::SortOrder::LastModified,
+        };
+        if let Some(t) = int(v.get("brushEditorTab")) {
+            let last = crate::brush_editor::EditorTab::ALL.len().saturating_sub(1) as f64;
+            s.brush_tab = t.round().clamp(0.0, last) as u32;
+        }
         if let Some(e) = v.get("export") {
             s.export = crate::export::ExportPrefs::from_json(e);
         }
@@ -845,6 +878,13 @@ impl AppSettings {
             "keys": self.keys.to_json(),
             "pressureCurve": self.curve.as_ref().map_or(Value::Null, Curve::to_json),
             "tab": self.tab,
+            "libraryTab": crate::editor::LibraryTab::ALL.iter().position(|t| *t == self.library_tab).unwrap_or(0),
+            "librarySortOption": match self.library_sort {
+                crate::library::SortOrder::Name => "name",
+                crate::library::SortOrder::Kind => "kind",
+                _ => "modified",
+            },
+            "brushEditorTab": self.brush_tab,
             "export": self.export.to_json(),
             "selection": {
                 "subtractNewAreas": self.selection.subtract,

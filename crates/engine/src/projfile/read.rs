@@ -681,7 +681,10 @@ impl Reader {
         let PaperRead { colour: background, visible: background_visible, infinite, in_symbols, paper } =
             background.unwrap_or_default();
         let name = str_at(&raw.clip, "na").map_or_else(|| format!("Scene {number}"), str::to_owned);
-        let fps = f64_at(&raw.clip, "fr").map_or(fps, fps_of);
+        let fr = f64_at(&raw.clip, "fr");
+        let fps = fr.map_or(fps, fps_of);
+        // a rate that isn't whole (a video's 29.97) is kept for the clip's time
+        let exact_fps = fr.and_then(crate::project::exact_rate);
         // the thumbnail's frame is kept from the third version of the record on (from 1)
         let thumbnail_frame = if i64_at(&raw.clip, "v").is_some_and(|v| v >= 3) {
             i64_at(&raw.clip, "tF").map_or(1, |f| u32::try_from(f.clamp(1, i64::from(u32::MAX))).unwrap_or(1))
@@ -735,6 +738,7 @@ impl Reader {
             thumbnail_frame,
             hierarchy,
             markers,
+            exact_fps,
         };
         clip.settle_groups();
         clip
@@ -1387,6 +1391,19 @@ impl Reader {
                 self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
+            // a layer of no kind yet (a placeholder: the base layer's fields alone): what is first
+            // put on it gives it its kind
+            7 if self.layers_read >= MOST_LAYERS => {
+                self.skip("layer past the most read");
+                self.keep_layer(cx, uuid, owner, path, 0);
+            }
+            7 => {
+                self.layers_read += 1;
+                let mut l = self.pixel_layer(uuid, layer, inherit, path, drawing);
+                l.untyped = true;
+                self.layer_effects(cx, layer, owner, &mut l);
+                out.push(l);
+            }
             1 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > VECTOR_VERSION) => {
                 self.skip("vector layer past the most read or from a newer version");
                 self.keep_layer(cx, uuid, owner, path, 0);
@@ -1895,15 +1912,14 @@ impl Reader {
         let decoded = match self.textures.get(&shared.texture) {
             None => Err("missing picture"),
             Some(bytes) => {
-                // its size first: a damaged or crafted file could claim a huge one
-                let (w, h) = match bytes.get(6..10) {
-                    Some(&[a, b, c, d]) => (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])),
-                    _ => (0, 0),
-                };
-                if usize::from(w) * usize::from(h) > MOST_PIXELS {
+                // its size first: a damaged or crafted file could claim a huge one (an old
+                // container that holds none is the size its record gives)
+                let record = (shared.w, shared.h);
+                let (w, h) = texture::header(bytes).map_or((0, 0), |head| head.size.unwrap_or(record));
+                if u64::from(w) * u64::from(h) > MOST_PIXELS as u64 {
                     Err("picture too large")
                 } else {
-                    texture::decode(bytes).ok_or("damaged picture")
+                    texture::decode_sized(bytes, Some(record)).map_err(|_| "damaged picture")
                 }
             }
         };
@@ -2393,6 +2409,31 @@ impl Reader {
         };
         st.hidden_tracks = tracks("hC");
         st.open_tracks = tracks("eC");
+        // the selected effect, keyframe mode's selected rows (tracks `l`, `c`) and their selected
+        // keys (pairs of a track and its keys' places), those naming what isn't here left out
+        let track = |t: &Value| -> Option<super::KeptTrack> {
+            let owner = *with_papers.get(str_at(t, "l")?)?;
+            Some(super::KeptTrack { owner, channel: str_at(t, "c")?.to_owned() })
+        };
+        st.selected_effect = str_at(e, "sE").and_then(|u| by_uuid.get(u)).copied();
+        let mut rows: Vec<super::KeptTrack> = array_at(e, "sCG").iter().filter_map(track).collect();
+        rows.sort();
+        rows.dedup();
+        st.key_rows = rows;
+        st.key_picks = array_at(e, "sKI")
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|[t, list]| {
+                let places: std::collections::BTreeSet<usize> = list
+                    .as_array()?
+                    .iter()
+                    .take(MOST_POINTS)
+                    .filter_map(|i| usize::try_from(i.as_i64()?).ok())
+                    .collect();
+                Some((track(t)?, places.into_iter().collect::<Vec<_>>())).filter(|(_, p)| !p.is_empty())
+            })
+            .collect();
         // the selected layer's selected path points: each `{"s": run, "p": point}`
         let index = |v: &Value, k: &str| i64_at(v, k).and_then(|n| usize::try_from(n).ok());
         let mut points: Vec<(usize, usize)> = array_at(e, "sPC")

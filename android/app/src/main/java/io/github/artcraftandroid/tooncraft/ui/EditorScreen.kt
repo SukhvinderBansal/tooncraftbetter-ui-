@@ -73,6 +73,8 @@ import io.github.artcraftandroid.tooncraft.core.RowAction
 import io.github.artcraftandroid.tooncraft.core.TimelineMenuKind
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.editorMenu
+import io.github.artcraftandroid.tooncraft.core.forcedFullscreen
+import io.github.artcraftandroid.tooncraft.core.forcedFullscreenAlert
 import io.github.artcraftandroid.tooncraft.core.editorMenuCard
 import io.github.artcraftandroid.tooncraft.core.wideBarWords
 import io.github.artcraftandroid.tooncraft.core.keyMenuActionLabel
@@ -277,11 +279,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         val w = maxWidth.value
         val h = maxHeight.value
         val density = LocalDensity.current.density
+        // a split or floating window too small for the editor holds it in fullscreen (the core's rule)
+        val activity = LocalContext.current as? Activity
+        val forced = forcedFullscreen(w, h, activity?.isInMultiWindowMode == true)
+        val full = fullscreen || forced
+        var tooSmall by remember { mutableStateOf(false) }
         val keyRows = remember(version, tl.keyframeMode) { if (tl.keyframeMode) s.keyLines().toInt() else 0 }
         // dragged by its header, as tall as the clip keeps it (within the editor's room)
-        val timelineH = if (fullscreen) 0f else timelineHeightDragged((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.markers.isNotEmpty(), tl.expanded, tl.draggedHeight, h)
-        val bar = if (fullscreen) 0f else z.topBar
-        val side = if (fullscreen) 0f else z.sideBar
+        val timelineH = if (full) 0f else timelineHeightDragged((tl.rows.size + 1).toUInt(), keyRows.toUInt(), tl.markers.isNotEmpty(), tl.expanded, tl.draggedHeight, h)
+        val bar = if (full) 0f else z.topBar
+        val side = if (full) 0f else z.sideBar
         SideEffect {
             // a new size or bars refit the canvas: what is drawn over it follows
             val before = s.viewMap()
@@ -332,12 +339,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         // the brush's outline while drawing or while a pen hovers
         BrushCursorOverlay(s, vm)
 
-        if (fullscreen) {
+        if (full) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
                 Canvas(
                     Modifier.fillMaxSize().background(rgb(t.background4).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .clickable { fullscreen = false },
+                        .clickable { if (forced) tooSmall = true else fullscreen = false },
                 ) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.5f), Color.Transparent) }
+            }
+            if (tooSmall && forced) {
+                val a = forcedFullscreenAlert()
+                Alert(w, h, a.title, a.message, listOf(a.confirm to false)) { tooSmall = false }
             }
             return@BoxWithConstraints
         }
@@ -455,7 +466,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
         // the canvas moves to the middle of the room beside the docked panel (while it fits there)
-        val panelColumn = if ((layersOpen || propertiesOpen) && !fullscreen) z.panelWidth * density else 0f
+        val panelColumn = if ((layersOpen || propertiesOpen) && !full) z.panelWidth * density else 0f
         SideEffect {
             val before = s.viewMap()
             if (sides.leftHanded) s.setPanelColumn(panelColumn, 0f) else s.setPanelColumn(0f, panelColumn)
@@ -513,9 +524,9 @@ fun EditorScreen(vm: CanvasViewModel) {
 
         // the breadcrumb while a symbol is open
         val crumb = remember(vm.version) { s.symbolPath() }
-        if (crumb != null && !fullscreen) Crumb(s, vm, crumb)
+        if (crumb != null && !full) Crumb(s, vm, crumb)
         // the backup reminder's card, above the breadcrumb, under the panels and popovers
-        BackupReminder(s, vm, w, h, shown = !fullscreen)
+        BackupReminder(s, vm, w, h, shown = !full)
         if (helpOpen) {
             HelpCard(w, h, onClose = { helpOpen = false }, onShareLog = {
                 helpOpen = false

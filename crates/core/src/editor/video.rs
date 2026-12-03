@@ -158,7 +158,7 @@ impl Editor {
     pub fn insert_sound(&mut self, id: Id) -> bool {
         let Some(s) = self.project.sounds.iter().find(|s| s.id == id && s.video.is_none()) else { return false };
         let (name, seconds) = (s.name.clone(), s.duration);
-        let (start, length) = (self.frame.max(1), super::sound::frames_of(seconds, self.fps()));
+        let (start, length) = (self.frame.max(1), super::sound::frames_of(seconds, self.rate()));
         self.step(Step::SoundAdded, |e| {
             let mut row = e.project.new_sound_row(&name, id, start, length);
             if let Some(l) = row.drawings.first_mut().and_then(|d| d.layers.first_mut()) {

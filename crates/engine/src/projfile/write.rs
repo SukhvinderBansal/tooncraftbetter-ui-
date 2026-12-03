@@ -1395,6 +1395,24 @@ impl<'a> Writer<'a> {
         Value::Array(out)
     }
 
+    /// Keyframe mode's selected rows (`sCG`): each `{"l": owner, "c": channel}`, those of anything
+    /// gone left out.
+    fn key_rows(&self, rows: &[(String, String)]) -> Value {
+        let kept = rows.iter().filter(|(owner, _)| !self.skip_uuids.contains(owner));
+        Value::Array(kept.map(|(owner, channel)| json!({"l": owner, "c": channel})).collect())
+    }
+
+    /// The selected keys (`sKI`): pairs of a row (`{"l": owner, "c": channel}`) and its keys'
+    /// places, those of anything gone left out.
+    fn key_picks(&self, picks: &[((String, String), Vec<usize>)]) -> Value {
+        let mut out = Vec::new();
+        for ((owner, channel), places) in picks.iter().filter(|((owner, _), _)| !self.skip_uuids.contains(owner)) {
+            out.push(json!({"l": owner, "c": channel}));
+            out.push(json!(places));
+        }
+        Value::Array(out)
+    }
+
     fn keep_texture(&mut self, texture: &str) {
         let kept = self.kept;
         if let Some(bytes) = kept.project.as_ref().and_then(|pk| pk.textures.get(texture)) {
@@ -2213,8 +2231,9 @@ impl<'a> Writer<'a> {
                     (u, j, c, 1)
                 }
                 None => {
+                    // a layer of no kind yet: a placeholder until something is put on it
                     let (u, j, c) = self.pixel_layer(l, d, &uuid)?;
-                    (u, j, c, 0)
+                    (u, j, c, if l.is_untyped() { 7 } else { 0 })
                 }
             };
             changed |= ch;
@@ -2647,8 +2666,9 @@ impl<'a> Writer<'a> {
                     "na": clip.name,
                     "cD": self.created,
                     "re": resolution(size.0, size.1),
-                    // a video's clip runs at the video's own rate, whole or not
-                    "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or(json!(clip.fps), |v| json!(f64::from(v.fps))),
+                    // a video's clip runs at the video's own rate, whole or not; a clip read
+                    // at a rate that isn't whole keeps it
+                    "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or_else(|| clip_rate(clip), |v| json!(f64::from(v.fps))),
                     "tH": hierarchy_json(clip, ids),
                     "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
@@ -2721,6 +2741,15 @@ impl<'a> Writer<'a> {
             if !view.selected_points.is_empty() {
                 m.insert("sPC".into(), points(&view.selected_points));
             }
+            if view.effect.is_some() {
+                m.insert("sE".into(), self.selection(&view.effect));
+            }
+            if !view.key_rows.is_empty() {
+                m.insert("sCG".into(), self.key_rows(&view.key_rows));
+            }
+            if !view.key_picks.is_empty() {
+                m.insert("sKI".into(), self.key_picks(&view.key_picks));
+            }
             if !view.magnetic {
                 m.insert("mT".into(), json!(false));
             }
@@ -2785,6 +2814,15 @@ impl<'a> Writer<'a> {
         }
         if view.selected_points != then.selected_points {
             m.insert("sPC".into(), points(&view.selected_points));
+        }
+        if view.effect != then.effect {
+            m.insert("sE".into(), self.selection(&view.effect));
+        }
+        if view.key_rows != then.key_rows {
+            m.insert("sCG".into(), self.key_rows(&view.key_rows));
+        }
+        if view.key_picks != then.key_picks {
+            m.insert("sKI".into(), self.key_picks(&view.key_picks));
         }
         // each scene's own, where it changed (an older file keeps one for every scene: the open
         // scene's)
@@ -2868,7 +2906,7 @@ impl<'a> Writer<'a> {
             patch.set("re", resolution(p.width, p.height));
         }
         if !patch.has("fr") {
-            patch.settle("fr", json!(project_fps(p)));
+            patch.settle("fr", project_fps(p));
         }
         if !patch.has("cD") {
             patch.settle("cD", json!(self.created));
@@ -3247,8 +3285,16 @@ impl<'a> Writer<'a> {
 
 /// The project's frame rate: its first scene's, else (a part of a project, with no scene) its
 /// first clip's.
-fn project_fps(p: &Project) -> u32 {
-    p.scenes.first().or_else(|| p.symbols.first().map(|s| &*s.clip)).map_or(crate::project::DEFAULT_FPS, |c| c.fps)
+fn project_fps(p: &Project) -> Value {
+    p.scenes
+        .first()
+        .or_else(|| p.symbols.first().map(|s| &*s.clip))
+        .map_or(json!(crate::project::DEFAULT_FPS), clip_rate)
+}
+
+/// A clip's `fr`: its rate, whole as a whole number, else as it is.
+fn clip_rate(c: &crate::project::Clip) -> Value {
+    if c.exact_fps.is_some() && c.rate() != f64::from(c.fps) { json!(c.rate()) } else { json!(c.fps) }
 }
 
 /// A scene's thumbnail size: its canvas fitted into [`THUMBNAIL`] square.

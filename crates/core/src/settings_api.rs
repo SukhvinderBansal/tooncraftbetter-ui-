@@ -567,6 +567,12 @@ impl State {
             keys: self.keymap.clone(),
             curve: self.touches.curve.clone(),
             tab: self.settings_tab,
+            library_tab: self.editor.library_tab(),
+            library_sort: self.editor.library_sort(),
+            brush_tab: crate::brush_editor::EditorTab::ALL
+                .iter()
+                .position(|t| *t == self.editor.brush_editor_tab())
+                .unwrap_or(0) as u32,
             export: self.export_prefs,
             selection: crate::settings::SelectionToolPrefs {
                 subtract: self.editor.selection_subtracts(),
@@ -1008,6 +1014,10 @@ impl Session {
             st.keymap = kept.keys.clone();
             st.touches.curve = kept.curve.clone();
             st.settings_tab = kept.tab;
+            st.editor.set_library_tab(kept.library_tab);
+            st.editor.set_library_sort(kept.library_sort);
+            let brush_tab = crate::brush_editor::EditorTab::ALL.get(kept.brush_tab as usize).copied();
+            st.editor.set_brush_editor_tab(brush_tab.unwrap_or(crate::brush_editor::EditorTab::Stroke));
             st.export_prefs = kept.export;
             st.editor.set_selection_subtracts(kept.selection.subtract);
             st.editor.set_selection_mode(crate::editor::SelectionMode::from_raw(kept.selection.mode));
@@ -1755,6 +1765,52 @@ mod tests {
         again.open_brush_library();
         again.pick_brush(other);
         assert_eq!(again.tool_state().size, 0.7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_librarys_tab_and_order_and_the_brush_editors_tab_are_kept_between_runs() {
+        use crate::brush_editor::EditorTab;
+        use crate::editor::LibraryTab;
+        use crate::library::SortOrder;
+        let dir = std::env::temp_dir().join(format!("tooncraft-remembered-tabs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        // the defaults: Animation Clips by last modified; the brush editor on Stroke
+        s.open_clip_library();
+        let v = s.clip_library();
+        assert_eq!((v.tab, v.sort), (LibraryTab::AnimationClips, SortOrder::LastModified));
+        s.set_library_tab(LibraryTab::AudioClips);
+        s.set_library_sort(SortOrder::Name);
+        assert!(s.open_brush_editor());
+        assert_eq!(s.brush_editor().unwrap().tab, EditorTab::Stroke);
+        s.select_editor_tab(EditorTab::Grain);
+        s.close_brush_editor(false);
+        // opened again in the same run: on Grain
+        assert!(s.open_brush_editor());
+        assert_eq!(s.brush_editor().unwrap().tab, EditorTab::Grain);
+        s.close_brush_editor(false);
+        // kept as each was picked (no save needed)
+        let again = Session::new();
+        again.set_settings_folder(dir.to_string_lossy().into_owned());
+        again.open_clip_library();
+        let v = again.clip_library();
+        assert_eq!((v.tab, v.sort), (LibraryTab::AudioClips, SortOrder::Name));
+        assert!(again.open_brush_editor());
+        assert_eq!(again.brush_editor().unwrap().tab, EditorTab::Grain);
+        // a brush without that tab opens on Stroke, the tab kept for the next that has it
+        again.with(|st| st.editor.edit_brush(|b| b.working.mode = tooncraft_engine::brush::BrushMode::VectorStroke));
+        again.close_brush_editor(true);
+        assert!(again.open_brush_editor());
+        assert_eq!(again.brush_editor().unwrap().tab, EditorTab::Stroke);
+        assert_eq!(again.with(|st| st.editor.brush_editor_tab()), EditorTab::Grain);
+        // a file from before these were kept, or a tab out of range, reads as the defaults
+        let old = crate::settings::AppSettings::from_json(&serde_json::json!({"v": 1, "brushEditorTab": 99}));
+        assert_eq!(
+            (old.library_tab, old.library_sort, old.brush_tab),
+            (LibraryTab::AnimationClips, SortOrder::LastModified, 10)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

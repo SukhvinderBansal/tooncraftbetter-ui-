@@ -523,7 +523,7 @@ impl Walk<'_> {
         let m = world.then(self.view);
         if let Some(u) = l.symbol.as_ref() {
             let s = self.job.src.symbols.iter().find(|s| s.clip.id == u.clip)?;
-            let frame = u.frame_at(&l.keyframes, local, self.clip.fps, s.clip.fps, s.clip.length());
+            let frame = u.frame_at(&l.keyframes, local, self.clip.rate(), s.clip.rate(), s.clip.length());
             let file = self.job.linked_file(s, frame)?;
             let size = u.framed.unwrap_or((s.width, s.height));
             let placed =

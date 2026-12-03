@@ -245,6 +245,7 @@ impl Project {
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
+            exact_fps: crate::project::exact_rate(f64::from(v.fps)),
         };
         self.symbols.push(Symbol { clip: clip.into(), width: size.0, height: size.1 });
         let name = format!("{}/{}", self.file.uuid(Kind::Object, video), random_uuid());

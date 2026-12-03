@@ -32,6 +32,13 @@ pub const MAX_SIDE: u32 = 4096;
 pub const MIN_FPS: u32 = 1;
 pub const MAX_FPS: u32 = 60;
 pub const DEFAULT_FPS: u32 = 24;
+
+/// A rate a file gives (frames a second) kept as it is when it isn't a whole number (within a
+/// ten-thousandth) and lies within [`MIN_FPS`]–[`MAX_FPS`]: see [`Clip::exact_fps`].
+pub fn exact_rate(fr: f64) -> Option<f64> {
+    let whole = (fr - fr.round()).abs() < 1e-4;
+    (fr.is_finite() && !whole && fr >= f64::from(MIN_FPS) && fr <= f64::from(MAX_FPS)).then_some(fr)
+}
 pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
 
 /// One layer of a drawing: a picture, or vector shapes (drawn into the picture for showing).
@@ -80,9 +87,9 @@ pub struct DrawingLayer {
     pub text: Option<TextArt>,
     /// A sound row's piece of sound (it has no picture); none for any other layer.
     pub audio: Option<AudioUse>,
-    /// A layer of no kind yet: made by the Layers panel's + › Layer (a placeholder in files) and
-    /// empty. It is kept as a pixel layer, and takes the kind of what is first put on it (see
-    /// [`DrawingLayer::is_untyped`]).
+    /// A layer of no kind yet: made by the Layers panel's + › Layer and empty, a placeholder
+    /// in files (kind 7, the base layer's fields alone). It is held as a pixel layer, and takes the
+    /// kind of what is first put on it (see [`DrawingLayer::is_untyped`]).
     pub untyped: bool,
 }
 
@@ -655,6 +662,10 @@ pub struct Clip {
     pub id: Id,
     pub name: String,
     pub fps: u32,
+    /// Its rate as its file or video gives it when that isn't a whole number (a video's 29.97):
+    /// its frames are counted at `fps` (that rate rounded), its time runs at this (see
+    /// [`Clip::rate`]).
+    pub exact_fps: Option<f64>,
     /// The timeline's rows, the top one first.
     pub layers: Vec<AnimationLayer>,
     /// The "Background" row: the paper's colour, and whether it shows.
@@ -675,6 +686,16 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// The frames a second its time runs at: its own rate when that isn't whole (and `fps` is
+    /// still that rate rounded), else `fps`. Playback, its sound and the symbols showing it go by
+    /// this, so a 29.97 clip's frames keep with its sound.
+    pub fn rate(&self) -> f64 {
+        match self.exact_fps {
+            Some(r) if r.is_finite() && r.round() == f64::from(self.fps) => r,
+            _ => f64::from(self.fps.max(1)),
+        }
+    }
+
     /// Whether a layer of no kind yet in it was given something (see [`Clip::settle_untyped`]).
     pub fn untyped_to_settle(&self) -> bool {
         self.layers
@@ -1088,6 +1109,7 @@ impl Project {
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
+            exact_fps: None,
         }
     }
 

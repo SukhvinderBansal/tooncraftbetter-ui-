@@ -124,3 +124,33 @@ fn a_scenes_pieces_are_its_sound_rows_unmuted() {
     p.sounds[0].pcm = None;
     assert!(pieces(&p, &clip).is_empty());
 }
+
+#[test]
+fn a_clip_at_a_rate_that_isnt_whole_keeps_its_sound_with_its_frames() {
+    // a 29.97 scene (a video's rate) counted in frames of 30: frame 301 starts 300 / 29.97 s in,
+    // 10.01 s, and its sound is heard from there, not from 10 s (a drift of 10 ms a 10 s)
+    use tooncraft_engine::audio::{Sound, SoundType, wav};
+    let rate = 30_000.0 / 1001.0;
+    let mut p = Project::new("P", 64, 48, 30);
+    p.scenes[0].exact_fps = tooncraft_engine::project::exact_rate(rate);
+    let id = p.new_id();
+    let level = Pcm::new(48_000, 1, vec![to_i16(0.5); 48_000 * 12]);
+    p.sounds.push(Sound::new(id, "Level", SoundType::Wav, wav::encode(&level)));
+    let row = p.new_sound_row("Level", id, 1, 360);
+    p.scenes[0].layers.insert(0, row);
+    let clip = p.scenes[0].clone();
+    assert_eq!((clip.fps, clip.rate()), (30, rate));
+    let got = pieces_in(&p, &clip, 301, 301);
+    assert_eq!(got.len(), 1);
+    let t = 300.0 / rate;
+    assert!((got[0].at - t).abs() < 1e-9 && (got[0].from - t).abs() < 1e-9, "{} {}", got[0].at, got[0].from);
+    assert!((got[0].length - 1.0 / rate).abs() < 1e-9);
+    assert!((t - 10.01).abs() < 1e-9);
+    // the whole piece runs 360 frames' time at that rate
+    let whole = pieces(&p, &clip);
+    assert!((whole[0].length - 360.0 / rate).abs() < 1e-9, "{}", whole[0].length);
+    // set to a whole rate again, it goes by that
+    let mut whole_rate = clip.clone();
+    whole_rate.fps = 24;
+    assert_eq!(whole_rate.rate(), 24.0);
+}

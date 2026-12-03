@@ -105,6 +105,12 @@ pub struct EditState {
     pub open_tracks: Vec<(crate::project::Id, Vec<KeptTrack>)>,
     /// The selected layer's selected path points (`sPC`): each its run and its place there.
     pub selected_points: Vec<(usize, usize)>,
+    /// The selected effect (`sE`).
+    pub selected_effect: Option<crate::project::Id>,
+    /// Keyframe mode's selected property rows (`sCG`) and the selected keys of each row (`sKI`): a
+    /// row's keys by their places among its keys (from 0, in frame order).
+    pub key_rows: Vec<KeptTrack>,
+    pub key_picks: Vec<(KeptTrack, Vec<usize>)>,
 }
 
 /// A property row of keyframe mode as the file names it: whose keys (an effect's, or the layer's
@@ -249,6 +255,9 @@ impl Default for EditState {
             hidden_tracks: Vec::new(),
             open_tracks: Vec::new(),
             selected_points: Vec::new(),
+            selected_effect: None,
+            key_rows: Vec::new(),
+            key_picks: Vec::new(),
         }
     }
 }

@@ -148,16 +148,24 @@ impl Session {
         self.edit(|e| e.clip_library())
     }
 
+    /// The Library's tab, kept between runs.
     pub fn set_library_tab(&self, tab: LibraryTab) {
-        self.edit(|e| e.set_library_tab(tab));
+        self.with(|st| {
+            st.editor.set_library_tab(tab);
+            crate::settings_api::keep_settings(st);
+        });
     }
 
     pub fn set_library_search(&self, text: String) {
         self.edit(|e| e.set_library_search(&text));
     }
 
+    /// The Library's order, kept between runs.
     pub fn set_library_sort(&self, sort: SortOrder) {
-        self.edit(|e| e.set_library_sort(sort));
+        self.with(|st| {
+            st.editor.set_library_sort(sort);
+            crate::settings_api::keep_settings(st);
+        });
     }
 
     pub fn set_library_view(&self, view: ViewMode) {

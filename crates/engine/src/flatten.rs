@@ -80,6 +80,7 @@ fn bare_clip(fps: u32, layers: Vec<AnimationLayer>) -> Clip {
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),
+        exact_fps: None,
     }
 }
 

@@ -971,13 +971,13 @@ impl MemoryFacts {
 }
 
 /// An editor on `project`, its symbol frames on the GPU within the budget `memory` gives, those
-/// past it drawn on the processor within its own. (Drawing those ahead on a thread of their own,
-/// `Editor::set_symbols_drawn_ahead`, stays off until it keeps within a tablet's memory: on the
-/// big rig it held some 0.7 GB more than drawing them in turn.)
+/// past it drawn on the processor within its own, ahead of need on a thread of their own (see
+/// `editor::symbols_ahead`): the canvas never waits for them.
 fn editor_within(project: Project, memory: &MemoryFacts) -> Editor {
     let mut e = Editor::new(project);
     e.set_symbol_frames_budget(Some(memory.gpu_frames_budget()));
     e.set_symbol_processor_budget(memory.processor_frames_budget());
+    e.set_symbols_drawn_ahead(true);
     e
 }
 
@@ -1324,8 +1324,8 @@ impl Session {
     }
 
     /// Whether symbol layers past the GPU's budget are drawn ahead on a thread of their own, a
-    /// frame showing what is made meanwhile (off: the canvas draws them itself, as it does by
-    /// default): for measuring.
+    /// frame showing what is made meanwhile (as they are unless told otherwise; off: the canvas
+    /// draws them itself): for measuring.
     pub fn set_symbols_drawn_ahead(&self, on: bool) {
         self.edit(|e| e.set_symbols_drawn_ahead(on));
     }

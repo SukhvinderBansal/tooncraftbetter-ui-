@@ -121,6 +121,38 @@ pub use vector::OPEN_AREA;
 use vector::{VectorKind, VectorStroke};
 pub use warp_effect::{WarpAnswer, WarpPrompt};
 
+/// Empties drawing layer `l` of what is drawn on it, the picture and what it is drawn from alike,
+/// so that nothing cleared comes back when the picture is drawn again (the next stroke on a vector
+/// layer draws all its shapes again): a pixel layer's picture, a vector layer's shapes, a path
+/// layer's path and the keys of its points, a text layer's text. A symbol's picture is its clip's:
+/// left. Whether anything was there.
+fn clear_drawn(l: &mut tooncraft_engine::project::DrawingLayer) -> bool {
+    if l.is_symbol() {
+        return false;
+    }
+    if l.is_path() {
+        let Some(art) = l.path.as_mut().filter(|a| !a.is_empty()) else { return false };
+        art.shape.subpaths.clear();
+        art.corners.clear();
+        l.keyframes.channels.retain(|c| !tooncraft_engine::vector::path_layer::shapes_path(&c.id));
+        l.redraw();
+        return true;
+    }
+    if l.is_text() {
+        let Some(art) = l.text.as_mut().filter(|a| !a.is_empty()) else { return false };
+        art.text.clear();
+        l.redraw();
+        return true;
+    }
+    let mut had = !l.pixels.is_clear();
+    if let Some(art) = l.vector.as_mut() {
+        had |= !art.is_empty();
+        art.shapes.clear();
+    }
+    l.pixels.clear();
+    had
+}
+
 /// The tools of the left bar, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum Tool {
@@ -4259,39 +4291,15 @@ impl Editor {
         })
     }
 
-    /// Clears layer `index`'s picture; a group loses what is in it.
+    /// Clears layer `index` (see [`clear_drawn`]); a group loses what is in it.
     pub fn clear_drawing_layer(&mut self, index: usize) -> bool {
         let done = self.step(Step::LayerCleared, |e| {
             let Some(d) = e.current_drawing_mut() else { return false };
-            // a symbol's picture is its clip's
-            if d.layers.get(index).is_some_and(|l| l.is_symbol()) {
-                return false;
-            }
-            // a path layer loses its path and the keys of its points
-            if let Some(l) = d.layers.get_mut(index).filter(|l| l.is_path()) {
-                let Some(art) = l.path.as_mut().filter(|a| !a.is_empty()) else { return false };
-                art.shape.subpaths.clear();
-                art.corners.clear();
-                l.keyframes.channels.retain(|c| !tooncraft_engine::vector::path_layer::shapes_path(&c.id));
-                l.redraw();
-                return true;
-            }
-            // a text layer loses its text
-            if let Some(l) = d.layers.get_mut(index).filter(|l| l.is_text()) {
-                let Some(art) = l.text.as_mut().filter(|a| !a.is_empty()) else { return false };
-                art.text.clear();
-                l.redraw();
-                return true;
-            }
             if d.layers.get(index).is_some_and(|l| l.is_group()) {
                 let end = tooncraft_engine::groups::block_end(&d.layers, index);
                 return d.layers.drain(index + 1..end).count() > 0;
             }
-            d.layers.get_mut(index).is_some_and(|l| {
-                let had = !l.pixels.is_clear();
-                l.pixels.clear();
-                had
-            })
+            d.layers.get_mut(index).is_some_and(clear_drawn)
         });
         if done {
             self.drawing_layer = self.selected_drawing_layer();
@@ -4361,7 +4369,7 @@ impl Editor {
         self.edit_row(Step::OnionSkin, index, |r| std::mem::replace(&mut r.onion_skin, on) != on)
     }
 
-    /// Clears every drawing on the row (the drawings stay, empty).
+    /// Clears every drawing on the row (the drawings stay, empty; see [`clear_drawn`]).
     pub fn clear_layer(&mut self, index: usize) -> bool {
         self.edit_row(Step::RowCleared, index, |r| {
             if r.is_group() {
@@ -4369,8 +4377,7 @@ impl Editor {
             }
             let mut had = false;
             for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
-                had |= !l.pixels.is_clear();
-                l.pixels.clear();
+                had |= clear_drawn(l);
             }
             had
         })
@@ -5403,6 +5410,9 @@ fn ghost_layers<'a>(
 
 #[cfg(test)]
 mod brush_size_tests;
+
+#[cfg(test)]
+mod stock_brush_timing_tests;
 
 #[cfg(test)]
 mod tests {

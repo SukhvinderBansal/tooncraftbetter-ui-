@@ -57,6 +57,7 @@ import io.github.artcraftandroid.tooncraft.core.PanelMenuKind
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.badgeColours
 import io.github.artcraftandroid.tooncraft.core.editorSides
+import io.github.artcraftandroid.tooncraft.core.layerActionIcon
 import io.github.artcraftandroid.tooncraft.core.layerActionLabel
 import io.github.artcraftandroid.tooncraft.core.listIndent
 import io.github.artcraftandroid.tooncraft.core.panelMenu
@@ -197,14 +198,14 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
 
     addMenu?.let { _ ->
         val add = Bounds(left + z.panelAddX, top, z.button, z.button)
-        Menu(menuAt, PanelMenuKind.ADD, add, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }) { item ->
+        Menu(menuAt, PanelMenuKind.ADD, add, listOf(listOf(0 to "Layer", 1 to "Group")), onClose = { addMenu = null }, icon = { if (it == 0) Icon.LAYERS else Icon.ACTION_GROUP }) { item ->
             addMenu = null
             if (item == 0) s.addDrawingLayer() else s.addLayerGroup()
             vm.changed()
         }
     }
     pasteMenu?.let { at ->
-        Menu(menuAt, PanelMenuKind.PASTE, Bounds(at.x, at.y, 0f, 0f), listOf(listOf(0 to "Paste")), onClose = { pasteMenu = null }) { _ ->
+        Menu(menuAt, PanelMenuKind.PASTE, Bounds(at.x, at.y, 0f, 0f), listOf(listOf(0 to "Paste")), onClose = { pasteMenu = null }, icon = { Icon.ACTION_PASTE }) { _ ->
             pasteMenu = null
             s.pasteLayers()
             vm.changed()
@@ -219,7 +220,7 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
         // the plugins' rows after the app's own
         val groups: List<List<Pair<Any, String>>> = s.layerMenu(index.toUInt()).map { g -> g.map { it as Any to layerActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.LAYER)
         val row = Bounds(left, y - z.panelRow / 2f, z.panelWidth, z.panelRow)
-        Menu(menuAt, PanelMenuKind.LAYER, row, groups, onClose = { layerMenu = null }) { action ->
+        Menu(menuAt, PanelMenuKind.LAYER, row, groups, onClose = { layerMenu = null }, icon = { if (it is LayerAction) layerActionIcon(it) else Icon.SETTINGS_PLUGINS }) { action ->
             layerMenu = null
             if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
                 // run on the layer its menu is of
@@ -393,7 +394,7 @@ private class MenuPlace(val shift: Float, val screenW: Float, val screenH: Float
  * [groups] of items and their labels, separated by lines.
  */
 @Composable
-private fun <T> Menu(at: MenuPlace, kind: PanelMenuKind, source: Bounds, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, onPick: (T) -> Unit) {
+private fun <T> Menu(at: MenuPlace, kind: PanelMenuKind, source: Bounds, groups: List<List<Pair<T, String>>>, onClose: () -> Unit, icon: (T) -> Icon, onPick: (T) -> Unit) {
     val t = Look.theme
     val z = Look.sizes
     val rows = groups.sumOf { it.size }
@@ -436,10 +437,16 @@ private fun <T> Menu(at: MenuPlace, kind: PanelMenuKind, source: Bounds, groups:
         groups.forEachIndexed { g, items ->
             if (g > 0) Box(Modifier.padding(vertical = z.menuGap.dp).fillMaxWidth().height(1.dp).background(rgb(t.separator)))
             for ((item, text) in items) {
-                Box(
-                    Modifier.fillMaxWidth().height(z.menuRow.dp).clickable { onPick(item) }.padding(start = z.menuLabelX.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) { Label(text, 16.5f, rgb(t.menuLabel)) }
+                Box(Modifier.fillMaxWidth().height(z.menuRow.dp).clickable { onPick(item) }) {
+                    // its icon in its box before the label, as the editor menu's rows
+                    val side = z.editorMenuIcon
+                    Box(Modifier.offset((z.editorMenuIconX - side / 2f).dp, ((z.menuRow - side) / 2f).dp).size(side.dp)) {
+                        Canvas(Modifier.fillMaxSize()) { drawIcon(icon(item), rgb(t.menuLabel), rgb(t.background3)) }
+                    }
+                    Box(Modifier.fillMaxSize().padding(start = z.menuLabelX.dp), contentAlignment = Alignment.CenterStart) {
+                        Label(text, 16.5f, rgb(t.menuLabel))
+                    }
+                }
             }
         }
     }

@@ -514,6 +514,16 @@ pub enum Pick<A: Copy> {
 /// A menu's groups of rows, each a pick and its label.
 pub type MenuGroups<A> = Vec<Vec<(Pick<A>, String)>>;
 
+/// A menu row's icon: the app's own row's by `app`; a plugin's row, the Plugins icon.
+pub fn pick_icon<A: Copy>(
+    app: impl Fn(A) -> tooncraft_core::icons::Icon,
+) -> impl Fn(Pick<A>) -> tooncraft_core::icons::Icon {
+    move |pick| match pick {
+        Pick::App(a) => app(a),
+        Pick::Plugin(_) => tooncraft_core::icons::Icon::SettingsPlugins,
+    }
+}
+
 /// The app's menu `groups` (labelled by `label`) with the rows plugins put in `place` after them, a
 /// group of their own; and those rows, to run the one picked.
 pub fn with_plugin_rows<A: Copy>(

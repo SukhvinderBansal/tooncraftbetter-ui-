@@ -130,14 +130,21 @@ impl BrushTexture {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);
         let ni = n as i64;
-        let at = |i: i64, j: i64| -> f32 {
-            let (i, j) =
-                if wrap { (i.rem_euclid(ni), j.rem_euclid(ni)) } else { (i.clamp(0, ni - 1), j.clamp(0, ni - 1)) };
-            px.get((j * ni + i) as usize).map_or(0.0, |p| f32::from(*p) / 255.0)
+        // the two columns and rows read, repeated (a grain) or held at the edge (a shape): worked
+        // out once each, not for each of the four pixels (it is asked for every pixel of a stamp)
+        let pair = |k: i64| {
+            if wrap {
+                let a = k.rem_euclid(ni);
+                (a, if a + 1 == ni { 0 } else { a + 1 })
+            } else {
+                (k.clamp(0, ni - 1), (k + 1).clamp(0, ni - 1))
+            }
         };
-        let (i, j) = (x0 as i64, y0 as i64);
-        let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
-        let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+        let ((i0, i1), (j0, j1)) = (pair(x0 as i64), pair(y0 as i64));
+        let at = |i: i64, j: i64| px.get((j * ni + i) as usize).map_or(0.0, |p| f32::from(*p) / 255.0);
+        let (a, b, c, d) = (at(i0, j0), at(i1, j0), at(i0, j1), at(i1, j1));
+        let top = a + (b - a) * fx;
+        let bottom = c + (d - c) * fx;
         top + (bottom - top) * fy
     }
 }

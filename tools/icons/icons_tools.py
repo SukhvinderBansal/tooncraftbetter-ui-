@@ -64,6 +64,21 @@ def merge_down(w):
     return U(capsule((5, 3), (19, 3), w), arrow((12, 5.6), (12, 15.2), w, 4.8, 3.8), rbox(3, 17, 21, 21.5, 1.4))
 
 
+@icon('MergeAll', idea='three short arrows coming down side by side onto a solid slab')
+def merge_all(w):
+    arrows = [arrow((x, 3.5), (x, 14.6), w, 4.2, 3.0) for x in (5.5, 12, 18.5)]
+    return U(*arrows, rbox(3, 17, 21, 21.5, 1.4))
+
+
+@icon('ClearLayer', idea='a broom on the diagonal: a long handle, its fanned head sweeping at the bottom left')
+def clear_layer(w):
+    handle = capsule((20.5, 3.5), (11.6, 12.4), w)
+    # the head: a fan widening down to the left, its bristles cut apart at the end
+    head_ = poly([(12.6, 10.4), (14.4, 12.2), (9.8, 21.2), (2.8, 14.2)], 0.6)
+    gaps = U(*[capsule((a, b), (a - 2.6, b + 2.6), 0.9) for a, b in ((7.6, 13.2), (9.4, 15.0), (11.2, 16.8))])
+    return U(handle, cut(head_, gaps, gap=0.0))
+
+
 @icon('FilterNearest', idea='a checkerboard of hard square pixels, three by three')
 def filter_nearest(w):
     s = 6

@@ -59,6 +59,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasSurfaceView
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import androidx.compose.ui.input.pointer.PointerType
 import io.github.artcraftandroid.tooncraft.core.BarSliderLift
+import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.GuideMenu
 import io.github.artcraftandroid.tooncraft.core.barSliderFollow
 import io.github.artcraftandroid.tooncraft.core.barSliderGrip
@@ -68,12 +69,14 @@ import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Notice
 import io.github.artcraftandroid.tooncraft.core.noticeEase
 import io.github.artcraftandroid.tooncraft.core.RowAction
+import io.github.artcraftandroid.tooncraft.core.TimelineMenuKind
 import io.github.artcraftandroid.tooncraft.core.drawingActionLabel
 import io.github.artcraftandroid.tooncraft.core.editorMenu
 import io.github.artcraftandroid.tooncraft.core.editorMenuCard
 import io.github.artcraftandroid.tooncraft.core.wideBarWords
 import io.github.artcraftandroid.tooncraft.core.keyMenuActionLabel
 import io.github.artcraftandroid.tooncraft.core.keyRowActionLabel
+import io.github.artcraftandroid.tooncraft.core.rowActionIcon
 import io.github.artcraftandroid.tooncraft.core.rowActionLabel
 import io.github.artcraftandroid.tooncraft.core.rowAddLabel
 import io.github.artcraftandroid.tooncraft.core.Session
@@ -555,7 +558,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.COLOUR -> {}
             Popover.ADD_ROW_MENU -> {
                 val groups = s.rowAddMenu().map { g -> g.map { it to rowAddLabel(it) } }
-                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { item ->
+                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }, screenH = h) { item ->
                     popover = null
                     // Audio asks how: the Add Audio alert
                     when (item) {
@@ -572,7 +575,10 @@ fun EditorScreen(vm: CanvasViewModel) {
             Popover.ROW_MENU -> {
                 val row = tl.rows.firstOrNull { it.index.toInt() == menuRow }
                 val groups: List<List<Pair<Any, String>>> = s.rowMenu(menuRow.toUInt()).map { g -> g.map { it as Any to rowActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.ROW)
-                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
+                // right of the row's header (the anchor is its top middle)
+                val z = Look.sizes
+                val header = Bounds(anchor.x - z.layerColumn / 2f, anchor.y, z.layerColumn, z.timelineRow)
+                TimelineMenu(TimelineMenuKind.ROW, header, w, h, 230f, groups, onClose = { popover = null }, icon = { if (it is RowAction) rowActionIcon(it) else Icon.SETTINGS_PLUGINS }) { action ->
                     popover = null
                     if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
                         vm.plugins.runAction(action.key)
@@ -592,7 +598,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 if (groups.isEmpty()) {
                     popover = null
                 } else {
-                    MenuAbove(w, anchor.x, anchor.y, 250f, groups, onClose = { popover = null }) { action ->
+                    MenuAbove(w, anchor.x, anchor.y, 250f, groups, onClose = { popover = null }, screenH = h) { action ->
                         popover = null
                         s.keyRowAction(action)
                         vm.changed()
@@ -605,7 +611,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 if (groups.isEmpty()) {
                     popover = null
                 } else {
-                    MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
+                    MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }, screenH = h) { action ->
                         popover = null
                         s.keyMenuAction(action)
                         vm.changed()
@@ -614,7 +620,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             }
             Popover.DRAWING_MENU -> {
                 val groups: List<List<Pair<Any, String>>> = s.drawingMenu().map { g -> g.map { it as Any to drawingActionLabel(it) } } + pluginGroup(vm, io.github.artcraftandroid.tooncraft.core.PluginPlace.DRAWING)
-                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }) { action ->
+                MenuAbove(w, anchor.x, anchor.y, 230f, groups, onClose = { popover = null }, screenH = h) { action ->
                     popover = null
                     if (action is io.github.artcraftandroid.tooncraft.core.PluginAction) {
                         vm.plugins.runAction(action.key)
@@ -633,7 +639,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 if (words == null) {
                     popover = null
                 } else {
-                    MenuAbove(w, anchor.x, anchor.y, hierarchySizes().cellMenuWidth, listOf(listOf(Unit to words)), onClose = { popover = null }) {
+                    MenuAbove(w, anchor.x, anchor.y, hierarchySizes().cellMenuWidth, listOf(listOf(Unit to words)), onClose = { popover = null }, screenH = h) {
                         popover = Popover.HIERARCHY
                     }
                 }

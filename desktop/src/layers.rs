@@ -238,17 +238,24 @@ fn layer_row(
     if let Some(t) = layer_thumbnail(ui, session, state, i, layer, side) {
         crate::timeline::rounded_picture(p, thumb, &t, chrome::THUMB_RADIUS);
     }
-    // the type badge: its kind's glyph (the core's) on a disc tinted over the row
-    let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
-    let colours = chrome::badge_colours(crate::ui::light(), under);
-    p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(colours.disc));
-    let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
-    crate::icons::draw_on(p, r, layer.badge, c(colours.glyph), c(colours.disc));
+    // the type badge: its kind's glyph (the core's) on a disc tinted over the row; none on a layer
+    // of no kind yet, whose name comes closer
+    if !layer.untyped {
+        let badge = pos2(row.left() + chrome::LAYER_BADGE_X + shift + chrome::LAYER_BADGE / 2.0, row.center().y);
+        let colours = chrome::badge_colours(crate::ui::light(), under);
+        p.circle_filled(badge, chrome::LAYER_BADGE / 2.0, c(colours.disc));
+        let r = Rect::from_center_size(badge, vec2(chrome::LAYER_BADGE, chrome::LAYER_BADGE));
+        crate::icons::draw_on(p, r, layer.badge, c(colours.glyph), c(colours.disc));
+    }
     // the name, or a field while it is renamed
-    let name_at = pos2(row.left() + chrome::LAYER_NAME_X + shift, row.center().y);
+    let name_x = if layer.untyped { chrome::LAYER_NAME_X_BARE } else { chrome::LAYER_NAME_X };
+    let name_at = pos2(row.left() + name_x + shift, row.center().y);
     let renaming = live && state.renaming.as_ref().is_some_and(|(r, _)| *r == i);
     if renaming {
-        let field = Rect::from_min_size(name_at - vec2(0.0, 12.0), vec2(146.0 - shift - indent, 24.0));
+        let field = Rect::from_min_size(
+            name_at - vec2(0.0, 12.0),
+            vec2(146.0 + chrome::LAYER_NAME_X - name_x - shift - indent, 24.0),
+        );
         let mut typed = Typed::Going;
         if let Some((_, text)) = state.renaming.as_mut() {
             let edit = ui.put(field, egui::TextEdit::singleline(text).font(FontId::proportional(15.0)));

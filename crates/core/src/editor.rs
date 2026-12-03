@@ -571,6 +571,8 @@ pub struct DrawingLayerInfo {
     pub kind_label: String,
     /// The glyph on its type badge (see [`layer_badge`]).
     pub badge: crate::icons::Icon,
+    /// Of no kind yet (+ › Layer's, empty): no badge, "Layer" in the Properties panel, no cards.
+    pub untyped: bool,
 }
 
 /// A drawing layer's type badge: a vector group's folder holding a curve, a group's folder, a
@@ -1261,6 +1263,12 @@ impl Editor {
         );
         // a step taken: the shape kept for Edit Shape is no longer the last stroke's
         self.shape_edit = None;
+        // a layer of no kind yet that something was put on keeps the kind it took
+        if self.clip().is_some_and(|c| c.untyped_to_settle())
+            && let Some(c) = self.clip_mut()
+        {
+            c.settle_untyped();
+        }
         before.name = Some(name);
         before.held = before.project.pixel_bytes_beyond(&self.project);
         self.history.record(before);
@@ -2775,6 +2783,18 @@ impl Editor {
             }
             self.add_on_row(self.layer, drawing);
         }
+        // a layer of no kind yet takes a vector brush's in place: the stroke draws on it
+        if vector_brush && !self.vector_groups {
+            let k = self.drawing_layer;
+            if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(k))
+                && l.is_untyped()
+                && l.visible
+                && !l.locked
+            {
+                l.vector = Some(tooncraft_engine::vector::VectorArt::default());
+                l.untyped = false;
+            }
+        }
         let Some(d) = self.current_drawing_index() else { return false };
         let Some(drawing) = self.clip().and_then(|c| c.layers.get(self.layer)).and_then(|r| r.drawings.get(d)) else {
             return false;
@@ -4067,7 +4087,9 @@ impl Editor {
                     vector_group: d.is_vector_group(i),
                     collapsed: l.group.is_some_and(|g| g.collapsed),
                     depth: l.depth as u32,
+                    untyped: l.is_untyped(),
                     kind_label: match () {
+                        _ if l.is_untyped() => "Layer",
                         _ if l.is_group() => "Group Layer",
                         _ if l.is_vector() => "Vector Layer",
                         _ if l.is_symbol() => "Symbol Layer",
@@ -4090,6 +4112,17 @@ impl Editor {
     pub fn properties_blank(&self) -> bool {
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         row.holds_drawings() && !row.sound && !row.is_video() && row.drawing_at(self.frame).is_none()
+    }
+
+    /// Whether the Properties panel's layer tab shows no cards: the selected drawing layer is of
+    /// no kind yet (its tab reads "Layer"; no Effects, Blending or Transform card until something
+    /// is put on it).
+    pub fn properties_untyped(&self) -> bool {
+        !self.paper_selected()
+            && self
+                .current_drawing()
+                .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+                .is_some_and(|l| l.is_untyped())
     }
 
     pub fn property_tabs(&self) -> Vec<String> {
@@ -4180,7 +4213,8 @@ impl Editor {
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer();
-            let mut layer = e.project.new_drawing_layer(&name);
+            // of no kind yet: it takes the kind of what is first put on it
+            let mut layer = e.project.new_untyped_layer(&name);
             let Some(d) = e.current_drawing_mut() else { return false };
             let (place, depth) = groups::place_new(&d.layers, at);
             layer.depth = depth;
@@ -6323,15 +6357,32 @@ mod tests {
         assert!(e.add_drawing_layer());
         assert_eq!(names(&e), vec!["Layer 2", "Layer 1"]);
         assert!(e.drawing_layers()[0].selected);
-        // + › Layer makes a pixel layer, badged with the grid of pixels as the first one is
+        // + › Layer makes a layer of no kind yet: "Layer", no badge, no cards, Rasterize and no
+        // Clear or Lock Transparency in its menu (the first one is a pixel layer, badged)
         let new = &e.drawing_layers()[0];
-        assert_eq!((new.kind_label.as_str(), new.badge), ("Pixel Layer", crate::icons::Icon::BadgePixel));
+        assert_eq!((new.kind_label.as_str(), new.untyped), ("Layer", true));
         assert!(!new.text && !new.vector && !new.path);
+        assert!(!e.drawing_layers()[1].untyped);
         assert_eq!(e.drawing_layers()[1].badge, crate::icons::Icon::BadgePixel);
-        // strokes go on the selected layer
+        assert_eq!(e.property_tabs(), ["Layer", "Animation Layer"]);
+        assert!(e.properties_untyped());
+        assert!(e.can_rasterize_layer(0));
+        // strokes go on the selected layer, which takes the pixel brush's kind and keeps it
         scribble(&mut e);
         let d = &e.clip().unwrap().layers[0].drawings[0];
         assert!(!d.layers[0].pixels.is_clear() && d.layers[1].pixels.is_clear());
+        assert!(!d.layers[0].untyped);
+        let typed = &e.drawing_layers()[0];
+        assert_eq!(
+            (typed.kind_label.as_str(), typed.badge, typed.untyped),
+            ("Pixel Layer", crate::icons::Icon::BadgePixel, false)
+        );
+        assert!(!e.properties_untyped() && !e.can_rasterize_layer(0));
+        // undone, it is of no kind again; redone, a pixel layer
+        assert!(e.undo());
+        assert!(e.drawing_layers()[0].untyped);
+        assert!(e.redo());
+        assert!(!e.drawing_layers()[0].untyped);
         e.select_drawing_layer(1);
         scribble(&mut e);
         // another drawing has its own stack

@@ -280,15 +280,19 @@ private fun LayerRow(
             thumbs.get(s, i, layer, size.width.toInt())?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
         }
     }
-    // the type badge: its kind's glyph (the core's) on a disc tinted over the row
+    // the type badge: its kind's glyph (the core's) on a disc tinted over the row; none on a layer
+    // of no kind yet, whose name comes closer
     val badge = badgeColours(Look.light, ground)
-    At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawCircle(rgb(badge.disc))
-            drawIcon(layer.badge, rgb(badge.glyph), rgb(badge.disc))
+    if (!layer.untyped) {
+        At(z.layerBadgeX + shift, (z.panelRow - z.layerBadge) / 2f, z.layerBadge, z.layerBadge) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawCircle(rgb(badge.disc))
+                drawIcon(layer.badge, rgb(badge.glyph), rgb(badge.disc))
+            }
         }
     }
-    At(z.layerNameX + shift, 0f, 146f - shift, z.panelRow) {
+    val nameX = if (layer.untyped) z.layerNameXBare else z.layerNameX
+    At(nameX + shift, 0f, 146f + z.layerNameX - nameX - shift, z.panelRow) {
         if (live && renaming != null && renaming.first == i) {
             val focus = remember { FocusRequester() }
             var text by remember { mutableStateOf(renaming.second) }

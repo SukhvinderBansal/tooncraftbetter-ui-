@@ -549,6 +549,8 @@ pub const LAYER_THUMB_Y: f32 = 5.0;
 pub const LAYER_BADGE: f32 = 22.0;
 pub const LAYER_BADGE_X: f32 = 60.0;
 pub const LAYER_NAME_X: f32 = 89.0;
+/// A layer of no kind yet has no badge: its name sits 15 past the thumbnail (measured 69.5).
+pub const LAYER_NAME_X_BARE: f32 = LAYER_THUMB_X + LAYER_THUMB + 15.0;
 pub const LAYER_EYE_X: f32 = 248.0;
 pub const PANEL_ADD_X: f32 = 242.0;
 /// A row masked by the one under it (a Layers panel row or a timeline row): the arrow's column
@@ -1643,6 +1645,7 @@ pub struct ChromeSizes {
     pub notice_padding: f32,
     pub notice_text: f32,
     pub layer_name_x: f32,
+    pub layer_name_x_bare: f32,
     pub layer_eye_x: f32,
     /// A timeline row's eye, and a row marker's side.
     pub row_eye_x: f32,
@@ -1783,6 +1786,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         notice_padding: NOTICE_PADDING,
         notice_text: NOTICE_TEXT,
         layer_name_x: LAYER_NAME_X,
+        layer_name_x_bare: LAYER_NAME_X_BARE,
         layer_eye_x: LAYER_EYE_X,
         row_eye_x: ROW_EYE_X,
         marker: MARKER,

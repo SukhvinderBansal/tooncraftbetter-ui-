@@ -2177,6 +2177,12 @@ impl Session {
         self.edit(|e| e.properties_blank())
     }
 
+    /// Whether the Properties panel's layer tab shows no cards (the selected drawing layer is of
+    /// no kind yet).
+    pub fn properties_untyped(&self) -> bool {
+        self.edit(|e| e.properties_untyped())
+    }
+
     /// A notice to show over the canvas (each given once), such as a fill that found no closed
     /// area or the step an undo took back: shown whole for [`chrome::NOTICE_HOLD`], then faded
     /// out over its own time (see [`chrome::notice_alpha`]).
@@ -2320,7 +2326,9 @@ impl Session {
             let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
             // only a pixel layer's transparency can be locked
             let symbol = layer.as_ref().is_some_and(|l| l.symbol);
-            let alpha_lock = layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path).map(|l| l.alpha_lock);
+            let untyped = layer.as_ref().is_some_and(|l| l.untyped);
+            let alpha_lock =
+                layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path && !l.untyped).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
             let merges = Merges {
                 rasterize: e.can_rasterize_layer(i),
@@ -2329,7 +2337,16 @@ impl Session {
                 vector_layer: e.can_create_vector_layer(i),
                 vector_group: e.can_create_vector_group(i),
             };
-            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol)
+            let mut groups =
+                layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol);
+            // a layer of no kind yet holds nothing to clear
+            if untyped {
+                for g in &mut groups {
+                    g.retain(|a| *a != LayerAction::Clear);
+                }
+                groups.retain(|g| !g.is_empty());
+            }
+            groups
         })
     }
 

@@ -836,7 +836,8 @@ impl StrokeBuilder {
         }
         let random = self.random.clone();
         let shape = self.shape_at(to);
-        if !(shape.size - last >= GROWING_SHARE * self.size) {
+        let grown = shape.size - last;
+        if grown.is_nan() || grown < GROWING_SHARE * self.size {
             self.random = random;
             return Vec::new();
         }

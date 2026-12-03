@@ -145,15 +145,23 @@ impl Nested {
     /// The packed pictures it lays (and the frames in it lay) that aren't unpacked yet, each once,
     /// into `out`; each marked as drawn in the frame shown now (kept unpacked until the next).
     pub fn packed(&self, out: &mut Vec<Arc<Packed>>, seen: &mut HashSet<u64>) {
+        self.packed_marking(out, seen, true);
+    }
+
+    /// As [`Nested::packed`], those found marked as drawn now only with `mark` (a frame laid out
+    /// ahead of being shown leaves them to be let go of as any picture read).
+    pub fn packed_marking(&self, out: &mut Vec<Arc<Packed>>, seen: &mut HashSet<u64>, mark: bool) {
         if !seen.insert(self.key) {
             return;
         }
         for item in &self.items {
             for part in item.leaves() {
                 match &part.nested {
-                    Some(n) => n.packed(out, seen),
+                    Some(n) => n.packed_marking(out, seen, mark),
                     None => {
-                        part.pixels.mark_drawn();
+                        if mark {
+                            part.pixels.mark_drawn();
+                        }
                         if let Some(p) = part.pixels.packed_part().filter(|p| !p.is_unpacked())
                             && !out.iter().any(|q| Arc::ptr_eq(q, &p))
                         {

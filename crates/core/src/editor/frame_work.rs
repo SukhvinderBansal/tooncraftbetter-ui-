@@ -82,6 +82,8 @@ struct Pictures {
     effects: Option<(EffectCache, u32)>,
     context: Option<Vec<Entered>>,
     made_context: Option<Raster>,
+    /// The symbols' frames kept from drawing the context, taken from and kept in as it is drawn.
+    context_symbols: Option<SymbolPictures>,
 }
 
 impl FrameWork {
@@ -99,7 +101,7 @@ impl FrameWork {
     /// Makes the pictures: the slow part, with the session let go.
     pub(crate) fn run(&mut self) {
         if let Some(p) = self.pictures.as_mut() {
-            let Pictures { project, open, frame, canvas, symbols, effects, context, made_context } = p;
+            let Pictures { project, open, frame, canvas, symbols, effects, context, made_context, context_symbols } = p;
             if let Some(project) = project.as_mut() {
                 if let Some(pictures) = symbols.as_mut() {
                     project.make_symbols(0, *open, *frame, pictures);
@@ -109,8 +111,8 @@ impl FrameWork {
                 {
                     cache.update(clip, *frame, *cap, &project.file);
                 }
-                if let Some(entered) = context.as_ref() {
-                    *made_context = context_picture(project, entered, 0, *canvas);
+                if let (Some(entered), Some(kept)) = (context.as_ref(), context_symbols.as_mut()) {
+                    *made_context = context_picture(project, entered, 0, *canvas, kept);
                 }
             }
             // (let go of here, not while the session is held)
@@ -148,6 +150,8 @@ impl Editor {
     pub(crate) fn frame_work(&mut self) -> FrameWork {
         self.shape_flush();
         self.liquify_settle();
+        // symbols' frames drawn ahead since, in the copy the frame's pictures are made with
+        self.take_ahead();
         let place = (self.scene, self.open_symbol(), self.frame);
         // the last frame's pictures all there for the same (the view moved since, or nothing):
         // nothing to make, nor to copy the project for
@@ -169,11 +173,19 @@ impl Editor {
                 open: self.open_symbol(),
                 frame: self.frame,
                 canvas: self.canvas_size(),
-                symbols: symbols.then(|| self.symbol_pictures.clone()),
+                symbols: symbols.then(|| {
+                    let mut pictures = self.symbol_pictures.clone();
+                    // (the thread drew them and the frame still owes them: drawn here)
+                    if self.ahead_inline.take() == Some(((place.0, place.1), place.2)) {
+                        pictures.set_drawn_ahead(false);
+                    }
+                    pictures
+                }),
                 effects: effects
                     .then(|| (self.effects.clone(), tooncraft_engine::effects::render::cap(self.effect_quality))),
                 context: context.then(|| self.entered_clips().to_vec()),
                 made_context: None,
+                context_symbols: context.then(|| self.context_symbols()),
             });
         }
         work.liquify = self.liquify_work();
@@ -206,8 +218,13 @@ impl Editor {
             }
             if p.context.is_some() && kept.symbols == self.kept.symbols {
                 self.take_context(p.made_context);
+                if let Some(drawn) = p.context_symbols {
+                    self.take_context_symbols(drawn);
+                }
             }
         }
+        // symbols' frames drawn ahead since the work was taken
+        self.take_ahead();
         if let Some(w) = liquify.filter(|_| ours) {
             current &= self.liquify_take(w);
         }
@@ -216,6 +233,10 @@ impl Editor {
         }
         current &= frame == now && !self.liquify_stale() && !self.lift_stale() && !self.context_wanted();
         current &= self.project.show_kept_symbols(scene, open, frame, &mut self.symbol_pictures);
+        // symbol layers left showing what they showed: drawn on the thread drawing ahead (and the
+        // frames coming next while playing or resting), the frame drawn again as they come
+        let owed = self.want_ahead(frame);
+        current &= self.ahead_inline.is_none();
         // effects as made; hidden, their pictures put aside for when they show again (what nothing
         // has effects in needs none)
         let fx = self.effects_shown();
@@ -226,7 +247,7 @@ impl Editor {
         }
         // the next frame for the same needs nothing made
         let same = ours && shown == self.shown_revision && place == (scene, open, now);
-        self.pictures_current = (current && same).then_some((self.kept, self.shown_revision, place));
+        self.pictures_current = (current && same && !owed).then_some((self.kept, self.shown_revision, place));
         let this = &*self;
         (this.frame_layers_at(frame), current)
     }

@@ -254,4 +254,16 @@ mod tests {
         assert!(!e.plugin_write_pixels(id, 0, 0, 2, 1, &[1, 2, 3, 255]));
         assert!(!e.plugin_write_pixels(999_999, 0, 0, 1, 1, &[1, 2, 3, 255]));
     }
+
+    #[test]
+    fn undo_goes_by_without_its_notice_while_a_plugin_holds_it_hidden() {
+        use crate::app_values::{Held, UNDO_HIDDEN};
+        let mut e = Editor::new(Project::new("t", 64, 48, 24));
+        assert!(e.add_drawing() && e.add_drawing());
+        assert!(e.undo() && e.notice.is_some());
+        e.notice = None;
+        e.set_held(Held::new(vec![(UNDO_HIDDEN.into(), 1)]));
+        assert!(e.undo() && e.notice.is_none());
+        assert!(e.redo() && e.notice.is_none());
+    }
 }

@@ -49,6 +49,8 @@ pub(crate) const METHODS: &[&str] = &[
     "tool.get",
     "tool.set",
     "brushes.import",
+    "view.get",
+    "view.set",
 ];
 
 /// ToonCraft's side: the session plugins work on.
@@ -67,6 +69,7 @@ impl ToonApp {
         AppSide {
             artwork: Arc::clone(self) as Arc<dyn ArtworkAccess>,
             commands: Arc::clone(self) as Arc<dyn AppCommands>,
+            values: crate::app_values::VALUES,
         }
     }
 
@@ -278,6 +281,28 @@ impl ArtworkAccess for ToonApp {
                 Ok(json!({ "done": picked }))
             }
             "brushes.import" => brushes_import(state, args),
+            "view.get" => {
+                let turn = state.read(|st| st.editor.view().rotation()).ok_or_else(ApiError::no_document)?;
+                Ok(json!({ "turn": turn }))
+            }
+            "view.set" => {
+                let turn = opt_number(args, "turn")?;
+                if turn.is_some_and(|t| !t.is_finite()) {
+                    return Err(ApiError::bad("`turn` is radians"));
+                }
+                state
+                    .touch(|st| {
+                        if let Some(turn) = turn {
+                            let e = &mut st.editor;
+                            let vp = e.viewport();
+                            let middle = tooncraft_engine::geom::Vec2::new(vp.width / 2.0, vp.height / 2.0);
+                            let by = turn as f32 - e.view().rotation();
+                            e.gesture(middle, tooncraft_engine::geom::Vec2::ZERO, 1.0, by);
+                        }
+                    })
+                    .ok_or_else(ApiError::no_document)?;
+                Ok(json!({}))
+            }
             _ => Err(ApiError::unknown_method(method)),
         }
     }

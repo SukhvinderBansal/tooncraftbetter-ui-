@@ -91,11 +91,32 @@ pub(crate) trait AppCommands: Send + Sync {
     fn run(&self, by: Option<(&HostShared, &mut Step)>, name: &str, args: &Value) -> Answer;
 }
 
+/// What kind of value one of the app's features takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ValueKind {
+    /// On (1) or off (0).
+    Switch,
+    /// A whole number from the first to the second.
+    Whole(i64, i64),
+}
+
+/// A value of one of the app's own features a plugin may hold while it runs (`app.hold`): its key,
+/// its kind, the app's usual value, and what it is, in words.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AppValue {
+    pub(crate) key: &'static str,
+    pub(crate) kind: ValueKind,
+    pub(crate) usual: i64,
+    pub(crate) words: &'static str,
+}
+
 /// The app's capabilities a plugin's host is handed.
 #[derive(Clone)]
 pub(crate) struct AppSide {
     pub(crate) artwork: Arc<dyn ArtworkAccess>,
     pub(crate) commands: Arc<dyn AppCommands>,
+    /// The values of its own features plugins may hold.
+    pub(crate) values: &'static [AppValue],
 }
 
 impl std::fmt::Debug for AppSide {
@@ -201,7 +222,9 @@ mod tests {
     #[test]
     fn the_host_reaches_the_project_and_the_commands_only_through_the_apps_side() {
         let app = Arc::new(Counter::default());
-        let side = AppSide { artwork: app.clone(), commands: app.clone() };
+        const MOST: AppValue =
+            AppValue { key: "count.most", kind: ValueKind::Whole(1, 8), usual: 4, words: "The most." };
+        let side = AppSide { artwork: app.clone(), commands: app.clone(), values: &[MOST] };
         let shared = HostShared::new("jane.count".into(), "1.0.0".into(), None, Weak::new(), side);
         let mut state = HostState::bare(shared);
         assert_eq!(api::call(&mut state, "count.add", Value::Null).unwrap()["count"], 1);
@@ -218,5 +241,25 @@ mod tests {
         assert_eq!(ran.unwrap_err().code, "not_found");
         let bound = api::call(&mut state, "keys.bind", json!({ "key": "z", "ctrl": true, "command": "hello" }));
         assert!(bound.is_ok(), "{bound:?}");
+        // the app's own values: its table, held in their range and kind
+        let values = api::call(&mut state, "app.values", Value::Null).unwrap();
+        assert_eq!(
+            values,
+            json!([{ "key": "count.most", "words": "The most.", "kind": "whole", "least": 1, "most": 8, "usual": 4, "held": false }])
+        );
+        let hold = |state: &mut HostState, value: Value| {
+            api::call(state, "app.hold", json!({ "key": "count.most", "value": value }))
+        };
+        assert_eq!(hold(&mut state, json!(9)).unwrap_err().code, "bad_arguments");
+        assert_eq!(hold(&mut state, json!(true)).unwrap_err().code, "bad_arguments");
+        assert_eq!(
+            api::call(&mut state, "app.hold", json!({ "key": "count.least", "value": 1 })).unwrap_err().code,
+            "not_found"
+        );
+        assert!(hold(&mut state, json!(6)).is_ok());
+        assert_eq!(state.shared.registry().holds, [("count.most".to_owned(), 6)]);
+        assert_eq!(api::call(&mut state, "app.values", Value::Null).unwrap()[0]["held"], true);
+        assert_eq!(api::call(&mut state, "app.release", json!({ "key": "count.most" })).unwrap()["released"], true);
+        assert!(state.shared.registry().holds.is_empty());
     }
 }

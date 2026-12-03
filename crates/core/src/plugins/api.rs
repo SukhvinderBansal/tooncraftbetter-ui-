@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::caps::ValueKind;
 use super::host::{
     BrushEngine, Filter, HostShared, HostState, KeyBinding, MenuItem, OwnCommand, PluginEvent, ShownPanel,
 };
@@ -71,6 +72,8 @@ pub(crate) type Answer = Result<Value, ApiError>;
 pub(crate) struct Kept {
     pub settings: Map<String, Value>,
     pub storage: Map<String, Value>,
+    /// Its settings' rows as it last gave them (`ui.settings`): its card's while it is off.
+    pub rows: Vec<Value>,
 }
 
 /// The most bytes of all a plugin stores.
@@ -104,11 +107,20 @@ impl Kept {
         let read = store.and_then(|store| package::read_capped(&storage_path(store, id), MOST_KEPT * 2));
         let value: Value = read.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
         let part = |name: &str| value.get(name).and_then(Value::as_object).cloned().unwrap_or_default();
-        Kept { settings: part("settings"), storage: part("storage") }
+        let rows = value.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
+        Kept { settings: part("settings"), storage: part("storage"), rows }
     }
 
     fn bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&json!({ "settings": self.settings, "storage": self.storage })).unwrap_or_default()
+        let all = json!({ "settings": self.settings, "storage": self.storage, "rows": self.rows });
+        serde_json::to_vec(&all).unwrap_or_default()
+    }
+
+    /// Plugin `id`'s settings while it is off: as it last gave them, or before it first ran as its
+    /// manifest gives them (`given`), at the values kept.
+    pub(crate) fn settings_of(&self, id: &str, given: &[Value]) -> Vec<PluginSetting> {
+        let rows = if self.rows.is_empty() { given } else { &self.rows };
+        read_settings(rows, id, &self.settings).unwrap_or_default()
     }
 
     /// Kept whole in `store` for `id`; false if it couldn't be.
@@ -237,6 +249,19 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             "api": [package::API],
             "platform": std::env::consts::OS,
         })),
+        "app.values" => app_values(state),
+        "app.hold" => app_hold(state, &args),
+        "app.release" => {
+            let key = text(&args, "key")?;
+            let released = {
+                let mut registry = state.shared.registry();
+                let before = registry.holds.len();
+                registry.holds.retain(|(k, _)| k != key);
+                registry.holds.len() != before
+            };
+            mark(state);
+            Ok(json!({ "released": released }))
+        }
         "commands.list" => commands_list(state),
         "commands.run" => commands_run(state, &args),
         "commands.register" => commands_register(state, &args),
@@ -399,6 +424,9 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
 #[cfg(test)]
 pub(crate) const HOST_METHODS: &[&str] = &[
     "app.info",
+    "app.values",
+    "app.hold",
+    "app.release",
     "commands.list",
     "commands.run",
     "commands.register",
@@ -437,6 +465,65 @@ pub(crate) const HOST_METHODS: &[&str] = &[
 /// Something the interface shows changed: it is woken once the message is done.
 fn mark(state: &HostState) {
     state.shared.mark_dirty();
+}
+
+/// A held value as JSON: a switch's `true` or `false`, a whole number's number.
+fn value_json(kind: ValueKind, value: i64) -> Value {
+    match kind {
+        ValueKind::Switch => Value::Bool(value != 0),
+        ValueKind::Whole(..) => json!(value),
+    }
+}
+
+fn app_values(state: &HostState) -> Answer {
+    let counts = state.shared.plugins.upgrade().map(|p| p.held_now()).unwrap_or_default();
+    let mine = state.shared.registry().holds.clone();
+    let listed = state.shared.app.values.iter().map(|v| {
+        let mut out = json!({
+            "key": v.key, "words": v.words, "usual": value_json(v.kind, v.usual),
+            "held": mine.iter().any(|(k, _)| k == v.key),
+        });
+        if let Some(out) = out.as_object_mut() {
+            match v.kind {
+                ValueKind::Switch => {
+                    out.insert("kind".into(), json!("switch"));
+                }
+                ValueKind::Whole(least, most) => {
+                    out.insert("kind".into(), json!("whole"));
+                    out.insert("least".into(), json!(least));
+                    out.insert("most".into(), json!(most));
+                }
+            }
+            if let Some(value) = counts.get(v.key) {
+                out.insert("value".into(), value_json(v.kind, value));
+            }
+        }
+        out
+    });
+    Ok(Value::Array(listed.collect()))
+}
+
+fn app_hold(state: &HostState, args: &Value) -> Answer {
+    let key = text(args, "key")?;
+    let value = state.shared.app.values.iter().find(|v| v.key == key);
+    let value = value.ok_or_else(|| ApiError::not_found(format!("this app has no value `{key}`")))?;
+    let given = arg(args, "value");
+    let held = match value.kind {
+        ValueKind::Switch => {
+            i64::from(given.and_then(Value::as_bool).ok_or_else(|| ApiError::bad("`value` is true or false"))?)
+        }
+        ValueKind::Whole(least, most) => given
+            .and_then(Value::as_i64)
+            .filter(|v| (least..=most).contains(v))
+            .ok_or_else(|| ApiError::bad(format!("`value` is a whole number from {least} to {most}")))?,
+    };
+    {
+        let mut registry = state.shared.registry();
+        registry.holds.retain(|(k, _)| k != key);
+        registry.holds.push((key.to_owned(), held));
+    }
+    mark(state);
+    Ok(json!({}))
 }
 
 fn commands_list(state: &HostState) -> Answer {
@@ -625,6 +712,13 @@ fn ui_settings(state: &HostState, args: &Value) -> Answer {
     let kept = state.shared.kept.lock().map(|k| k.settings.clone()).unwrap_or_default();
     let settings = read_settings(rows, &state.shared.id, &kept)?;
     state.shared.registry().settings = settings;
+    // kept as given, for its card while it is off
+    if let Ok(mut kept) = state.shared.kept.lock()
+        && kept.rows != *rows
+    {
+        kept.rows.clone_from(rows);
+        kept.write(state.shared.store.as_deref(), &state.shared.id);
+    }
     mark(state);
     Ok(json!({}))
 }
@@ -775,6 +869,24 @@ pub(crate) fn set_setting(shared: &HostShared, key: &str, value: &Value) -> Opti
     }
     shared.post(json!({ "type": "setting", "key": short, "value": set }));
     Some(set)
+}
+
+/// Setting `key` of plugin `id`, which isn't running, set to `value` and kept for it (read as it
+/// starts): the value it took; none if it has no such setting.
+pub(crate) fn set_kept_setting(
+    store: Option<&Path>,
+    id: &str,
+    given: &[Value],
+    key: &str,
+    value: &Value,
+) -> Option<Value> {
+    let mut kept = Kept::read(store, id);
+    let mut setting = kept.settings_of(id, given).into_iter().find(|s| s.key() == key)?;
+    setting.set(value)?;
+    let set = setting.value();
+    let short = key.rsplit('.').next().unwrap_or_default().to_owned();
+    kept.settings.insert(short, set.clone());
+    kept.write(store, id).then_some(set)
 }
 
 fn storage_change(state: &HostState, method: &str, args: &Value) -> Answer {

@@ -508,8 +508,10 @@ impl Touches {
                     } else {
                         // a quick pinch in fits the canvas, upright; else a turn near square goes
                         // square; the canvas glides there
-                        let refit =
-                            self.settings.pinch_to_refocus && ev.time - g.started < QUICK_PINCH_TIME && g.shrank;
+                        let refit = self.settings.pinch_to_refocus
+                            && !e.held().on(crate::app_values::KEEP_FIT)
+                            && ev.time - g.started < QUICK_PINCH_TIME
+                            && g.shrank;
                         e.gesture_end(refit);
                         if refit {
                             outcome = Some(TouchOutcome::Refit);
@@ -662,7 +664,8 @@ impl Touches {
         } else if turn < -std::f32::consts::PI {
             turn += std::f32::consts::TAU;
         }
-        let turn = if self.settings.rotate_with_two_fingers { turn } else { 0.0 };
+        let keep_turn = e.held().on(crate::app_values::KEEP_TURN);
+        let turn = if self.settings.rotate_with_two_fingers && !keep_turn { turn } else { 0.0 };
         e.gesture(g.centre, centre - g.centre, scale, turn);
         g.scale *= scale;
         // a step of the pinch: how much it shrank the canvas
@@ -1297,5 +1300,66 @@ mod tests {
         t.handle(&mut e, big);
         t.handle(&mut e, PointerEvent { phase: Phase::Move, x: 105.0, time: 5.05, ..big });
         assert!(e.stroking());
+    }
+
+    #[test]
+    fn a_held_value_keeps_the_canvas_unturned_and_a_quick_pinch_from_fitting() {
+        use crate::app_values::{Held, KEEP_FIT, KEEP_TURN};
+        // two fingers turned half a radian: the canvas turns, unless a plugin holds its turn
+        let turned = |held: Held| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            e.set_held(held);
+            let r = 100.0;
+            touch(&mut t, &mut e, 1, Phase::Down, 150.0 - r, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Down, 150.0 + r, 100.0, 0.0);
+            let (s, c) = 0.5_f32.sin_cos();
+            touch(&mut t, &mut e, 1, Phase::Move, 150.0 - r * c, 100.0 - r * s, 0.5);
+            touch(&mut t, &mut e, 2, Phase::Move, 150.0 + r * c, 100.0 + r * s, 0.5);
+            e.view().rotation()
+        };
+        let free = turned(Held::default());
+        assert!((free - 0.5).abs() < 1e-3, "{free}");
+        let kept = turned(Held::new(vec![(KEEP_TURN.into(), 1)]));
+        assert!(kept.abs() < 1e-6, "{kept}");
+        // a quick pinch in fits the canvas, unless a plugin holds its size
+        let pinch = |held: Held| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            e.set_held(held);
+            e.gesture(Vec2::ZERO, Vec2::new(40.0, 0.0), 1.5, 0.0);
+            touch(&mut t, &mut e, 1, Phase::Down, 50.0, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Down, 250.0, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Move, 100.0, 100.0, 0.1);
+            let out = touch(&mut t, &mut e, 1, Phase::Up, 50.0, 100.0, 0.15);
+            touch(&mut t, &mut e, 2, Phase::Up, 100.0, 100.0, 0.2);
+            out
+        };
+        assert_eq!(pinch(Held::default()), Some(TouchOutcome::Refit));
+        assert_eq!(pinch(Held::new(vec![(KEEP_FIT.into(), 1)])), None);
+        // a turn near square goes square as near as a plugin holds it (0: never; 0.12 radians)
+        let lifted = |by: f32, held: Held| {
+            let (mut e, mut t) = (editor(), Touches::default());
+            e.set_held(held);
+            let r = 100.0;
+            let (s, c) = by.sin_cos();
+            touch(&mut t, &mut e, 1, Phase::Down, 150.0 - r, 100.0, 0.0);
+            touch(&mut t, &mut e, 2, Phase::Down, 150.0 + r, 100.0, 0.0);
+            touch(&mut t, &mut e, 1, Phase::Move, 150.0 - r * c, 100.0 - r * s, 0.5);
+            touch(&mut t, &mut e, 2, Phase::Move, 150.0 + r * c, 100.0 + r * s, 0.5);
+            touch(&mut t, &mut e, 1, Phase::Up, 150.0 - r * c, 100.0 - r * s, 0.6);
+            touch(&mut t, &mut e, 2, Phase::Up, 150.0 + r * c, 100.0 + r * s, 0.6);
+            e.tick(1.0);
+            e.tick(2.0);
+            e.view().rotation()
+        };
+        let within = |hundredths: i64| Held::new(vec![(crate::app_values::SQUARE_WITHIN.into(), hundredths)]);
+        assert!(lifted(0.05, Held::default()).abs() < 1e-5);
+        assert!((lifted(0.05, within(0)) - 0.05).abs() < 1e-4);
+        assert!(lifted(0.1, within(12)).abs() < 1e-5);
+        assert!((lifted(0.1, Held::default()) - 0.1).abs() < 1e-4);
+        // the usual, as the table gives it, is the app's own
+        assert_eq!(
+            Held::default().value(crate::app_values::SQUARE_WITHIN) as f32 / 100.0,
+            crate::editor::SQUARE_UP_WITHIN
+        );
     }
 }

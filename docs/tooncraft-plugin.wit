@@ -38,6 +38,8 @@ interface app {
     use types.{error};
 
     record info {
+        /// The app plugins run in: tooncraft.
+        app: string,
         version: string,
         api: list<u32>,
         /// android, ios, windows, macos or linux.
@@ -45,6 +47,23 @@ interface app {
     }
 
     info: func() -> result<info, error>;
+    /// Every value of the app's own features a plugin may hold (JSON: key, words, kind, least,
+    /// most, usual, held, value).
+    values: func() -> result<string, error>;
+    /// Holds `key` at `value` (JSON: true or false for a switch, a whole number in its range)
+    /// while it runs.
+    hold: func(key: string, value: string) -> result<_, error>;
+    /// Lets go of `key`: the app's usual comes back unless another plugin holds it.
+    release: func(key: string) -> result<bool, error>;
+}
+
+interface view {
+    use types.{error};
+
+    /// How far the canvas is turned on the screen, in radians.
+    get: func() -> result<f32, error>;
+    /// The canvas turned to `turn` radians.
+    set: func(turn: option<f32>) -> result<_, error>;
 }
 
 interface commands {
@@ -354,6 +373,7 @@ interface guest {
 
 world plugin {
     import app;
+    import view;
     import commands;
     import document;
     import rows;

@@ -19,7 +19,7 @@
 mod api;
 mod artwork;
 mod bundled;
-mod caps;
+pub(crate) mod caps;
 pub(crate) mod commands;
 mod host;
 mod package;
@@ -27,7 +27,7 @@ mod panel;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -244,7 +244,6 @@ const RESTRICTED_FILE: &str = "restricted";
 const LIVE_FILE: &str = "live";
 const ON_FILE: &str = "on.json";
 const ADDED_FILE: &str = "added";
-const IMPORTED_OVER_FILE: &str = "imported-over";
 
 /// One plugin kept, as the list has it.
 #[derive(Clone, Debug)]
@@ -259,8 +258,6 @@ struct Listed {
     files: Vec<Kept>,
     /// The ids of the plugins the app came with that it has added (removed, they stay removed).
     added: HashSet<String>,
-    /// The plugins the app comes with that someone imported a file of their own over.
-    imported_over: HashSet<String>,
     /// The plugins from outside the app someone has on, held off while Restricted mode is on.
     restricted_on: HashSet<String>,
 }
@@ -293,7 +290,9 @@ pub struct Plugins {
     store: Option<PathBuf>,
     /// The plugin files the app comes with, by name, and their ids.
     bundled: Vec<(String, Vec<u8>)>,
-    bundled_ids: Vec<String>,
+    /// The app's own file of each plugin it comes with, by id: what it holds ([`package::content_digest`]).
+    /// Restricted mode trusts a plugin by this alone.
+    shipped: HashMap<String, String>,
     /// The plugins running.
     hosts: Mutex<Vec<Arc<HostShared>>>,
     /// Those that stopped by themselves since the list was last read, and why.
@@ -316,6 +315,8 @@ pub struct Plugins {
     generation: AtomicU64,
     /// The look as last gathered, and the generation it was gathered at.
     look_cache: Mutex<(u64, PluginLook)>,
+    /// The values held as last gathered, and the generation they were gathered at.
+    held_cache: Mutex<(u64, crate::app_values::Held)>,
     me: Weak<Plugins>,
 }
 
@@ -385,8 +386,10 @@ impl Plugins {
         }
         let restricted = store.as_deref().and_then(read_restricted);
         let live = store.as_deref().map(|s| read_lines(&s.join(LIVE_FILE))).unwrap_or_default();
-        let bundled_ids =
-            bundled.iter().filter_map(|(_, b)| package::read_package(b).ok().map(|p| p.manifest.id)).collect();
+        let shipped = bundled
+            .iter()
+            .filter_map(|(_, b)| package::read_package(b).ok().map(|p| (p.manifest.id, p.manifest.digest)))
+            .collect();
         let plugins = Arc::new_cyclic(|me| {
             let app = artwork::ToonApp::new(me.clone());
             let side = app.side();
@@ -394,7 +397,7 @@ impl Plugins {
                 list: Mutex::new(Listed::default()),
                 store,
                 bundled: bundled.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect(),
-                bundled_ids,
+                shipped,
                 hosts: Mutex::new(Vec::new()),
                 stopped: Mutex::new(Vec::new()),
                 listening: AtomicU64::new(0),
@@ -408,6 +411,7 @@ impl Plugins {
                 watched: Mutex::new(Watched::default()),
                 generation: AtomicU64::new(1),
                 look_cache: Mutex::new((0, PluginLook::default())),
+                held_cache: Mutex::new((0, crate::app_values::Held::default())),
                 me: me.clone(),
             }
         });
@@ -451,53 +455,60 @@ impl Plugins {
             })
             .collect();
         list.added = read_lines(&store.join(ADDED_FILE)).into_iter().collect();
-        list.imported_over = read_lines(&store.join(IMPORTED_OVER_FILE)).into_iter().collect();
     }
 
-    /// Each plugin the app comes with, added the first time it comes with it (off), or taking the
-    /// place of an older copy of it (kept on or off, its settings kept). Written down as added
-    /// before it is, so one removed since stays removed.
+    /// Each plugin the app comes with, added the first time it comes with it: through the door an
+    /// import goes by, off, and from then on like any other plugin. One the folder holds older
+    /// takes the newer file, as an import of it would, kept on or off as it was, its settings kept.
+    /// Written down as added before it is, so one removed since stays removed.
     fn add_bundled(&self) {
         let Some(store) = self.store.clone() else { return };
-        for (name, bytes) in &self.bundled {
-            let package = match package::read_package(bytes) {
-                Ok(p) => p,
-                Err(refusal) => {
-                    log::warn!("{name}, which comes with the app, doesn't hold up: {refusal:?}");
-                    continue;
-                }
-            };
-            let id = package.manifest.id.clone();
+        let mut taking = Vec::new();
+        {
             let mut list = self.listed();
-            let here = list.files.iter().position(|p| p.manifest.id == id);
-            let fresh = !list.added.contains(&id);
-            let older = here
-                .and_then(|i| list.files.get(i))
-                .is_some_and(|p| package::version_is_older(&p.manifest.version, &package.manifest.version));
-            // someone's own file of it stays until the app's is newer
-            let theirs = list.imported_over.contains(&id);
-            if !(fresh || (older && !theirs)) {
-                continue;
-            }
-            list.added.insert(id.clone());
-            write_lines(&store.join(ADDED_FILE), &list.added);
-            if package::keep(&store, &package) {
-                let on = here.and_then(|i| list.files.get(i)).is_some_and(|p| p.on);
-                let kept = Kept { manifest: package.manifest, on, problem: None };
-                match here {
-                    Some(i) => {
-                        if let Some(slot) = list.files.get_mut(i) {
-                            *slot = kept;
-                        }
+            for (name, bytes) in &self.bundled {
+                let package = match package::read_package(bytes) {
+                    Ok(p) => p,
+                    Err(refusal) => {
+                        log::warn!("{name}, which comes with the app, doesn't hold up: {refusal:?}");
+                        continue;
                     }
-                    None => list.files.push(kept),
+                };
+                let id = package.manifest.id.clone();
+                let kept = list.files.iter().find(|p| p.manifest.id == id).map(|p| p.manifest.version.clone());
+                let noted = list.added.contains(&id);
+                let take = match &kept {
+                    // removed since it was added
+                    None => !noted,
+                    // taken again only if this one is newer
+                    Some(kept) => package::version_is_older(kept, &package.manifest.version),
+                };
+                list.added.insert(id.clone());
+                if take {
+                    taking.push((name.clone(), package, kept.is_none()));
                 }
-                list.imported_over.remove(&id);
-                write_lines(&store.join(IMPORTED_OVER_FILE), &list.imported_over);
+            }
+            write_lines(&store.join(ADDED_FILE), &list.added);
+        }
+        let mut failed = Vec::new();
+        for (name, package, new) in taking {
+            let id = package.manifest.id.clone();
+            // kept as any imported file is, by the same door
+            if let Err(refusal) = self.take_in(package, false) {
+                log::warn!("{name}, which comes with the app, couldn't be added: {refusal:?}");
+                if new {
+                    failed.push(id);
+                }
             }
         }
-        let mut list = self.listed();
-        list.files.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        // to be tried again on the next start
+        if !failed.is_empty() {
+            let mut list = self.listed();
+            for id in failed {
+                list.added.remove(&id);
+            }
+            write_lines(&store.join(ADDED_FILE), &list.added);
+        }
     }
 
     /// The list, with whatever stopped by itself since it was last read shown as stopped.
@@ -530,14 +541,17 @@ impl Plugins {
         }
     }
 
-    /// Whether plugin `id` is from outside the app: one it didn't come with, or one it did that
-    /// someone imported a file of their own over.
+    /// Whether plugin `id` is from outside the app: kept from any file but the app's own file of it,
+    /// known by what the file holds ([`package::content_digest`]) and nothing else, whatever its id
+    /// or where it came from.
     fn community(&self, list: &Listed, id: &str) -> bool {
-        !self.is_bundled_id(id) || list.imported_over.contains(id)
+        let kept = list.files.iter().find(|p| p.manifest.id == id).map(|p| p.manifest.digest.as_str());
+        !self.apps_own(id, kept)
     }
 
-    fn is_bundled_id(&self, id: &str) -> bool {
-        self.bundled_ids.iter().any(|b| b == id)
+    /// Whether a file of plugin `id` holding `digest` is the app's own file of it.
+    fn apps_own(&self, id: &str, digest: Option<&str>) -> bool {
+        matches!((self.shipped.get(id), digest), (Some(own), Some(digest)) if own == digest)
     }
 
     /// Starts every plugin on that may run now.
@@ -869,6 +883,29 @@ impl Plugins {
         look
     }
 
+    /// The values of the app's own features the plugins running hold (`app.hold`): when two hold
+    /// the same, the first by id counts.
+    pub(crate) fn held_now(&self) -> crate::app_values::Held {
+        let generation = self.generation.load(Ordering::Relaxed);
+        let mut cache = lock(&self.held_cache);
+        if cache.0 == generation {
+            return cache.1.clone();
+        }
+        let mut hosts = self.hosts();
+        hosts.sort_by(|a, b| a.id.cmp(&b.id));
+        let mut held: Vec<(String, i64)> = Vec::new();
+        for host in hosts {
+            for (key, value) in &host.registry().holds {
+                if !held.iter().any(|(k, _)| k == key) {
+                    held.push((key.clone(), *value));
+                }
+            }
+        }
+        let held = crate::app_values::Held::new(held);
+        *cache = (generation, held.clone());
+        held
+    }
+
     /// The card of `p`, as it is now.
     fn info(&self, list: &Listed, p: &Kept) -> PluginInfo {
         let m = &p.manifest;
@@ -908,6 +945,10 @@ impl Plugins {
             ));
             info.adds.extend(count(r.filters.len(), "filter", "filters"));
             info.adds.extend(count(r.keys.len(), "key", "keys"));
+            if !r.holds.is_empty() {
+                let keys: Vec<&str> = r.holds.iter().map(|(k, _)| k.as_str()).collect();
+                info.adds.push(format!("holds {}", keys.join(", ")));
+            }
             for e in &r.engines {
                 let endings: Vec<String> = e.accepts.iter().map(|a| format!(".{a}")).collect();
                 info.adds.push(format!("a brush engine for {} files", endings.join(", ")));
@@ -921,13 +962,17 @@ impl Plugins {
                     PluginEvent::ALL.into_iter().filter(|e| events & e.bit() != 0).map(PluginEvent::name).collect();
                 info.adds.push(format!("listens for {}", names.join(", ")));
             }
+        } else {
+            // off: its settings as it last gave them (or as its manifest does), at the values kept
+            info.settings = api::Kept::read(self.store.as_deref(), &m.id).settings_of(&m.id, &m.settings);
         }
         info
     }
 
     /// The import of `bytes` as `package`: kept, listed, its older copy stopped. The refusal if it
     /// couldn't be.
-    fn take_in(&self, package: package::Package, bytes: &[u8]) -> Result<String, package::Refusal> {
+    /// With `restart`, one that was running starts again as the new file.
+    fn take_in(&self, package: package::Package, restart: bool) -> Result<String, package::Refusal> {
         let store = self.store.clone().ok_or(package::Refusal::NotKept)?;
         let id = package.manifest.id.clone();
         {
@@ -938,25 +983,15 @@ impl Plugins {
                 return Err(package::Refusal::NewerInstalled);
             }
         }
-        // the app's own file of one it comes with is the app's again; anyone else's over it is not
-        let own = self.bundled.iter().any(|(_, b)| b.as_slice() == bytes);
         let was_on = self.listed().files.iter().any(|p| p.manifest.id == id && p.on);
         self.take_off(&id);
         if !package::keep(&store, &package) {
-            if was_on {
+            if was_on && restart {
                 self.start(&id);
             }
             return Err(package::Refusal::NotKept);
         }
         let mut list = self.listed();
-        if self.is_bundled_id(&id) {
-            if own {
-                list.imported_over.remove(&id);
-            } else {
-                list.imported_over.insert(id.clone());
-            }
-            write_lines(&store.join(IMPORTED_OVER_FILE), &list.imported_over);
-        }
         let kept = Kept { manifest: package.manifest, on: was_on, problem: None };
         match list.files.iter_mut().find(|p| p.manifest.id == id) {
             Some(slot) => *slot = kept,
@@ -967,7 +1002,7 @@ impl Plugins {
         }
         self.keep_on(&list);
         drop(list);
-        if was_on {
+        if was_on && restart {
             self.start(&id);
         }
         self.bump();
@@ -1044,7 +1079,7 @@ impl Plugins {
                     "Version {} by {} (as the plugin says; not checked). {FULL_ACCESS_SENTENCE}",
                     m.version, m.author
                 );
-                let outside = !self.bundled.iter().any(|(_, b)| *b == bytes);
+                let outside = !self.apps_own(&m.id, Some(&m.digest));
                 if outside && self.is_restricted() {
                     message.push_str(RESTRICTED_OFFER);
                 }
@@ -1060,7 +1095,7 @@ impl Plugins {
     /// went in; why not, if it didn't.
     pub fn install(&self, bytes: Vec<u8>) -> Option<String> {
         let started = std::time::Instant::now();
-        let outcome = package::read_package(&bytes).and_then(|package| self.take_in(package, &bytes));
+        let outcome = package::read_package(&bytes).and_then(|package| self.take_in(package, true));
         match outcome {
             Ok(id) => {
                 log::info!("a plugin was imported: {id} in {} ms", started.elapsed().as_millis());
@@ -1104,9 +1139,6 @@ impl Plugins {
         let mut list = self.listed();
         list.files.retain(|p| p.manifest.id != id);
         list.restricted_on.remove(&id);
-        if list.imported_over.remove(&id) {
-            write_lines(&store.join(IMPORTED_OVER_FILE), &list.imported_over);
-        }
         self.keep_on(&list);
         drop(list);
         self.bump();
@@ -1527,8 +1559,14 @@ impl Plugins {
     /// A setting kept under `key` set to `value`, kept and its plugin told.
     fn set_setting(&self, key: &str, value: &Value) -> Option<Value> {
         let id = key.rsplit_once('.').map(|(id, _)| id)?;
-        let host = self.host(id)?;
-        let set = api::set_setting(&host, key, value);
+        let set = match self.host(id) {
+            Some(host) => api::set_setting(&host, key, value),
+            // off: kept for it, read as it starts
+            None => {
+                let given = self.listed().files.iter().find(|p| p.manifest.id == id)?.manifest.settings.clone();
+                api::set_kept_setting(self.store.as_deref(), id, &given, key, value)
+            }
+        };
         self.bump();
         set
     }

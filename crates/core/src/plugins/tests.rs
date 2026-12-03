@@ -949,3 +949,149 @@ fn a_plugins_change_waits_for_the_stroke_being_drawn_to_end() {
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_apps_own_plugins_are_known_by_what_their_file_holds() {
+    let dir = store("content");
+    let code = module(START_AND_MESSAGE);
+    let m = manifest("jane.own", "1.0.0");
+    let own = package_of(&m, &code, &[("README.md", b"read me")]);
+    let bundled: Vec<(&str, &[u8])> = vec![("own", own.as_slice())];
+    let plugins = Plugins::kept_in(Some(dir.clone()), &bundled);
+    let card = |p: &Plugins| p.plugins().into_iter().find(|c| c.id == "jane.own").unwrap();
+    assert!(card(&plugins).bundled);
+    // the same files zipped again another way (another order, another date): still the app's own
+    let mut zip = ZipWriter::new(1_700_000_000);
+    zip.file("README.md", b"read me");
+    zip.file("plugin.wasm", &code);
+    zip.file("manifest.json", m.to_string().as_bytes());
+    let rezipped = zip.finish();
+    assert_ne!(rezipped, own);
+    assert!(!plugins.inspect(rezipped.clone()).message.contains("Restricted mode is on"));
+    assert_eq!(plugins.install(rezipped), None);
+    assert!(card(&plugins).bundled);
+    assert_eq!(plugins.set_on("jane.own".into(), true), None);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.own").is_some()));
+    // one file changed, the same id and version: from elsewhere, held by Restricted mode
+    let changed = package_of(&m, &code, &[("README.md", b"mine now")]);
+    assert!(plugins.inspect(changed.clone()).message.contains("Restricted mode is on"));
+    assert_eq!(plugins.install(changed), None);
+    assert!(!card(&plugins).bundled);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.own").is_none()));
+    // so across a start: what is kept is what counts
+    plugins.stop_all();
+    drop(plugins);
+    let again = Plugins::kept_in(Some(dir.clone()), &bundled);
+    assert!(!card(&again).bundled);
+    // the app's own file imported again is the app's own again
+    assert_eq!(again.install(own.clone()), None);
+    assert!(card(&again).bundled);
+    again.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_newer_copy_the_app_comes_with_takes_the_older_ones_place_as_an_import_would() {
+    let dir = store("bundled-newer");
+    let code = module(START_AND_MESSAGE);
+    let first = package_of(&manifest("jane.own", "1.0.0"), &code, &[]);
+    let plugins = Plugins::kept_in(Some(dir.clone()), &[("own", first.as_slice())]);
+    assert_eq!(plugins.set_on("jane.own".into(), true), None);
+    plugins.stop_all();
+    drop(plugins);
+    let newer = package_of(&manifest("jane.own", "1.1.0"), &code, &[]);
+    let plugins = Plugins::kept_in(Some(dir.clone()), &[("own", newer.as_slice())]);
+    let card = plugins.plugins().into_iter().find(|c| c.id == "jane.own").unwrap();
+    assert_eq!(card.version, "1.1.0");
+    assert!(card.on && card.bundled, "{card:?}");
+    assert!(dir.join("jane.own/1.1.0/files.json").is_file() && !dir.join("jane.own/1.0.0").exists());
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_show_and_are_kept_while_a_plugin_is_off() {
+    let (plugins, dir) = open("settings-off");
+    let mut m = manifest("jane.off", "1.0.0");
+    m["settings"] = json!([
+        { "type": "slider", "key": "size", "label": "Size", "least": 1, "most": 10, "value": 2 },
+        { "type": "switch", "key": "dots", "label": "Dots" }
+    ]);
+    let start = [Do::Call(
+        "ui.settings",
+        json!({ "rows": [{ "type": "slider", "key": "size", "label": "Grid Size", "least": 1, "most": 10, "value": 2 }] }),
+    )];
+    assert_eq!(plugins.install(package_of(&m, &scripted(&start, &[]), &[])), None);
+    let card = |p: &Plugins| p.plugins().into_iter().find(|c| c.id == "jane.off").unwrap();
+    // before it first runs: its manifest's
+    assert_eq!(card(&plugins).settings.len(), 2);
+    // set while it is off: kept, the value it took
+    assert_eq!(plugins.set_slider("jane.off.size".into(), 7.4), Some(7.0));
+    assert!(plugins.set_switch("jane.off.dots".into(), true));
+    assert!(!plugins.set_switch("jane.off.missing".into(), true));
+    let dots = PluginSetting::Switch { key: "jane.off.dots".into(), label: "Dots".into(), on: true };
+    assert!(card(&plugins).settings.contains(&dots));
+    // read as it starts
+    assert_eq!(plugins.set_on("jane.off".into(), true), None);
+    let given = |p: &Plugins| {
+        let settings = card(p).settings;
+        settings.len() == 1
+            && matches!(&settings[0], PluginSetting::Slider { label, value, .. } if label == "Grid Size" && *value == 7.0)
+    };
+    assert!(wait_for(Duration::from_secs(10), || given(&plugins)));
+    // off again: as it last gave them
+    assert_eq!(plugins.set_on("jane.off".into(), false), None);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.off").is_none()));
+    assert!(given(&plugins));
+    // a manifest's settings that don't hold up: refused
+    let mut bad = manifest("jane.bad", "1.0.0");
+    bad["settings"] = json!([{ "type": "dial", "key": "x", "label": "X" }]);
+    assert!(plugins.install(package_of(&bad, &module(START_AND_MESSAGE), &[])).is_some());
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_reads_and_sets_how_far_the_canvas_is_turned() {
+    let (plugins, session, dir) = running("view", "jane.view", &module(START_AND_MESSAGE));
+    let mut state = host::HostState::bare(plugins.host("jane.view").unwrap());
+    assert!(api::call(&mut state, "view.set", json!({ "turn": 0.5 })).is_ok());
+    let turn = api::call(&mut state, "view.get", Value::Null).unwrap()["turn"].as_f64().unwrap();
+    assert!((turn - 0.5).abs() < 1e-4, "{turn}");
+    assert!((session.shared.state.lock().editor.view().rotation() - 0.5).abs() < 1e-4);
+    assert_eq!(api::call(&mut state, "view.set", json!({ "turn": "far" })).unwrap_err().code, "bad_arguments");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_holds_the_apps_own_values_while_it_runs() {
+    use crate::app_values::{KEEP_FIT, KEEP_TURN, UNDO_HIDDEN};
+    let start = [
+        Do::Call("app.hold", json!({ "key": "gesture.keep_turn", "value": true })),
+        Do::Call("app.hold", json!({ "key": "notices.undo_hidden", "value": true })),
+    ];
+    let (plugins, session, dir) = running("hold", "jane.hold", &scripted(&start, &[]));
+    let held = |s: &Session| {
+        s.timeline();
+        s.shared.state.lock().editor.held().clone()
+    };
+    assert!(wait_for(Duration::from_secs(5), || held(&session).on(KEEP_TURN)));
+    assert!(held(&session).on(UNDO_HIDDEN) && !held(&session).on(KEEP_FIT));
+    let card = plugins.plugins().into_iter().find(|c| c.id == "jane.hold").unwrap();
+    assert!(card.adds.iter().any(|a| a == "holds gesture.keep_turn, notices.undo_hidden"), "{:?}", card.adds);
+    // listed with what counts
+    let mut state = host::HostState::bare(plugins.host("jane.hold").unwrap());
+    let values = api::call(&mut state, "app.values", Value::Null).unwrap();
+    let turn = values.as_array().unwrap().iter().find(|v| v["key"] == "gesture.keep_turn").unwrap().clone();
+    assert_eq!(
+        (&turn["held"], &turn["value"], &turn["usual"], &turn["kind"]),
+        (&json!(true), &json!(true), &json!(false), &json!("switch"))
+    );
+    // turned off: the app's usual comes back
+    assert_eq!(plugins.set_on("jane.hold".into(), false), None);
+    assert!(wait_for(Duration::from_secs(10), || !held(&session).on(KEEP_TURN)));
+    assert!(!held(&session).on(UNDO_HIDDEN));
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}

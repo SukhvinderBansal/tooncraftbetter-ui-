@@ -306,6 +306,8 @@ pub(crate) struct Registry {
     pub engines: Vec<BrushEngine>,
     pub keys: Vec<KeyBinding>,
     pub look: PluginLook,
+    /// The values of the app's own features it holds (`app.hold`), by key.
+    pub holds: Vec<(String, i64)>,
 }
 
 /// A timer a plugin set: when it is due, and how often after (none: once).

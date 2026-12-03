@@ -102,8 +102,13 @@ pub(crate) struct Manifest {
     pub author_url: Option<String>,
     pub repo: Option<String>,
     pub funding_url: Option<String>,
+    /// Its settings as `ui.settings` takes them (rows of switch, slider and colour): what its card
+    /// shows before it first runs.
+    pub settings: Vec<serde_json::Value>,
     /// Its files, as checked.
     pub files: Vec<Listed>,
+    /// What its file holds ([`content_digest`]): the app's own plugins are known by it alone.
+    pub digest: String,
 }
 
 /// A plugin file read and checked: its manifest, the manifest's text and every file it holds.
@@ -259,7 +264,46 @@ pub(crate) fn read_manifest(text: &[u8], files: Vec<Listed>) -> Result<Manifest,
     if api > API || version_parts(APP_VERSION).is_some_and(|app| needs > app) {
         return Err(Refusal::Newer);
     }
-    Ok(Manifest { id, name, version, min_app_version, api, author, description, author_url, repo, funding_url, files })
+    // its settings before it first runs, as the card would take them from `ui.settings`
+    let settings = match object.get("settings") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => rows.clone(),
+        Some(_) => return Err(Refusal::Described),
+    };
+    if super::api::read_settings(&settings, &id, &serde_json::Map::new()).is_err() {
+        return Err(Refusal::Described);
+    }
+    let digest = content_digest(text, &files);
+    Ok(Manifest {
+        id,
+        name,
+        version,
+        min_app_version,
+        api,
+        author,
+        description,
+        author_url,
+        repo,
+        funding_url,
+        settings,
+        files,
+        digest,
+    })
+}
+
+/// What a plugin's file holds, as one SHA-256: of its manifest's text and of the list of its other
+/// files the app makes (each path, size and SHA-256, in path order). The same for a file however it
+/// was zipped, and for the plugin kept from it.
+pub(crate) fn content_digest(manifest: &[u8], files: &[Listed]) -> String {
+    let mut listed: Vec<&Listed> = files.iter().collect();
+    listed.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut all = Vec::with_capacity(manifest.len() + 80 * listed.len());
+    all.extend_from_slice(format!("{}\n", manifest.len()).as_bytes());
+    all.extend_from_slice(manifest);
+    for f in listed {
+        all.extend_from_slice(format!("\n{}\n{}\n{}", f.path, f.size, f.sha256).as_bytes());
+    }
+    sha256(&all)
 }
 
 // ---- the file

@@ -941,6 +941,8 @@ pub struct Editor {
     strokes_kept: u64,
     /// The area round the canvas as a plugin colours it (none: the theme's).
     surround_override: Option<u32>,
+    /// The values of the app's own features plugins hold (`app.hold`).
+    held: crate::app_values::Held,
 }
 
 /// A timeline frame width kept within the timeline's least and most (a width that isn't one: the
@@ -1148,6 +1150,7 @@ impl Editor {
             plugin_step: None,
             strokes_kept: 0,
             surround_override: None,
+            held: crate::app_values::Held::default(),
         };
         e.fit();
         e
@@ -1546,6 +1549,9 @@ impl Editor {
     /// The notice an undo (or a redo) of the step `name` shows, for a moment shorter than other
     /// notices'.
     fn step_notice(&mut self, redo: bool, name: Option<Step>) {
+        if self.held.on(crate::app_values::UNDO_HIDDEN) {
+            return;
+        }
         self.notice = Some(Cow::Owned(step_name::notice(redo, name)));
         self.notice_fade = Some(crate::chrome::STEP_NOTICE_FADE);
     }
@@ -2516,6 +2522,17 @@ impl Editor {
         self.surround_override.unwrap_or(crate::chrome::theme_of(self.light).background0)
     }
 
+    /// The values of the app's own features plugins hold (`app.hold`), as the features read them.
+    pub(crate) fn held(&self) -> &crate::app_values::Held {
+        &self.held
+    }
+
+    pub(crate) fn set_held(&mut self, held: crate::app_values::Held) {
+        if self.held != held {
+            self.held = held;
+        }
+    }
+
     /// The area round the canvas in a colour a plugin set (`ui.look`); none, the theme's.
     pub(crate) fn set_surround_override(&mut self, colour: Option<u32>) {
         if self.surround_override != colour {
@@ -2592,7 +2609,9 @@ impl Editor {
         } else {
             let vp = self.viewport;
             let middle = Vec2::new(vp.width / 2.0, vp.height / 2.0);
-            if !self.view.square_up(middle, SQUARE_UP_WITHIN) {
+            // (as near as a plugin holds it, in hundredths of a radian)
+            let within = self.held.get(crate::app_values::SQUARE_WITHIN).map_or(SQUARE_UP_WITHIN, |v| v as f32 / 100.0);
+            if !self.view.square_up(middle, within) {
                 return;
             }
         }

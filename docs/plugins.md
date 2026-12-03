@@ -82,6 +82,7 @@ A `.tooncraft-plugin` file is a zip holding:
 | `description` | required | One sentence, at most 200 characters. |
 | `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
 | `repo` | optional | `owner/name` of its GitHub repository. |
+| `settings` | optional | Its settings as `ui.settings` takes them: what its card shows before it first runs. |
 
 A field the app doesn't know is passed over. Text is checked to show plainly: no control or
 invisible characters, nothing that reorders the words around it.
@@ -213,6 +214,7 @@ every method.
 | `brush.set { size?, strength? }` | |
 | `colour.get` / `colour.set { rgb }` | The colour, `0xRRGGBB`. |
 | `tool.get` / `tool.set { tool }` | `pointer`, `selection`, `brush`, `eraser`, `smudge`, `fill`, `pipette`, `text`, `path` (and `bone`, `mesh` where they can be picked). |
+| `view.get` / `view.set { turn? }` | How far the canvas is turned on the screen, in radians; turned to it. |
 
 ### Events
 
@@ -322,6 +324,30 @@ choice's or a colour's place, a button's 1. `ui.close_panel` closes it.
 `key` and a `label`, at most 32. The app keeps their values (in `storage.json`, across starts and
 updates) and tells each change as a `setting` message; `settings.get` gives them all.
 
+Its settings show on its card whether it runs or not: as it last gave them, or, before it first
+runs, as its manifest's optional `settings` field gives them (the same rows as `ui.settings`). A
+value set while it is off is kept for it, and read as it starts.
+
+### Values of the app's own features
+
+Some of the app's features have a value of their own, used the same way whoever sets it. A plugin
+may **hold** such a value while it runs: the feature uses the held value as it would its usual
+one, and the usual comes back when the plugin lets go or stops (turned off, removed, crashed). When
+two plugins hold the same value, the first by id counts. Keys are only ever added.
+
+| Method | |
+|---|---|
+| `app.values` | Every value a plugin may hold: `[{ "key", "words", "kind", "least"?, "most"?, "usual", "held", "value"? }]`; `kind` is `switch` or `whole`. |
+| `app.hold { key, value }` | Holds `key` at `value` (`true` or `false` for a switch, a whole number in its range). |
+| `app.release { key }` | Lets go of it. |
+
+| Key | Kind | The app's usual |
+|---|---|---|
+| `gesture.keep_turn` | switch | off: a two-finger gesture turns the canvas |
+| `gesture.keep_fit` | switch | off: a quick pinch in fits the canvas to the screen |
+| `notices.undo_hidden` | switch | off: undo and redo show their notice |
+| `gesture.square_within` | whole, 0–78 | 6: a canvas turned within 0.06 radians of square goes square as a gesture ends (hundredths of a radian) |
+
 ### Filters
 
 `filters.register { id, label, rows? }` adds a filter to the editor's menu (with "…" after it).
@@ -374,8 +400,10 @@ The safety is in who may install what, in the limits, and in recovering from a b
 
 - **Restricted mode** (the top of Settings › Plugins, on as the app is installed): only the plugins
   that come with the app run. Plugins from anywhere else can be imported but not turned on; their
-  cards say why. A file imported over one that comes with the app (its id, not the app's own file)
-  counts as from elsewhere until the app's own file is back. Turning it off asks first ("Plugins can
+  cards say why. The app's own plugins are known by their file alone: a SHA-256 of the manifest and
+  of every file in it, compared with the app's own file of that plugin. A file with the same id but
+  anything changed in it is from elsewhere; the app's own file imported again, however it was
+  zipped, is the app's own again. Turning it off asks first ("Plugins can
   do anything ToonCraft can do, including reading and changing your projects and using the internet.
   Only turn on plugins from people you trust."); turning it on stops every plugin from outside at
   once, keeping what each had set. Someone who already had imported plugins before it came in finds
@@ -453,8 +481,8 @@ functions are core functions of their own).
 
 Each folder of [`plugins/`](../plugins) is a plugin, packed by `python tools/pack_plugin.py --bundle`
 into `crates/core/bundled-plugins/` (with the SHA-256 of the sources it was built from, which the
-tests hold it to). The app adds each to the plugin folder the first time it comes with it, **off**,
-and from then on it is like any imported plugin: the same file format, checked, kept and run the same
+tests hold it to). The app adds each to the plugin folder the first time it comes with it, through the door an import
+goes by, **off**, and from then on it is like any imported plugin: the same file format, checked, kept and run the same
 way, removable (removed, it stays removed). A newer copy that comes with an update takes the place
 of the older one, keeping whether it was on and what it had set. The app holds no code for any one of
 them.

@@ -15,6 +15,7 @@
 uniffi::setup_scaffolding!();
 
 pub mod alert;
+mod app_values;
 pub mod appearance;
 pub mod applog;
 pub mod autosave;
@@ -1152,6 +1153,8 @@ impl Session {
             // the area round the canvas as a plugin colours it
             let surround = plugins.look_now().surround;
             st.editor.set_surround_override(surround);
+            // the app's own features' values plugins hold
+            st.editor.set_held(plugins.held_now());
         }
         let scrub = st.prefs.on(settings::Pref::ScrubbingAudio);
         let State { sound, editor, .. } = &mut *st;

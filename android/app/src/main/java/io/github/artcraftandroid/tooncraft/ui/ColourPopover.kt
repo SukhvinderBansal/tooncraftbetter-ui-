@@ -239,7 +239,14 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
             vm.changed()
         }
     }
-    // floating, the canvas round the panel takes its presses (the gizmo shows, not taking them)
+    // floating, the canvas round the panel takes its presses, the gizmo's too (the core hands
+    // them to it while the gradient tool stands in); a tap there on the selected middle handle
+    // brings its Delete
+    if (floating) LaunchedEffect(vm.version) {
+        val i = s.takeGradientDelete() ?: return@LaunchedEffect
+        val h = s.gradientGizmo()?.handles?.getOrNull(i.toInt()) ?: return@LaunchedEffect
+        stopMenu = i to inCard(Offset(h.x, h.y - GradientLook.g.gizmoHandle / 2f))
+    }
     if (!floating) Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to inCard(at) }, onClose = onClose))
     GradientGizmoLayer(s, vm)
     if (!floating) At(if (side.arrowRight) left + pw - 1f else left - 12f, anchorY - 13f, 13f, 26f) {

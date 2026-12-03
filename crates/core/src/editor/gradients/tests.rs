@@ -429,3 +429,47 @@ fn the_gradient_tool_stands_in_for_the_tool_while_the_picker_edits_a_gradient() 
     s.set_colour_picker_open(false);
     assert!(!s.tool_state().resting && s.path_gizmo().is_some());
 }
+
+#[test]
+fn while_the_gradient_tool_stands_in_the_canvas_hands_its_presses_to_the_gizmo() {
+    // (the picker floating beside the canvas: the canvas round it takes the presses)
+    let (mut e, id) = editor();
+    e.tap_tool(Tool::Path);
+    e.set_colour_picker_open(true);
+    assert!(e.set_colour_kind(ColourKind::Linear));
+    let layers = e.current_drawing().unwrap().layers.len();
+    let gz = e.gradient_gizmo().unwrap();
+    let (a, b) = (Vec2::new(gz.x0, gz.y0), Vec2::new(gz.x1, gz.y1));
+    // the end handle dragged: the end follows, and the path tool makes nothing
+    assert!(e.stroke_begin(b, 1.0));
+    e.stroke_to(b + Vec2::new(15.0, 0.0), 1.0);
+    e.stroke_to(b + Vec2::new(30.0, 0.0), 1.0);
+    e.stroke_end();
+    let (_, back) = e.path_to_screen(id).unwrap();
+    let g = fill(&e, id).gradient().unwrap();
+    assert!((g.end - back.apply(b + Vec2::new(30.0, 0.0))).length() < 1e-2, "{:?}", g.end);
+    assert_eq!(e.current_drawing().unwrap().layers.len(), layers);
+    // one undo step for the drag
+    assert!(e.undo());
+    assert!((fill(&e, id).gradient().unwrap().end - back.apply(b)).length() < 1e-2);
+    // a press off the gizmo: nothing at all
+    assert!(!e.stroke_begin(Vec2::new(290.0, 190.0), 1.0));
+    e.stroke_end();
+    assert_eq!(e.current_drawing().unwrap().layers.len(), layers);
+    // a tap on the line: a stop put in there; the selected middle handle tapped: its Delete due
+    assert!(e.stroke_begin((a + b) * 0.5 + Vec2::new(5.0, -5.0), 1.0));
+    e.stroke_end();
+    assert_eq!(fill(&e, id).gradient().unwrap().stops.len(), 3);
+    assert_eq!(e.take_gradient_delete(), None);
+    let m = e.gradient_gizmo().unwrap().handles[1];
+    assert!(e.stroke_begin(Vec2::new(m.x, m.y), 1.0));
+    assert!(!e.long_press_allowed(), "a handle held takes no pipette up");
+    e.stroke_end();
+    assert_eq!(e.take_gradient_delete(), Some(1));
+    assert_eq!(e.take_gradient_delete(), None);
+    // the picker closed: the gizmo takes no press from the canvas
+    e.set_colour_picker_open(false);
+    e.stroke_begin(b, 1.0);
+    assert!(!e.gradient_pressed());
+    e.stroke_end();
+}

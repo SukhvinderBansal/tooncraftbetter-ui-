@@ -394,6 +394,7 @@ impl Editor {
             self.picker_open = open;
             if !open {
                 self.gradient_press = None;
+                self.gradient_delete = None;
             }
             self.changed();
         }
@@ -534,6 +535,12 @@ impl Editor {
     /// Whether a press on the gizmo is being followed.
     pub fn gradient_pressed(&self) -> bool {
         self.gradient_press.is_some()
+    }
+
+    /// The stop whose Delete a press the canvas handed the gizmo made due (a tap on the selected
+    /// middle handle while the picker floats), taken: the interface offers it.
+    pub fn take_gradient_delete(&mut self) -> Option<u32> {
+        self.gradient_delete.take()
     }
 
     /// The colours a well shows for the slot that holds a gradient (its stops' colours with their

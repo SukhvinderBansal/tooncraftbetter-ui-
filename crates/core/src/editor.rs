@@ -908,10 +908,12 @@ pub struct Editor {
     effect_pick: Option<Id>,
     colour_target: Option<(effects::Well, f32)>,
     /// The gradient stop the picker edits, whether the colour picker is open (the gradient's
-    /// canvas gizmo shows only then) and a press on that gizmo.
+    /// canvas gizmo shows only then), a press on that gizmo and the stop whose Delete a press
+    /// the canvas handed it made due (for the interface to offer).
     gradient_stop: usize,
     picker_open: bool,
     gradient_press: Option<gradients::GizmoPress>,
+    gradient_delete: Option<u32>,
     /// The drawing guides' state beyond the project's (the Edit Guides page, a handle held, the
     /// stroke's hold).
     ge: guides::GuideEdit,
@@ -1183,6 +1185,7 @@ impl Editor {
             gradient_stop: 0,
             picker_open: false,
             gradient_press: None,
+            gradient_delete: None,
             ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
             crop: None,
@@ -2912,6 +2915,11 @@ impl Editor {
         if self.tool_resting {
             return false;
         }
+        // the gradient tool standing in (the picker floating beside the canvas): a press is its
+        // handles' or nothing
+        if self.gradient_tool_on() {
+            return self.gradient_press(at * (1.0 / self.viewport.density.max(1e-3)));
+        }
         // while it liquifies, the smudge tool's strokes are Liquify's
         self.liquify_settle();
         if self.tool == Tool::Smudge && self.liquify_active() {
@@ -3158,6 +3166,10 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
+        if self.gradient_pressed() {
+            self.gradient_move(at * (1.0 / self.viewport.density.max(1e-3)));
+            return;
+        }
         if self.crop_pressing() {
             self.crop_to(at);
             return;
@@ -3428,6 +3440,10 @@ impl Editor {
     }
 
     fn end_press(&mut self) {
+        if self.gradient_pressed() {
+            self.gradient_delete = self.gradient_release();
+            return;
+        }
         if self.crop_pressing() {
             self.crop_end();
             return;
@@ -3604,6 +3620,7 @@ impl Editor {
     }
 
     fn cancel_press(&mut self) {
+        self.gradient_cancel();
         self.crop_cancel();
         self.pipette_cancel();
         self.ge.assist = None;

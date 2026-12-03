@@ -1912,15 +1912,14 @@ impl Reader {
         let decoded = match self.textures.get(&shared.texture) {
             None => Err("missing picture"),
             Some(bytes) => {
-                // its size first: a damaged or crafted file could claim a huge one
-                let (w, h) = match bytes.get(6..10) {
-                    Some(&[a, b, c, d]) => (u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])),
-                    _ => (0, 0),
-                };
-                if usize::from(w) * usize::from(h) > MOST_PIXELS {
+                // its size first: a damaged or crafted file could claim a huge one (an old
+                // container that holds none is the size its record gives)
+                let record = (shared.w, shared.h);
+                let (w, h) = texture::header(bytes).map_or((0, 0), |head| head.size.unwrap_or(record));
+                if u64::from(w) * u64::from(h) > MOST_PIXELS as u64 {
                     Err("picture too large")
                 } else {
-                    texture::decode(bytes).ok_or("damaged picture")
+                    texture::decode_sized(bytes, Some(record)).map_err(|_| "damaged picture")
                 }
             }
         };

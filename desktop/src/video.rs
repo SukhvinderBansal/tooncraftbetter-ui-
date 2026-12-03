@@ -126,6 +126,17 @@ mod system {
         unsafe { writer.Finalize() }
     }
 
+    /// The least width and height a movie is handed to a GPU's encoder at: below it the system's own
+    /// encoder makes it. A GPU's encoder may take a smaller movie on and then make nothing of it
+    /// (NVIDIA's refuses under 146 × 50, so a 96 × 64 movie failed as it was finished whenever its
+    /// encoder came first), and a small movie is quick to encode on the processor.
+    const HARDWARE_FROM: u32 = 256;
+
+    /// Whether a `width` × `height` movie may go to a GPU's encoder (see [`HARDWARE_FROM`]).
+    pub(super) fn hardware_for(width: u32, height: u32) -> bool {
+        width >= HARDWARE_FROM && height >= HARDWARE_FROM
+    }
+
     pub struct Writer {
         writer: IMFSinkWriter,
         stream: u32,
@@ -149,7 +160,8 @@ mod system {
             let mut attributes = None;
             unsafe { MFCreateAttributes(&mut attributes, 1)? };
             if let Some(a) = &attributes {
-                unsafe { a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)? };
+                let hardware = u32::from(hardware_for(width, height));
+                unsafe { a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware)? };
             }
             let url = HSTRING::from(out.as_os_str());
             let writer = unsafe { MFCreateSinkWriterFromURL(&url, None, attributes.as_ref())? };
@@ -649,6 +661,20 @@ mod tests {
         let traks = bytes.windows(4).filter(|x| *x == b"trak").count();
         assert_eq!(traks, 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Movies too small for a GPU's encoder go to the system's own (NVIDIA's refuses under 146 × 50,
+    /// AMD's and Intel's have least sizes of their own); an export's usual sizes may go to a GPU's.
+    #[cfg(windows)]
+    #[test]
+    fn small_movies_are_encoded_on_the_processor() {
+        use super::system::hardware_for;
+        for (w, h) in [(64, 64), (96, 64), (145, 96), (4096, 64), (64, 3072), (255, 1080)] {
+            assert!(!hardware_for(w, h), "{w} x {h}");
+        }
+        for (w, h) in [(256, 256), (1280, 720), (1920, 1080), (3072, 3072), (4096, 2304)] {
+            assert!(hardware_for(w, h), "{w} x {h}");
+        }
     }
 
     #[test]

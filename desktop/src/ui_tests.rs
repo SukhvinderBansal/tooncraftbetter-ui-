@@ -752,6 +752,9 @@ fn with_the_path_tool_on_a_path_layer_the_colour_button_offers_its_gradients() {
     assert_eq!((fill.kind, fill.stops.len()), (ColourKind::Radial, 2));
     assert_eq!(state.popover, Some(Popover::Colour));
     assert_eq!(session.gradient_gizmo().map(|g| g.handles.len()), Some(2));
+    // the gradient tool stands in meanwhile: no tool shown chosen, no path points
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.tool_state().resting && session.path_gizmo().is_none());
 }
 
 #[test]

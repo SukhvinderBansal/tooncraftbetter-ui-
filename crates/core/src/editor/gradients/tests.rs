@@ -365,6 +365,8 @@ fn a_vector_drawing_made_a_vector_group_takes_a_gradient_fill_through_the_path_t
     assert!((g.start - Vec2::new(80.0, 50.0)).length() < 2.0, "{:?}", g.start);
     let gz = e.gradient_gizmo().unwrap();
     assert_eq!(gz.handles.len(), 2);
+    // the gradient tool stands in: the path's points don't show meanwhile
+    assert!(e.gradient_tool_on() && e.path_gizmo().is_none());
     // the end handle dragged out: the end follows
     let end = Vec2::new(gz.handles[1].x, gz.handles[1].y);
     assert!(e.gradient_press(end));
@@ -394,4 +396,36 @@ fn a_vector_drawing_made_a_vector_group_takes_a_gradient_fill_through_the_path_t
     e.set_colour_picker_open(false);
     assert!(e.gradient_gizmo().is_none());
     assert!(e.path_gizmo().is_some());
+}
+
+#[test]
+fn the_gradient_tool_stands_in_for_the_tool_while_the_picker_edits_a_gradient() {
+    let (mut e, _) = editor();
+    e.set_colour_picker_open(true);
+    // a solid colour: the transform tool's box shows and the tool bar shows it chosen
+    assert!(!e.gradient_tool_on());
+    assert!(e.transform_gizmo().is_some());
+    // Linear: the gradient tool stands in (no box), the tool in hand kept to come back
+    assert!(e.set_colour_kind(ColourKind::Linear));
+    assert!(e.gradient_tool_on());
+    assert!(e.transform_gizmo().is_none());
+    assert_eq!(e.tool(), Tool::Pointer);
+    // back to Solid: the transform tool's box again
+    assert!(e.set_colour_kind(ColourKind::Solid));
+    assert!(!e.gradient_tool_on() && e.transform_gizmo().is_some());
+    // a gradient with the picker closed: the tool in hand
+    assert!(e.set_colour_kind(ColourKind::Radial));
+    e.set_colour_picker_open(false);
+    assert!(!e.gradient_tool_on() && e.transform_gizmo().is_some());
+    // as the bars see it: no tool chosen while it stands in
+    let s = crate::Session::with_canvas(400, 300, 24);
+    s.add_shape(crate::ShapePreset::Hexagon);
+    s.tap_tool(Tool::Path);
+    s.set_colour_picker_open(true);
+    assert!(!s.tool_state().resting && s.path_gizmo().is_some());
+    assert!(s.set_colour_kind(ColourKind::Radial));
+    assert!(s.tool_state().resting && s.path_gizmo().is_none());
+    assert_eq!(s.tool_state().tool, Tool::Path);
+    s.set_colour_picker_open(false);
+    assert!(!s.tool_state().resting && s.path_gizmo().is_some());
 }

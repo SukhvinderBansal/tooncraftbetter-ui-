@@ -406,9 +406,18 @@ impl Editor {
         Some((to, to.inverse()?))
     }
 
+    /// Whether the gradient tool stands in for the tool in hand: the colour picker open on a
+    /// gradient (not with the pipette, not while playing). The tool bar then shows no tool
+    /// chosen and the top bar no options, and the tool's own handles (the path tool's points, the
+    /// transform tool's box) don't show; the tool comes back as the picker turns to Solid or
+    /// closes.
+    pub fn gradient_tool_on(&self) -> bool {
+        self.picker_open && self.tool != Tool::Pipette && !self.playing() && self.slot_gradient().is_some()
+    }
+
     /// Where the gizmo's handles are (screen pixels), with the slot and its gradient.
     fn gizmo_places(&self) -> Option<(PaintSlot, Gradient, Vec<Vec2>, Affine)> {
-        if !self.picker_open || self.tool == Tool::Pipette || self.playing() {
+        if !self.gradient_tool_on() {
             return None;
         }
         let (s, g) = self.slot_gradient()?;

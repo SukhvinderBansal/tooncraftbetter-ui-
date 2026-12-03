@@ -46,7 +46,9 @@ pub fn button(ui: &mut Ui, session: &Session, state: &mut UiState, r: Rect, labe
         c(under),
     );
     if let Some(y) = label_y {
-        ui.painter().text(pos2(r.center().x, y), Align2::CENTER_CENTER, "Liquify", medium(12.0), c(theme().foreground));
+        let looks = chrome::bar_looks(ui.ctx().content_rect().width());
+        let font = if looks.label_semibold { semibold(looks.label_size) } else { medium(looks.label_size) };
+        ui.painter().text(pos2(r.center().x, y), Align2::CENTER_CENTER, "Liquify", font, c(theme().foreground));
     }
     if response.clicked() {
         session.toggle_liquify();

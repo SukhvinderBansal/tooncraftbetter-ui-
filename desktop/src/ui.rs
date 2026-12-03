@@ -949,9 +949,11 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(theme().background2));
         fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(theme().background2));
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
+        let looks = chrome::bar_looks(bar.width());
+        let font = if looks.label_semibold { semibold(looks.label_size) } else { medium(looks.label_size) };
         for (r, text) in [(size, names[0]), (strength, names[1])] {
             let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
-            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(12.0), c(theme().foreground));
+            ui.painter().text(at, Align2::CENTER_CENTER, text, font.clone(), c(theme().foreground));
         }
         (size.translate(drop), strength.translate(drop))
     } else {
@@ -998,7 +1000,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             crate::shape_edit::button(ui, session, r);
         }
     }
-    let arrow = Rect::from_center_size(pos2(first_left - 21.0, bar.center().y), vec2(25.0, 38.0));
+    let arrow = Rect::from_center_size(
+        pos2(first_left - chrome::bar_looks(bar.width()).arrow_before, bar.center().y),
+        vec2(25.0, 38.0),
+    );
     let response = ui.interact(arrow, ui.scope_id().with("labels"), Sense::click());
     let p = ui.painter();
     if state.labels {
@@ -1025,24 +1030,24 @@ fn has_options(tool: Tool) -> bool {
 /// The places of the tool's two options on the top bar, right-aligned before the fullscreen
 /// button: the size and strength sliders, or the fill tool's Threshold slider and More.
 pub(crate) fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
-    let w = chrome::slider_width(bar.width());
+    let looks = chrome::bar_looks(bar.width());
+    let w = looks.slider_width;
     let right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
     if tool == Tool::Fill {
-        let more =
-            Rect::from_min_max(pos2(right - chrome::more_width(bar.width()), bar.top()), pos2(right, bar.bottom()));
-        let threshold_right = more.left() - chrome::MORE_GAP;
+        let more = Rect::from_min_max(pos2(right - looks.more_width, bar.top()), pos2(right, bar.bottom()));
+        let threshold_right = more.left() - looks.more_gap;
         let threshold = Rect::from_min_max(pos2(threshold_right - w, bar.top()), pos2(threshold_right, bar.bottom()));
         return (threshold, more);
     }
     let strength = Rect::from_min_max(pos2(right - w, bar.top()), pos2(right, bar.bottom()));
-    (strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0)), strength)
+    (strength.translate(vec2(-(w + looks.slider_gap), 0.0)), strength)
 }
 
 /// The tab the options (the first at `first_left`) and their labels drop into: from before the
 /// arrow to the right bar, a bar deeper.
 fn labels_tab(bar: Rect, first_left: f32) -> Rect {
     Rect::from_min_max(
-        pos2(first_left - 30.0, bar.top()),
+        pos2(first_left - chrome::bar_looks(bar.width()).tab_before, bar.top()),
         pos2(bar.right() - chrome::SIDE_BAR, bar.bottom() + chrome::LABELS_TAB),
     )
 }

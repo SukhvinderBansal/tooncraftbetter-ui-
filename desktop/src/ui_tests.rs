@@ -652,8 +652,10 @@ fn the_size_slider_shows_its_preview_while_held_and_keeps_it_after_a_tap_on_its_
     session.tap_tool(tooncraft_core::editor::Tool::Brush);
     let mut state = UiState::default();
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
-    // 1440 wide: Strength from 1165 to 1371, Size 212 before it; the knob's middle on the bar's
-    let (size_left, strength_left, width) = (953.0, 1165.0, 206.0);
+    // the two sliders where the wide bar lays them; the knob's middle on the bar's
+    let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, tooncraft_core::chrome::TOP_BAR));
+    let (size, strength) = ui::option_rects(bar, tooncraft_core::editor::Tool::Brush);
+    let (size_left, strength_left, width) = (size.left(), strength.left(), size.width());
     let before = session.tool_state();
     let knob = egui::pos2(size_left + bar_slider_knob_x(width, before.size), 25.0);
     // a quick still press on the knob: the preview opens and stays, the size as it was

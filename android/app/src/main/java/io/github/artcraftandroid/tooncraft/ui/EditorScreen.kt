@@ -86,8 +86,7 @@ import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
-import io.github.artcraftandroid.tooncraft.core.moreWidth
-import io.github.artcraftandroid.tooncraft.core.sliderWidth
+import io.github.artcraftandroid.tooncraft.core.barLooks
 import io.github.artcraftandroid.tooncraft.core.otherBarContent
 import io.github.artcraftandroid.tooncraft.core.scrollWithin
 import io.github.artcraftandroid.tooncraft.core.resetTimelineHeightLabel
@@ -813,12 +812,14 @@ private fun TopBar(
     }
     if (!tools.tool.hasOptions()) return
     val fill = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL
-    val sw = sliderWidth(w)
+    // narrow or wide (a screen wider than the reference's portrait): the core's sizes and gaps
+    val bl = remember(w) { barLooks(w) }
+    val sw = bl.sliderWidth
     val strengthRight = w - z.fullscreen - z.fullscreenInset - 23f
     // the fill tool's More sits where the strength slider ends, its Threshold slider before it
-    val moreW = moreWidth(w)
+    val moreW = bl.moreWidth
     val strengthLeft = if (fill) strengthRight - moreW else strengthRight - sw
-    val sizeLeft = if (fill) strengthLeft - z.moreGap - sw else strengthLeft - z.sliderGap - sw
+    val sizeLeft = if (fill) strengthLeft - bl.moreGap - sw else strengthLeft - bl.sliderGap - sw
     val names = if (fill) listOf("Threshold", "More") else listOf("Size", "Strength")
     val secondW = if (fill) moreW else sw
     val drop = if (labels) z.labelsSliderDrop else 0f
@@ -831,7 +832,7 @@ private fun TopBar(
         (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.BRUSH || tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.ERASER)
     val firstLeft = if (liquifyShown || editShapeShown) liquifyOptionLeft(w, w) else sizeLeft
     if (labels) {
-        val tabLeft = firstLeft - 30f
+        val tabLeft = firstLeft - bl.tabBefore
         Canvas(Modifier.offset((tabLeft - 10f).dp, 0.dp).size((w - z.sideBar - tabLeft + 10f).dp, (z.topBar + z.labelsTab).dp).blockTouches()) {
             val u = density
             val fill = rgb(t.background2)
@@ -852,8 +853,8 @@ private fun TopBar(
                 fill,
             )
         }
-        At(sizeLeft, z.labelsTextY - 10f, sw, 20f) { Label(names[0], 12f, rgb(t.foreground)) }
-        At(strengthLeft, z.labelsTextY - 10f, secondW, 20f) { Label(names[1], 12f, rgb(t.foreground)) }
+        At(sizeLeft, z.labelsTextY - 12f, sw, 24f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label(names[0], bl.labelSize, rgb(t.foreground), semibold = bl.labelSemibold) } }
+        At(strengthLeft, z.labelsTextY - 12f, secondW, 24f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label(names[1], bl.labelSize, rgb(t.foreground), semibold = bl.labelSemibold) } }
     }
     if (fill) {
         At(sizeLeft, drop, sw, z.topBar) {
@@ -892,7 +893,7 @@ private fun TopBar(
         if (liquifyShown) LiquifyButton(s, vm, w, drop, labels) {}
         if (editShapeShown) EditShapeButton(s, vm, w, drop)
     }
-    At(firstLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
+    At(firstLeft - bl.arrowBefore - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onLabels)) {
             val c = center
             val u = density

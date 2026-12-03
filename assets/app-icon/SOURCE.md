@@ -1,7 +1,8 @@
 # App icon
 
 The app icon is the narwhal: a white narwhal with a glowing rainbow tusk on a #141414 tile,
-drawn for ToonCraft by an artist from its community and given to the project as its icon. Its two
+drawn for ToonCraft by **drones14s** ([Instagram](https://www.instagram.com/drones14s/),
+[TikTok](https://www.tiktok.com/@drones.14s)) and given to the project as its icon. Its two
 pictures, `source/narwhal-tile.png` (the whole icon, square) and `source/narwhal-clear.png` (the
 narwhal alone on a clear ground, placed as on the tile), both 1024 px, were made from the artist's
 picture by taking out its flat ground. Every other file here and the Android launcher's layers

@@ -407,6 +407,48 @@ fn a_plugin_that_crashes_asks_too_much_memory_or_makes_no_sense_is_stopped() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The interface's utilities (the shared host's, with the app's picture decoder): a module that
+/// starts only if a packed text unpacks and a PNG decodes to its size through them runs.
+#[test]
+fn a_plugin_unpacks_and_decodes_pictures_through_the_apps_utilities() {
+    let (plugins, dir) = open("utilities");
+    let packed = miniz_oxide::deflate::compress_to_vec(b"tooncraft!", 6);
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let escaped = |bytes: &[u8]| bytes.iter().map(|b| format!("\\{b:02x}")).collect::<String>();
+    let text = format!(
+        r#"(module
+        (import "tooncraft@1" "inflate" (func $inflate (param i32 i32 i32) (result i32)))
+        (import "tooncraft@1" "decode_image" (func $decode (param i32 i32) (result i64)))
+        (import "tooncraft@1" "read_answer" (func $read (param i32) (result i32)))
+        (memory (export "memory") 2)
+        (data (i32.const 64) "{packed}")
+        (data (i32.const 1024) "{png}")
+        (func (export "tooncraft_alloc") (param i32) (result i32) (i32.const 16384))
+        (func (export "tooncraft_start") (result i32)
+            (if (i32.ne (call $inflate (i32.const 64) (i32.const {packed_len}) (i32.const 0)) (i32.const 10))
+                (then (return (i32.const 7))))
+            (drop (call $read (i32.const 8192)))
+            (if (i32.ne (i32.load8_u (i32.const 8201)) (i32.const 33)) (then (return (i32.const 7))))
+            (if (i64.ne (call $decode (i32.const 1024) (i32.const {png_len})) (i64.const 0x200000003))
+                (then (return (i32.const 7))))
+            (i32.const 0))
+        (func (export "tooncraft_message") (param i32 i32) (result i32) i32.const 0))"#,
+        packed = escaped(&packed),
+        packed_len = packed.len(),
+        png = escaped(&png),
+        png_len = png.len(),
+    );
+    let code = wat::parse_str(&text).unwrap();
+    assert_eq!(plugins.install(package_of(&manifest("jane.utilities", "1.0.0"), &code, &[])), None);
+    assert_eq!(plugins.set_on("jane.utilities".into(), true), None);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.utilities").is_some()));
+    assert_eq!(stopped_with(&plugins, "jane.utilities", Duration::from_millis(1500)), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn restricted_mode_refuses_plugins_from_outside_and_lets_the_apps_own_run() {
     let dir = store("restricted");

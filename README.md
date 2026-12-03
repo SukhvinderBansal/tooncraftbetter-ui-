@@ -211,7 +211,7 @@ No GitHub account is needed: pick the file for your device under Assets.
 | Windows on an ARM laptop | `tooncraft-<version>-windows-arm64.msi` | Or `…-windows-arm64-portable.zip`. Only for ARM laptops: any other PC says the app can't run. |
 | Linux PC | `tooncraft-<version>-linux-x86_64.AppImage` | Runs on any distro. Or the `.deb` for Debian-based distros, or the `.tar.gz`. |
 | Linux on ARM | `tooncraft-<version>-linux-aarch64.AppImage` | ARM boards and laptops. Also as `.deb` and `.tar.gz`. |
-| Mac | `tooncraft-<version>-macos-universal.dmg` | Apple silicon and Intel Macs, macOS 11 or newer. (Test builds from Actions give a `macos-arm64.zip` instead, for Apple silicon.) |
+| Mac | `tooncraft-<version>-macos-universal.dmg` | Apple silicon and Intel Macs, macOS 11 or newer. Test builds from Actions give the same signed `.dmg`. |
 
 `SHA256SUMS.txt` lists every file's checksum, if you'd like to check your download.
 

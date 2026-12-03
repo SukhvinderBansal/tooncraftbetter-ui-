@@ -558,11 +558,17 @@ impl StrokePaint {
         // same steps, the mask within a level), when the stroke has found it the quicker there (see
         // [`Chooser`]); the processor lays the rest (a hard-edged brush's stamps too: a pixel on its
         // threshold could fall either side), and any batch the GPU refuses
+        // (a brush engine's stroke stays here too: its stamps' own tips and flips and how they build
+        // up are the processor's alone)
+        let own = self.look.tips.is_empty()
+            && self.look.build == BuildUp::Capped
+            && ready.iter().all(|r| r.dab.flip == [false; 2]);
         let smooth = !self.every_pixel
             && !self.alone
             && self.look.anti_aliasing
             && self.colours.is_none()
-            && self.second.is_none();
+            && self.second.is_none()
+            && own;
         let reach = if smooth { tiles.iter().map(|t| t.reach(&ready)).sum::<usize>() } else { 0 };
         // (the work: what can still change, below which the processor lays the batch untimed)
         let work = (smooth && reach >= gpu_from()).then(stamper).flatten().map(|s| (open_work(&tiles, &ready), s));
@@ -1756,6 +1762,21 @@ mod tests {
         let dual = BrushSettings { dual: Some(Box::new(BrushSettings::new_brush())), ..BrushSettings::new_brush() };
         let small: Vec<Dab> = (0..6).map(|k| dab(300.0 + 4.0 * k as f32, 400.0, 20.0)).collect();
         let _ = (lay(&hard, &big), lay(&dual, &big), lay(&smooth, &small));
+        // nor a brush engine's stroke: its own tips, a build of its own, its stamps flipped
+        let tip = textures::import("test.gpu.tip", "Tip", TextureKind::Shape, 16, vec![255; 256]).unwrap();
+        let tips: &'static [&'static BrushTexture] = Box::leak(vec![tip].into_boxed_slice());
+        let engine = |change: &dyn Fn(StrokePaint) -> StrokePaint, dabs: &[Dab]| {
+            let paint = StrokePaint::new(&Raster::new(1200, 800), Rgba::BLACK, 1.0, &smooth, PaintMode::Paint);
+            let (mut paint, mut layer) = (change(paint), Raster::new(1200, 800));
+            for d in dabs.chunks(3) {
+                let r = paint.add_dabs(d);
+                paint.apply_changed(&mut layer, r);
+            }
+        };
+        let flipped: Vec<Dab> = big.iter().map(|d| Dab { flip: [true, false], ..*d }).collect();
+        engine(&|p| p.with_tips(tips, &[]), &big);
+        engine(&|p| p.building(BuildUp::Gradual, BuildUp::Capped), &big);
+        engine(&|p| p, &flipped);
         set_stamper(None);
         assert_eq!(seen.lock().map(|s| s.len()).unwrap_or_default(), before);
         // batches the GPU warmed up on (laid, its time holding the pictures' sending) aren't

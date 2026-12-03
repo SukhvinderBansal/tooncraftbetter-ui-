@@ -22,7 +22,7 @@ pub mod smoothing;
 pub mod stroke;
 pub mod textures;
 
-pub use stroke::{Dab, Sample, StrokeBuilder, dab_coverage, pressure_factor};
+pub use stroke::{Dab, Outside, OutsideEngine, Sample, StrokeBuilder, dab_coverage, pressure_factor};
 
 /// What a brush draws: pixels, or vector shapes or strokes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

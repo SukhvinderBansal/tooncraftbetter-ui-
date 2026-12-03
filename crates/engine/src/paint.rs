@@ -34,6 +34,9 @@ const MASK_LEN: usize = (TILE * TILE) as usize;
 pub(crate) struct Look {
     /// None for the exact round.
     shape: Option<&'static BrushTexture>,
+    /// A set of pictures of the stroke's own (a brush engine's tips), each stamp laying the one it
+    /// names: none, the shape alone.
+    tips: &'static [&'static BrushTexture],
     /// The round's own picture, which a smooth round stamp reads drawn at its size as other shapes
     /// are (its edge a pixel of that size in; none without anti-aliasing: the exact round).
     round: Option<&'static BrushTexture>,
@@ -60,6 +63,7 @@ impl Look {
         let grain = textures::find_or_default(&b.grain, TextureKind::Grain);
         Look {
             shape: (shape.id != crate::brush::ROUND_SHAPE).then_some(shape),
+            tips: &[],
             round: (shape.id == crate::brush::ROUND_SHAPE && b.anti_aliasing).then_some(shape),
             inverted: b.shape_inverted,
             flip_x: b.shape_flip_x,
@@ -74,6 +78,26 @@ impl Look {
             grain_blend: b.grain_blend_mode,
             depth: b.grain_depth.clamp(0.0, 1.0),
         }
+    }
+
+    /// The same look laying `tips` (a brush engine's pictures), each stamp the one it names (its
+    /// [`Dab::tip`], the last for one past them); none: its shape.
+    pub(crate) fn with_tips(self, tips: &'static [&'static BrushTexture]) -> Look {
+        Look { tips, ..self }
+    }
+
+    /// The picture `dab` is laid from: the one of the stroke's tips it names, else the shape (none
+    /// for the exact round).
+    fn shape_of(&self, dab: &Dab) -> Option<&'static BrushTexture> {
+        match self.tips.len() {
+            0 => self.shape,
+            n => self.tips.get(usize::from(dab.tip).min(n - 1)).copied(),
+        }
+    }
+
+    /// Whether any stamp is laid from a picture.
+    fn pictured(&self) -> bool {
+        self.shape.is_some() || !self.tips.is_empty()
     }
 
     /// The grain's value at (`x`, `y`) (pixels of the grain's own size from its origin): inverted
@@ -121,12 +145,12 @@ impl Look {
 
     /// Whether its stamps are the plain round (no picture, not inverted).
     pub(crate) fn is_round(&self) -> bool {
-        self.shape.is_none() && !self.inverted
+        !self.pictured() && !self.inverted
     }
 
     /// How far a stamp of `radius` can reach from its centre.
     pub(crate) fn reach(&self, radius: f32) -> f32 {
-        if self.shape.is_some() || self.inverted {
+        if self.pictured() || self.inverted {
             radius * std::f32::consts::SQRT_2
         } else if self.round.is_some() {
             // read between the drawn pixels, a round fades half of one past its edge
@@ -141,7 +165,7 @@ impl Look {
     /// pixel of its drawn size that `cell` fades past it; none for the exact round (it lays a disc,
     /// [`Look::reach`] holds it). See [`Ready::span`].
     fn square_reach(&self, radius: f32, cell: Option<&crate::brush::atlas::ShapeCell>) -> Option<f32> {
-        if self.shape.is_none() && cell.is_none() {
+        if !self.pictured() && cell.is_none() {
             return None;
         }
         let n = cell.map_or(0.0, |c| c.size() as f32);
@@ -154,7 +178,10 @@ impl Look {
     /// from [`ROUND_DRAWN_MOST`] across is worked out, its edge where the drawn one's would be).
     pub(crate) fn cell(&self, dab: &Dab) -> Option<std::sync::Arc<crate::brush::atlas::ShapeCell>> {
         let round = self.round.filter(|_| dab.radius * 2.0 < ROUND_DRAWN_MOST);
-        self.shape.or(round).filter(|_| self.anti_aliasing).and_then(|s| crate::brush::atlas::cell(s, dab.radius * 2.0))
+        self.shape_of(dab)
+            .or(round)
+            .filter(|_| self.anti_aliasing)
+            .and_then(|s| crate::brush::atlas::cell(s, dab.radius * 2.0))
     }
 
     /// The radius a round stamp's edge lies at: a smooth one's a pixel of its drawn size in, half
@@ -196,14 +223,14 @@ impl Look {
         let aspect = dab.aspect.clamp(1e-3, 1.0);
         let mut u = (dx * cos + dy * sin) / r;
         let mut v = (-dx * sin + dy * cos) / (r * aspect);
-        if self.flip_x {
+        if self.flip_x != dab.flip[0] {
             u = -u;
         }
-        if self.flip_y {
+        if self.flip_y != dab.flip[1] {
             v = -v;
         }
         let inside = u.abs() <= 1.0 && v.abs() <= 1.0;
-        let c = match self.shape {
+        let c = match self.shape_of(dab) {
             // the smooth round drawn at its size (squashed as other shapes are)
             None if cell.is_some() => cell.map_or(0.0, |c| c.sample((u + 1.0) / 2.0, (v + 1.0) / 2.0)),
             // squashed, the round's edge is measured across its short side
@@ -335,6 +362,25 @@ impl StrokePaint {
     /// Whether the stroke paints through the wet mix.
     pub fn is_wet(&self) -> bool {
         self.wet.is_some()
+    }
+
+    /// The same stroke laying `tips` (a brush engine's pictures) in place of its brush's shape, and
+    /// its second brush laying `second` in place of its own (none: as it is), each stamp the one it
+    /// names (see [`Dab::tip`]).
+    pub fn with_tips(
+        mut self,
+        tips: &'static [&'static BrushTexture],
+        second: &'static [&'static BrushTexture],
+    ) -> StrokePaint {
+        if !tips.is_empty() {
+            self.look = self.look.with_tips(tips);
+        }
+        if let Some((_, look, _)) = self.second.as_mut()
+            && !second.is_empty()
+        {
+            *look = look.with_tips(second);
+        }
+        self
     }
 
     /// The stroke on a layer whose transparency is locked: each pixel keeps its alpha and takes
@@ -1900,5 +1946,42 @@ mod tests {
         }
         // the middle moved within its pixel's reach lays the same pixels
         assert_eq!(laid(15.2, 14.9), at);
+    }
+
+    /// A stroke given a set of pictures of its own lays each stamp from the one it names (past the
+    /// last, the last), flipped as it says on top of the brush's own flips.
+    #[test]
+    fn a_stroke_given_tips_lays_each_stamp_from_the_one_it_names() {
+        let half =
+            |left: bool| -> Vec<u8> { (0..16 * 16).map(|i| if ((i % 16) < 8) == left { 255 } else { 0 }).collect() };
+        let left = textures::import("test.tips.left", "Left", TextureKind::Shape, 16, half(true)).unwrap();
+        let right = textures::import("test.tips.right", "Right", TextureKind::Shape, 16, half(false)).unwrap();
+        let tips: &'static [&'static BrushTexture] = Box::leak(vec![left, right].into_boxed_slice());
+        let laid = |dab: Dab| {
+            let mut target = Raster::new(40, 40);
+            let mut p = StrokePaint::new(&target, Rgba::BLACK, 1.0, &BrushSettings::new_brush(), PaintMode::Paint)
+                .with_tips(tips, &[]);
+            let r = p.add_dabs(&[dab]);
+            p.apply(&mut target, r);
+            let rgba = target.read_rect(target.bounds());
+            let a = |x: usize| rgba[(20 * 40 + x) * 4 + 3];
+            (a(14), a(25))
+        };
+        let at = Dab::round(20.0, 20.0, 10.0);
+        let (l, r) = laid(at);
+        assert!(l > 200 && r == 0, "the first: its left half ({l}, {r})");
+        let (l, r) = laid(Dab { tip: 1, ..at });
+        assert!(l == 0 && r > 200, "the second: its right half ({l}, {r})");
+        let (l, r) = laid(Dab { tip: 9, ..at });
+        assert!(l == 0 && r > 200, "past them, the last ({l}, {r})");
+        let (l, r) = laid(Dab { flip: [true, false], ..at });
+        assert!(l == 0 && r > 200, "the first mirrored across ({l}, {r})");
+        // without tips: the brush's own round
+        let mut target = Raster::new(40, 40);
+        let mut p = StrokePaint::new(&target, Rgba::BLACK, 1.0, &BrushSettings::new_brush(), PaintMode::Paint);
+        let r = p.add_dabs(&[Dab { tip: 1, ..at }]);
+        p.apply(&mut target, r);
+        let rgba = target.read_rect(target.bounds());
+        assert!(rgba[(20 * 40 + 14) * 4 + 3] > 200 && rgba[(20 * 40 + 25) * 4 + 3] > 200);
     }
 }

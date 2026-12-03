@@ -152,6 +152,11 @@ pub struct Dab {
     pub bleed: (f32, f32),
     /// A stamp of the second brush (the dual brush).
     pub second: bool,
+    /// Which of its stroke's pictures it lays: 0 the brush's shape; a stroke given a set of
+    /// pictures of its own (a brush engine's tips) picks one per stamp.
+    pub tip: u16,
+    /// Mirrored across and down, besides the brush's own flips.
+    pub flip: [bool; 2],
 }
 
 impl Dab {
@@ -173,6 +178,8 @@ impl Dab {
             gradation: 0.0,
             bleed: (0.0, 1.0),
             second: false,
+            tip: 0,
+            flip: [false; 2],
         }
     }
 
@@ -240,6 +247,32 @@ impl Random {
     }
 }
 
+/// Stamps made outside the app's own brush engine (a plugin's): handed the stroke's samples as the
+/// brush's smoothing settles them, in the layer's own pixels, it answers the stamps they lay.
+pub trait OutsideEngine: Send {
+    /// `samples` (in order): the stamps they lay.
+    fn add(&mut self, samples: &[Sample]) -> Vec<Dab>;
+    /// The stroke ends: its last stamps.
+    fn finish(&mut self) -> Vec<Dab>;
+}
+
+/// An outside engine a stroke lays its stamps by (shared: a stroke's copies, for its reach ahead,
+/// lay nothing of it).
+#[derive(Clone)]
+pub struct Outside(pub std::sync::Arc<std::sync::Mutex<dyn OutsideEngine>>);
+
+impl std::fmt::Debug for Outside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Outside")
+    }
+}
+
+impl Outside {
+    fn engine(&self) -> std::sync::MutexGuard<'_, dyn OutsideEngine + 'static> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// The colours colour dynamics mix between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colours {
@@ -293,6 +326,8 @@ pub struct StrokeBuilder {
     predicted: Vec<Sample>,
     /// Drawn with a finger: its times counted in coarser steps.
     finger: bool,
+    /// The engine that makes its stamps when the app's own doesn't (a plugin's brush engine).
+    outside: Option<Outside>,
 }
 
 impl StrokeBuilder {
@@ -334,7 +369,22 @@ impl StrokeBuilder {
             smudge: None,
             predicted: Vec::new(),
             finger: false,
+            outside: None,
         }
+    }
+
+    /// The same stroke with its stamps made by `engine` (a plugin's brush engine): it is handed the
+    /// samples as the brush's smoothing settles them and lays every stamp, its second brush's too
+    /// (so the brush's own second brush makes none).
+    pub fn with_engine(mut self, engine: Outside) -> StrokeBuilder {
+        self.outside = Some(engine);
+        self.second = None;
+        self
+    }
+
+    /// Whether an outside engine makes its stamps.
+    pub fn is_outside(&self) -> bool {
+        self.outside.is_some()
     }
 
     /// The same stroke drawn with a finger (`finger`): its speed read from times counted in steps
@@ -394,6 +444,9 @@ impl StrokeBuilder {
         if !s.is_finite() {
             return Vec::new();
         }
+        if let Some(outside) = self.outside.clone() {
+            return self.add_outside(&outside, s);
+        }
         // the second brush takes the pen as it comes, through its own smoothing
         let seconds = match self.second.as_mut() {
             Some(second) => second.add(s),
@@ -449,9 +502,37 @@ impl StrokeBuilder {
         self.perfect(dabs)
     }
 
+    /// A sample smoothed as the brush says and handed to the outside engine: the stamps it lays.
+    fn add_outside(&mut self, outside: &Outside, s: Sample) -> Vec<Dab> {
+        self.predicted.clear();
+        self.last_raw = Some(s);
+        let to = self.smoother.add(s);
+        let settled = if self.smoothed.is_some() { to } else { s };
+        self.smoothed = Some(settled);
+        self.path.push(settled.at());
+        outside.engine().add(&[settled])
+    }
+
     /// The stroke ends: the smoothed pen catches up with the last sample along a curve, if the
     /// brush does (the second brush's along its own), and a stamp Pixel Perfect held back is laid.
     pub fn finish(&mut self) -> Vec<Dab> {
+        if let Some(outside) = self.outside.clone() {
+            let mut caught = Vec::new();
+            if self.brush.catch_up
+                && let (Some(from), Some(pen)) = (self.smoothed, self.last_raw)
+                && from.at().distance(pen.at()) > 1e-3
+            {
+                caught = self.smoother.catch_up(pen);
+                if let Some(last) = caught.last() {
+                    self.smoothed = Some(*last);
+                }
+                self.path.extend(caught.iter().map(|s| s.at()));
+            }
+            let mut engine = outside.engine();
+            let mut out = if caught.is_empty() { Vec::new() } else { engine.add(&caught) };
+            out.extend(engine.finish());
+            return out;
+        }
         let mut out = Vec::new();
         if self.brush.catch_up
             && let (Some(mut from), Some(pen)) = (self.smoothed, self.last_raw)
@@ -492,6 +573,10 @@ impl StrokeBuilder {
     /// brush of a dual brush by its own). It changes nothing of the stroke.
     pub fn tail(&mut self) -> Vec<Dab> {
         let mut out = Vec::new();
+        // an outside engine's stamps are its own to lay: none shown ahead
+        if self.outside.is_some() {
+            return out;
+        }
         let guessed = !self.predicted.is_empty();
         if self.brush.catch_up
             && !self.brush.show_gap
@@ -769,6 +854,8 @@ impl StrokeBuilder {
             gradation,
             bleed,
             second: false,
+            tip: 0,
+            flip: [false; 2],
         }
     }
 
@@ -836,7 +923,9 @@ impl StrokeBuilder {
         }
         let random = self.random.clone();
         let shape = self.shape_at(to);
-        if !(shape.size - last >= GROWING_SHARE * self.size) {
+        // (grown by less, or not a number: none)
+        let grown = (shape.size - last).partial_cmp(&(GROWING_SHARE * self.size));
+        if !matches!(grown, Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) {
             self.random = random;
             return Vec::new();
         }
@@ -1623,5 +1712,49 @@ mod tests {
         let mut s = StrokeBuilder::new(&brush(|_| {}), 20.0, INK, 1).smudging(0.5);
         let d = s.add(Sample::new(0.0, 0.0, 1.0))[0];
         assert!((d.wet - 0.4).abs() < 1e-6 && d.attack == 0.0);
+    }
+
+    /// An engine outside the app: each sample it is handed laid as one stamp there, and two more as
+    /// the stroke ends; what it was handed kept.
+    struct Echo(std::sync::Arc<std::sync::Mutex<Vec<Sample>>>);
+
+    impl OutsideEngine for Echo {
+        fn add(&mut self, samples: &[Sample]) -> Vec<Dab> {
+            self.0.lock().unwrap().extend_from_slice(samples);
+            samples.iter().map(|s| Dab { tip: 2, ..Dab::round(s.x, s.y, 3.0) }).collect()
+        }
+
+        fn finish(&mut self) -> Vec<Dab> {
+            vec![Dab::round(-1.0, -1.0, 1.0); 2]
+        }
+    }
+
+    #[test]
+    fn an_outside_engine_lays_every_stamp_from_the_samples_the_smoothing_settles() {
+        let handed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let outside = Outside(std::sync::Arc::new(std::sync::Mutex::new(Echo(std::sync::Arc::clone(&handed)))));
+        // a dual brush's second brush lays nothing of its own then: the engine lays both
+        let b = brush(|b| {
+            b.smoothing = 0.5;
+            b.dual = Some(Box::new(BrushSettings::new_brush()));
+        });
+        let mut s = StrokeBuilder::new(&b, 20.0, INK, 1).with_engine(outside);
+        assert!(s.is_outside());
+        let mut dabs = Vec::new();
+        for x in 0..10 {
+            dabs.extend(s.add(Sample::new(x as f32 * 10.0, 0.0, 1.0)));
+        }
+        // no reach ahead shown: the engine's stamps are its own to lay
+        s.predict(&[Sample::new(200.0, 0.0, 1.0)]);
+        assert!(s.tail().is_empty());
+        dabs.extend(s.finish());
+        let handed = handed.lock().unwrap().clone();
+        // the first as it came, the rest smoothed (behind the pen), then caught up to where it lifted
+        assert_eq!((handed[0].x, handed[0].y), (0.0, 0.0));
+        assert!(handed[3].x < 30.0, "{}", handed[3].x);
+        assert!((handed.last().unwrap().x - 90.0).abs() < 1e-3, "{:?}", handed.last());
+        assert_eq!(dabs.len(), handed.len() + 2);
+        assert!(dabs.iter().take(handed.len()).all(|d| d.tip == 2 && !d.second));
+        assert_eq!(s.path().len(), handed.len());
     }
 }

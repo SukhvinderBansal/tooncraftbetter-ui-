@@ -40,6 +40,13 @@ impl Smudge {
         }
     }
 
+    /// The same smudge laying `tips` (a brush engine's pictures) in place of its brush's shape,
+    /// each stamp the one it names.
+    pub fn with_tips(mut self, tips: &'static [&'static crate::brush::textures::BrushTexture]) -> Smudge {
+        self.look = self.look.with_tips(tips);
+        self
+    }
+
     /// The smudge on a layer whose transparency is locked: colours move, alpha stays.
     pub fn keeping_alpha(mut self) -> Smudge {
         self.keep_alpha = true;

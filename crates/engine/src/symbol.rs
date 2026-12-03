@@ -132,17 +132,23 @@ pub fn fill_picture(colour: Rgba) -> Raster {
     r
 }
 
-/// `pixels` laid over a picture of its size filled with `paper`'s colour (a [`fill_picture`]):
-/// what a symbol layer's own effects run over while its clip's paper fills everything round it
-/// (the effects then work on the paper too, within the layer's picture).
+/// `pixels` laid over `paper`'s colour (a [`fill_picture`]) filling the box round what it shows
+/// (its content's bounds): what a symbol layer's own effects run over while its clip's paper fills
+/// everything round it (the effects then work on the paper too, there alone: outside that box
+/// the symbol's effects show no paper).
 pub fn over_paper(pixels: &Raster, paper: &Raster) -> Raster {
     use crate::raster::TILE;
     let colour = paper.pixel(1, 1);
+    let mut out = Raster::new(pixels.width(), pixels.height());
+    let b = pixels.painted_bounds();
+    if b.is_empty() {
+        return out;
+    }
     let tile = std::sync::Arc::new(crate::raster::Tile {
         px: colour.repeat(crate::raster::TILE_BYTES / 4).into_boxed_slice(),
         version: crate::raster::next_version(),
     });
-    let mut out = Raster::new(pixels.width(), pixels.height());
+    let t = TILE as i32;
     let (cols, rows) = out.grid();
     for ty in 0..rows {
         for tx in 0..cols {
@@ -2190,11 +2196,40 @@ mod tests {
         key.kind = crate::effects::EffectKind::ChromaKey { colour: Rgba::WHITE, threshold: 0.12, feathering: 0.0 };
         p.scenes[0].layers[0].drawings[0].layers[0].effects.push(key);
         assert_eq!(shown(&p), (vec![0, 255, 0, 255], vec![255, 0, 0, 255]));
-        // the picture its effects run over: the paper's colour under the symbol's own
+        // the picture its effects run over: the paper's colour under the symbol's own, over the
+        // box round its ink alone (here its one green pixel)
         let pixels = &p.with_symbols_at(&p.scenes[0], 1, (8, 8)).layers[0].drawings[0].layers[0];
         let paper = pixels.symbol.as_ref().and_then(|u| u.fills.clone()).unwrap();
         let under = over_paper(&pixels.pixels, &paper);
-        assert_eq!((under.pixel(1, 1), under.pixel(6, 6)), ([0, 255, 0, 255], [255, 255, 255, 255]));
+        assert_eq!((under.pixel(1, 1), under.pixel(6, 6)), ([0, 255, 0, 255], [0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn a_symbols_effects_show_its_paper_only_over_the_box_round_its_ink() {
+        // ink from (100, 40) to (219, 99) across tiles on a 300 × 200 picture: the paper fills
+        // that box (whole tiles shared, the edges' parts painted), nothing round it
+        let mut pixels = Raster::new(300, 200);
+        pixels.paste(100, 40, 120, 60, &[0, 0, 255, 255].repeat(120 * 60));
+        pixels.paste(150, 70, 1, 1, &[255, 0, 0, 255]);
+        let paper = fill_picture(Rgba::WHITE);
+        let under = over_paper(&pixels, &paper);
+        assert_eq!(under.painted_bounds(), pixels.painted_bounds());
+        assert_eq!(under.pixel(150, 70), [255, 0, 0, 255]);
+        assert_eq!(under.pixel(100, 40), [0, 0, 255, 255]);
+        for (x, y) in [(99, 40), (100, 39), (220, 99), (219, 100), (0, 0), (299, 199)] {
+            assert_eq!(under.pixel(x, y), [0, 0, 0, 0], "({x}, {y})");
+        }
+        // a few faint pixels apart: the paper spans the box round all of them, white where clear
+        let mut sparse = Raster::new(300, 200);
+        sparse.paste(10, 10, 1, 1, &[0, 0, 0, 40]);
+        sparse.paste(250, 150, 1, 1, &[0, 0, 0, 40]);
+        let under = over_paper(&sparse, &paper);
+        assert_eq!(
+            (under.pixel(130, 80), under.pixel(9, 10), under.pixel(251, 150)),
+            ([255, 255, 255, 255], [0; 4], [0; 4])
+        );
+        // nothing drawn: no paper
+        assert!(over_paper(&Raster::new(300, 200), &paper).is_clear());
     }
     #[test]
     fn create_symbol_on_rows_puts_one_row_of_their_name_where_they_were() {

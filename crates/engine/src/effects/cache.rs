@@ -677,7 +677,8 @@ impl EffectCache {
             }
             live.insert(l.id);
             // a symbol whose clip's paper fills everything round it: its effects run over that
-            // paper too (within its picture), the paper's colour part of what they're made from
+            // paper too (over the box round its ink alone), the paper's colour part of what
+            // they're made from
             let paper = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| !effects.is_empty());
             // the effects work in the layer's own space; a shadow in global space reads its turn
             // and scale

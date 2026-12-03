@@ -196,8 +196,8 @@ pub use selection_api::{
 pub use settings::Pref;
 pub use settings_api::{
     InfoValue, PressureCurveView, SettingsButton, SettingsCard, SettingsChoices, SettingsControl, SettingsGroup,
-    SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
-    settings_sizes, settings_tabs,
+    SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo, SheetPlace,
+    settings_sheet_place, settings_sizes, settings_tabs,
 };
 pub use shape_edit_api::{EditShapeButton, ShapeHandle, ShapeHandleLooks, shape_handle_looks};
 pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, slider_preview_place};

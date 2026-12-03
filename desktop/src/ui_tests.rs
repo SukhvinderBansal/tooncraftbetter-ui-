@@ -513,9 +513,10 @@ fn the_export_and_settings_pages_take_taps_after_one_on_their_ground() {
     state.settings.open(session.settings_tab(), false);
     state.popover = Some(Popover::Settings);
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
-    // the sheet's title, then the Tools tab
-    feed(&ctx, click_at(egui::pos2(60.0, 88.0)), |ui| ui::editor(ui, &session, &mut state));
-    feed(&ctx, click_at(egui::pos2(100.0, 194.0)), |ui| ui::editor(ui, &session, &mut state));
+    // the card's title, then the Tools tab (a wide screen's card, 700 × 680 in the middle: from
+    // (370, 110), where the sheet's were from (0, 54))
+    feed(&ctx, click_at(egui::pos2(430.0, 144.0)), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(470.0, 250.0)), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(session.settings_tab(), tooncraft_core::SettingsTab::Tools);
 }
 
@@ -2241,6 +2242,14 @@ fn the_settings_and_library_sheets_stay_through_a_click_above_them_and_close_pul
         }
         let which = state.popover;
         frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+        // a wide screen's Settings is a card in the middle (from (370, 110)): a click beside it
+        // closes it
+        if !library {
+            feed(&ctx, click_at(egui::pos2(200.0, 450.0)), |ui| ui::editor(ui, &session, &mut state));
+            frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+            assert_eq!(state.popover, None);
+            continue;
+        }
         // the dimmed editor above the sheet: a click there leaves it open
         feed(&ctx, click_at(egui::pos2(700.0, top / 2.0)), |ui| ui::editor(ui, &session, &mut state));
         frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
@@ -2604,9 +2613,8 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
     use tooncraft_core::{Pref, SettingsControl, SettingsTab};
     let ctx = context();
     let interface = SettingsControl::Pref { pref: Pref::InterfaceSize };
-    // the sheet's top (54), the cards 11 under it, the tabs 65 under it, 50 a tab and 10 after
-    // the last; a pushed list's way back 44 and 44 a row (43 and a line)
-    let (cards_top, tabs_top) = (54.0 + 11.0, 54.0 + 65.0);
+    // the sheet's top (54; a wide screen's card's), the cards 11 under it, the tabs 65 under it,
+    // 50 a tab and 10 after the last; a pushed list's way back 44 and 44 a row (43 and a line)
     let mut checked = 0;
     // 100 %, 150 % and 200 % in the window's least size, a small laptop's, its first size and a
     // large monitor's (an oversized interface leaves as little as 640 × 480 points)
@@ -2617,6 +2625,9 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
             let s = ui::follow_interface_size(&ctx, &session, window, window, 1.0);
             let screen = (s.width, s.height);
             let label = format!("{size} {window:?} at {screen:?}");
+            let place = tooncraft_core::settings_sheet_place(screen.0, screen.1);
+            let (cards_top, tabs_top, bottom) = (place.y + 11.0, place.y + 65.0, place.y + place.height);
+            let inside = |fx: f32, fy: f32| egui::pos2(place.x + place.width * fx, place.y + place.height * fy);
             let mut state = UiState::default();
             let open = |state: &mut UiState, tab: SettingsTab| {
                 state.settings.open(tab, false);
@@ -2627,8 +2638,8 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
             for tab in SettingsTab::ALL {
                 open(&mut state, tab);
                 frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-                let most = (session.settings_page(tab).height + 20.0 - (screen.1 - cards_top)).max(0.0);
-                let over = egui::pos2(screen.0 * 0.7, screen.1 * 0.6);
+                let most = (session.settings_page(tab).height + 20.0 - (bottom - cards_top)).max(0.0);
+                let over = inside(0.7, 0.6);
                 feed_at(&ctx, screen, wheel_at(over, -100_000.0), |ui| ui::editor(ui, &session, &mut state));
                 frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
                 let (cards, _, _) = state.settings.scrolled();
@@ -2651,15 +2662,15 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
             open(&mut state, SettingsTab::General);
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
             let count = tooncraft_core::settings_tabs().len() as f32;
-            let tabs_most = (count * 50.0 + 10.0 - (screen.1 - tabs_top)).max(0.0);
-            feed_at(&ctx, screen, wheel_at(egui::pos2(100.0, screen.1 - 30.0), -10_000.0), |ui| {
+            let tabs_most = (count * 50.0 + 10.0 - (bottom - tabs_top)).max(0.0);
+            feed_at(&ctx, screen, wheel_at(egui::pos2(place.x + 100.0, bottom - 30.0), -10_000.0), |ui| {
                 ui::editor(ui, &session, &mut state)
             });
             frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
             let (_, tabs, _) = state.settings.scrolled();
             assert!((tabs - tabs_most).abs() < 0.5, "{label}: tabs {tabs} of {tabs_most}");
-            let last = egui::pos2(100.0, tabs_top + (count - 1.0) * 50.0 + 25.0 - tabs);
-            assert!(last.y < screen.1, "{label}: {last:?}");
+            let last = egui::pos2(place.x + 100.0, tabs_top + (count - 1.0) * 50.0 + 25.0 - tabs);
+            assert!(last.y < bottom, "{label}: {last:?}");
             feed_at(&ctx, screen, click_at(last), |ui| ui::editor(ui, &session, &mut state));
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
             assert_eq!(session.settings_tab(), SettingsTab::Plugins, "{label}");
@@ -2667,21 +2678,36 @@ fn the_settings_sheet_scrolls_its_cards_tabs_and_lists_to_their_ends_at_every_si
             open(&mut state, SettingsTab::Appearance);
             state.settings.show_choices(interface);
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-            let list_most = (44.0 + 9.0 * 44.0 + 10.0 - (screen.1 - cards_top)).max(0.0);
-            let over = egui::pos2(screen.0 * 0.7, screen.1 * 0.6);
+            let list_most = (44.0 + 9.0 * 44.0 + 10.0 - (bottom - cards_top)).max(0.0);
+            let over = inside(0.7, 0.6);
             feed_at(&ctx, screen, wheel_at(over, -10_000.0), |ui| ui::editor(ui, &session, &mut state));
             frames(&ctx, screen, 30, |ui| ui::editor(ui, &session, &mut state));
             let (_, _, list) = state.settings.scrolled();
             assert!((list - list_most).abs() < 0.5, "{label}: list {list} of {list_most}");
-            let last = egui::pos2(screen.0 * 0.7, cards_top - list + 44.0 + 8.0 * 44.0 + 21.5);
-            assert!(last.y < screen.1, "{label}: {last:?}");
+            let last = egui::pos2(over.x, cards_top - list + 44.0 + 8.0 * 44.0 + 21.5);
+            assert!(last.y < bottom, "{label}: {last:?}");
             feed_at(&ctx, screen, click_at(last), |ui| ui::editor(ui, &session, &mut state));
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
             assert_eq!(session.interface_size_index(), 8, "{label}");
-            // the cards at their top pulled down: the sheet follows and, let go 80 down, closes
+            // the cards at their top pulled down: the sheet follows and, let go 80 down, closes (a
+            // wide screen's card: a click beside it closes it)
             open(&mut state, SettingsTab::General);
             frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-            let over = egui::pos2(screen.0 * 0.7, cards_top + 40.0);
+            if place.card {
+                feed_at(&ctx, screen, click_at(egui::pos2(place.x / 2.0, screen.1 / 2.0)), |ui| {
+                    ui::editor(ui, &session, &mut state)
+                });
+                frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+                assert_eq!(state.popover, None, "{label}: a click beside the card");
+                open(&mut state, SettingsTab::General);
+                frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+                feed_at(&ctx, screen, key_tap(egui::Key::Escape, egui::Modifiers::NONE), |ui| {
+                    ui::editor(ui, &session, &mut state)
+                });
+                assert_eq!(state.popover, None, "{label}: Escape");
+                continue;
+            }
+            let over = egui::pos2(over.x, cards_top + 40.0);
             feed_at(&ctx, screen, drag_events(over, over + egui::vec2(0.0, 60.0)), |ui| {
                 ui::editor(ui, &session, &mut state)
             });

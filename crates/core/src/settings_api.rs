@@ -395,6 +395,49 @@ pub fn settings_sizes() -> SettingsSizes {
     SettingsSizes { card_bottom: CARD_BOTTOM, card_gap: CARD_GAP, line_y: LINE_Y }
 }
 
+/// The Settings sheet: a sheet over the screen's width from `SHEET_TOP` down; on a screen at
+/// least `SETTINGS_CARD_FROM` wide with room for it, a card `SETTINGS_CARD_W` × `SETTINGS_CARD_H`
+/// centred on the screen, its corners rounded by `SETTINGS_CARD_RADIUS`, the editor dimmed round
+/// it (measured on the 1133 × 744 landscape screen: x 216.5 to 916.5, y 32 to 712), which a tap
+/// beside closes.
+pub const SHEET_TOP: f32 = 54.0;
+pub const SETTINGS_CARD_FROM: f32 = 1000.0;
+pub const SETTINGS_CARD_W: f32 = 700.0;
+pub const SETTINGS_CARD_H: f32 = 680.0;
+pub const SETTINGS_CARD_RADIUS: f32 = 13.0;
+pub const SHEET_RADIUS: f32 = 10.0;
+
+/// Where the Settings sheet goes on a screen `width` × `height`.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct SheetPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// A centred card (every corner rounded; a tap beside it closes it), else a sheet from below
+    /// the top (its top corners rounded, pulled down to close).
+    pub card: bool,
+    /// Its corners' radius.
+    pub radius: f32,
+}
+
+#[uniffi::export]
+pub fn settings_sheet_place(width: f32, height: f32) -> SheetPlace {
+    let (width, height) = (width.max(0.0), height.max(0.0));
+    let margin = crate::chrome::POPOVER_MARGIN;
+    if width >= SETTINGS_CARD_FROM && height >= SETTINGS_CARD_H + 2.0 * margin {
+        return SheetPlace {
+            x: (width - SETTINGS_CARD_W) / 2.0,
+            y: (height - SETTINGS_CARD_H) / 2.0,
+            width: SETTINGS_CARD_W,
+            height: SETTINGS_CARD_H,
+            card: true,
+            radius: SETTINGS_CARD_RADIUS,
+        };
+    }
+    SheetPlace { x: 0.0, y: SHEET_TOP, width, height: (height - SHEET_TOP).max(0.0), card: false, radius: SHEET_RADIUS }
+}
+
 /// The pressure curve page: its points and the line through them (both axes 0..1, the pressure
 /// across, what the brush gets up), and which points can be deleted.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -1348,6 +1391,24 @@ impl Session {
             keep_settings(st);
             out.and_then(|v| v.try_into().ok())
         })
+    }
+}
+
+#[cfg(test)]
+mod sheet_place_tests {
+    use super::*;
+
+    /// Landscape (1133 × 744): the measured card, 216.5 to 916.5 across and 32 to 712 down; a
+    /// portrait or short screen: the sheet from 54 down, the screen's width.
+    #[test]
+    fn settings_is_a_centred_card_on_a_wide_screen_and_a_sheet_else() {
+        let p = settings_sheet_place(1133.0, 744.0);
+        assert!(p.card);
+        assert_eq!((p.x, p.x + p.width, p.y, p.y + p.height), (216.5, 916.5, 32.0, 712.0));
+        let p = settings_sheet_place(744.0, 1133.0);
+        assert!(!p.card);
+        assert_eq!((p.x, p.y, p.width, p.height), (0.0, 54.0, 744.0, 1079.0));
+        assert!(!settings_sheet_place(1280.0, 600.0).card);
     }
 }
 

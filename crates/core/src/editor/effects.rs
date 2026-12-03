@@ -747,6 +747,9 @@ impl Editor {
         });
         if done {
             self.set_effect_pick(Some(id));
+            // a drawing tool in hand is put down, so the effect shows at once (a rig or a mesh
+            // then takes up its own tool)
+            self.rest_tool_for_effects();
             self.effect_tool_picked();
         }
         done
@@ -764,6 +767,11 @@ impl Editor {
     pub fn select_effect(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
             self.set_effect_pick(id);
+            // an effect picked puts a drawing tool down, so it shows (a rig or a mesh then takes
+            // up its own tool)
+            if id.is_some() {
+                self.rest_tool_for_effects();
+            }
             self.effect_tool_picked();
             self.changed();
         }
@@ -1297,6 +1305,86 @@ mod tests {
         e.undo();
         e.undo();
         assert!(e.effects(false).is_empty());
+    }
+
+    /// An effect added or picked over a drawing tool puts the tool down, so the layer shows what
+    /// the effect makes of it at once: no tool chosen, a press draws nothing; any tool taps back
+    /// in as a fresh pick. A tool that shows effects (the pipette) stays in hand.
+    #[test]
+    fn an_effect_added_or_picked_puts_a_drawing_tool_down_so_it_shows() {
+        let mut e = editor();
+        assert_eq!(e.tool(), crate::editor::Tool::Brush);
+        assert!(!e.tool_resting() && !e.effects_shown());
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert!(e.tool_resting() && e.effects_shown());
+        assert!(!e.stroke_begin(Vec2::new(150.0, 100.0), 1.0));
+        // the brush tapped again: in hand (not its second tap), the effect hidden again
+        assert!(!e.tap_tool(crate::editor::Tool::Brush));
+        assert!(!e.tool_resting() && !e.effects_shown());
+        assert!(e.stroke_begin(Vec2::new(150.0, 100.0), 1.0));
+        e.stroke_end();
+        // picking the effect (none picked first) puts it down again; picking none leaves it be
+        let id = e.effects(false)[0].id;
+        e.select_effect(None);
+        assert!(!e.tool_resting());
+        e.select_effect(Some(id));
+        assert!(e.tool_resting());
+        e.tap_tool(crate::editor::Tool::Eraser);
+        assert!(!e.tool_resting() && e.tool() == crate::editor::Tool::Eraser);
+        // a tool that shows effects stays in hand
+        e.tap_tool(crate::editor::Tool::Pipette);
+        assert!(e.add_effect(false, effects::STROKE));
+        assert!(!e.tool_resting() && e.tool() == crate::editor::Tool::Pipette);
+    }
+
+    /// A Turbulent Displace lists among the filters after Halftone; its card is three, the first
+    /// titled with its name (Intensity, Size, Offset X/Y, Complexity, Seed), then its evolution and
+    /// its anti-aliasing; each control changes what it names, within its range.
+    #[test]
+    fn a_turbulent_displace_has_three_cards_and_each_control_sets_its_setting() {
+        use EffectControl as C;
+        let mut e = editor();
+        let filters = &e.effect_groups(false)[0];
+        let names: Vec<&str> = filters.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names.last(), Some(&"Turbulent Displace"));
+        assert_eq!(names[names.len() - 2], "Halftone");
+        assert!(e.add_effect(false, effects::TURBULENT_DISPLACE));
+        let cards = e.effect_cards(false);
+        let titles: Vec<&str> = cards.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Turbulent Displace", "", ""]);
+        let labels = |c: &EffectCard| c.rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&cards[0]), ["Intensity", "Size", "Offset X", "Offset Y", "Complexity", "Seed"]);
+        assert_eq!(
+            labels(&cards[1]),
+            ["Evolution", "Evolution Cycle Length", "Frames per Evolution", "Animation Mode"]
+        );
+        assert_eq!(labels(&cards[2]), ["Anti-Aliasing"]);
+        let text = |r: &EffectRow| match &r.kind {
+            EffectRowKind::Slider { text, bipolar, .. } => {
+                assert!(!bipolar);
+                text.clone()
+            }
+            EffectRowKind::Choice { options, chosen } => options.get(*chosen as usize).cloned().unwrap_or_default(),
+            EffectRowKind::Toggle { on } => format!("{on}"),
+            _ => String::new(),
+        };
+        let shown: Vec<String> = cards.iter().flat_map(|c| &c.rows).map(text).collect();
+        assert_eq!(shown, ["2%", "80", "0px", "0px", "1", "1", "0.00", "3", "3", "Discrete", "true"]);
+        let id = cards[0].id;
+        assert!(e.set_effect_number(false, id, C::Intensity, 5.0));
+        assert!(e.set_effect_number(false, id, C::Size, 509.4));
+        assert!(e.set_effect_number(false, id, C::OffsetX, -600.0));
+        assert!(e.set_effect_number(false, id, C::Seed, 188_034.4));
+        assert!(e.set_effect_number(false, id, C::Evolution, 5.0854));
+        assert!(e.set_effect_number(false, id, C::FramesPerEvolution, 13.0));
+        assert!(e.choose_effect_option(false, id, C::AnimationMode, 2));
+        assert!(e.set_effect_flag(false, id, C::AntiAliasing, false));
+        let shown: Vec<String> = e.effect_cards(false).iter().flat_map(|c| &c.rows).map(text).collect();
+        assert_eq!(shown, ["200%", "509", "-512px", "0px", "1", "188034", "5.09", "3", "13", "Continuous", "false"]);
+        // each a step of its own
+        e.undo();
+        let shown: Vec<String> = e.effect_cards(false).iter().flat_map(|c| &c.rows).map(text).collect();
+        assert_eq!(shown[10], "true");
     }
 
     #[test]

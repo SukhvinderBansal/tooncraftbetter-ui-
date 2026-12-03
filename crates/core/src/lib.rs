@@ -264,6 +264,9 @@ pub struct CanvasSize {
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct ToolState {
     pub tool: Tool,
+    /// No tool in hand (an effect was added or picked over a drawing tool): the tool bar shows
+    /// none chosen and the top bar no options.
+    pub resting: bool,
     /// 0..1 along the slider, and the size it gives in pixels.
     pub size: f32,
     pub size_px: f32,
@@ -1984,6 +1987,7 @@ impl Session {
     pub fn tool_state(&self) -> ToolState {
         self.edit(|e| ToolState {
             tool: e.tool(),
+            resting: e.tool_resting(),
             size: e.brush_size(),
             size_px: e.brush_size_px(),
             strength: e.brush_strength(),

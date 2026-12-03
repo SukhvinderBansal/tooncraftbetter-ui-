@@ -551,7 +551,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
-    let tab_open = state.labels && has_options(tools.tool) && !state.fullscreen;
+    let tab_open = state.labels && has_options(tools.tool) && !tools.resting && !state.fullscreen;
     if tab_open {
         let first = option_rects(top, tools.tool).0.left();
         let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
@@ -639,7 +639,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         top_bar(ui, session, state, top, &tools);
         // while a rig is selected the bone tools take the bar
         if !crate::bones::bar(ui, session, state, left) && !crate::mesh::bar(ui, session, state, left) {
-            tool_bar(ui, session, state, left, tools.tool);
+            // none chosen while the tool is put down for an effect
+            tool_bar(ui, session, state, left, (!tools.resting).then_some(tools.tool));
         }
         right_bar(ui, session, state, right, &tools);
         if state.layers_open {
@@ -903,6 +904,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         state.fullscreen = true;
         state.popover = None;
     }
+    // no tool in hand (put down for an effect): no options
+    if tools.resting {
+        return;
+    }
     if tools.tool == Tool::Pointer {
         crate::transform::options(ui, session, state, bar);
         return;
@@ -1117,13 +1122,13 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> BarSlide {
     out
 }
 
-fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Tool) {
+fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Option<Tool>) {
     for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
         let r = Rect::from_min_size(
             pos2(bar.left(), bar.top() + i as f32 * chrome::BUTTON),
             vec2(chrome::BUTTON, chrome::BUTTON),
         );
-        if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
+        if icon_button(ui, r, *icon, current == Some(*tool), true, &format!("tool {i}")).clicked() {
             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
             let again = session.tap_tool(*tool);
             if again && *tool == Tool::Smudge && session.liquify_active() {

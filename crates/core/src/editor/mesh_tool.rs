@@ -155,7 +155,7 @@ impl Editor {
     /// whatever the FX switch says, as exports do); else the FX switch on and the tool in hand one
     /// that works with them (see [`Editor::tool_shows_effects`]).
     pub(crate) fn effects_shown(&self) -> bool {
-        self.playing() || (self.effects_enabled && self.tool_shows_effects())
+        self.playing() || (self.effects_enabled && (self.tool_resting() || self.tool_shows_effects()))
     }
 
     /// Whether the tool in hand works with effects shown: the transform tool (but not on a

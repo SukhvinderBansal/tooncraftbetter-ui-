@@ -85,6 +85,8 @@ fn effects_show_only_while_the_tool_in_hand_works_with_them() {
     use crate::editor::bone_tool::BoneMode;
     let mut e = editor();
     assert!(e.add_effect(false, effects::DROP_SHADOW));
+    // the brush put down for the effect taken up again
+    e.tap_tool(Tool::Brush);
     // the FX switch on: by the tool's own rule
     let shows = |e: &mut Editor, tool: Tool| {
         e.tool = tool;

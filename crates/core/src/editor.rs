@@ -670,6 +670,9 @@ pub struct Editor {
     secondary_layers: Vec<Id>,
     secondary_drawings: Vec<Id>,
     tool: Tool,
+    /// No tool in hand: an effect was added or picked while a tool that shows the layers without
+    /// their effects was (see [`Editor::tool_resting`]).
+    tool_resting: bool,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).
     tool_before: Tool,
     /// Settings' Pen Button: what the pen's side button does.
@@ -1013,6 +1016,7 @@ impl Editor {
             secondary_layers: Vec::new(),
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
+            tool_resting: false,
             tool_before: Tool::Brush,
             pen_button: PenButtonAction::EraserAndBack,
             library: BrushLibrary::defaults(),
@@ -1578,6 +1582,24 @@ impl Editor {
         self.tool
     }
 
+    /// Whether no tool is in hand: an effect added or picked while the tool in hand showed the
+    /// layers without their effects (a brush, the eraser, the smudge, the fill, the selection, text
+    /// or path tool) puts it down, so the effect shows at once. The tool bar then shows none
+    /// chosen and the top bar no options, a press on the canvas draws nothing, and any tool picked
+    /// takes one up again.
+    pub fn tool_resting(&self) -> bool {
+        self.tool_resting
+    }
+
+    /// Puts the tool down when it hides the layers' effects (see [`Editor::tool_resting`]).
+    pub(crate) fn rest_tool_for_effects(&mut self) {
+        if !self.tool_resting && !self.tool_shows_effects() {
+            self.tool_resting = true;
+            self.tool_banner = None;
+            self.changed();
+        }
+    }
+
     /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).
     pub fn tap_tool(&mut self, tool: Tool) -> bool {
         let again = self.pick_tool(tool);
@@ -1592,6 +1614,13 @@ impl Editor {
     /// Picks `tool` (a shortcut: nothing more when it is already in hand); true when it was.
     /// Pixels lifted by a selection drop when the tool changes.
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
+        // a tool put down for an effect: taken up again, a fresh pick (no second tap's options)
+        if std::mem::take(&mut self.tool_resting) {
+            self.changed();
+            if self.tool == tool && self.crop.is_none() {
+                return false;
+            }
+        }
         // the crop tool is put down by any tool taken up (its rectangle and steps go)
         let cropping = self.crop.is_some();
         // the transform tool lets an onion skin's neighbour go as another is taken up
@@ -2700,6 +2729,10 @@ impl Editor {
         // a guide's or the ruler's handle is taken before any tool
         if self.guide_press_begin(at) {
             return true;
+        }
+        // no tool in hand: nothing is drawn
+        if self.tool_resting {
+            return false;
         }
         // while it liquifies, the smudge tool's strokes are Liquify's
         self.liquify_settle();

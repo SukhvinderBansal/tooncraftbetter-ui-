@@ -388,7 +388,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 toolList.forEachIndexed { i, tool ->
                     val ty = z.topBar + i * z.button - ts
                     At(0f, ty, z.button, z.button) {
-                        IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
+                        IconButton(toolIcon(tool), on = tool == tools.tool && !tools.resting, modifier = Modifier.fillMaxSize()) {
                             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
                             val again = s.tapTool(tool)
                             if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
@@ -782,6 +782,8 @@ private fun TopBar(
     At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
     }
+    // no tool in hand (put down for an effect): no options
+    if (tools.resting) return
     if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.POINTER) {
         TransformOptions(s, vm, w, onScalingModes, onResizingFilters)
         return

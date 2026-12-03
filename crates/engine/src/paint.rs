@@ -1232,10 +1232,13 @@ pub fn grain_mode_index(mode: BlendMode) -> u32 {
 /// quicker for the brush at that size. Each side's time for a pixel of the work (what the batch's
 /// stamps reach, over its tiles) is measured as it goes; a batch goes to the GPU when its time there
 /// is under [`GPU_MARGIN`] of the processor's. Each side is tried once first (the GPU, then the
-/// processor); the side found slower is tried again [`RECHECK`] batches on (half [`RECHECK_MOST`]
-/// when it took twice as long or more), then twice as far each time it is still the slower (up to
-/// [`RECHECK_MOST`]), so a side much the slower costs about its first try. A batch whose GPU time
-/// holds a cost paid once (the brush's pictures sent, buffers made) is left out.
+/// processor); the side found slower is tried again [`RECHECK`] batches on (the GPU, when it took
+/// twice as long or more, half [`RECHECK_MOST`] on; the processor, found the slower at first,
+/// [`CONFIRM`] on), then twice as far each time it is still the slower (up to [`RECHECK_MOST`]),
+/// so a GPU much the slower costs about its first try. A side
+/// tried again takes the time it takes then (what it had is old: the processor's first batch of a
+/// stroke may have been laid before its clock came up). A batch whose GPU time holds a cost paid
+/// once (the brush's pictures sent, buffers made) is left out.
 /// What a brush's strokes learnt is kept for its next strokes, by the brush and its stamps' size
 /// (doublings). Which is quicker depends on the brush and the device: a soft, grained brush whose
 /// stamps add up below their cap is far quicker on the GPU, an opaque one the processor lays about
@@ -1257,10 +1260,12 @@ impl Default for Chooser {
 }
 
 /// The GPU takes a batch only when its time there is under this share of the processor's.
-const GPU_MARGIN: f64 = 0.85;
+const GPU_MARGIN: f64 = 0.7;
 /// The slower side is tried again this many batches on, at first, and at most this many.
 const RECHECK: u32 = 24;
 const RECHECK_MOST: u32 = 1024;
+/// The processor found the slower by its first batch is tried again this many batches on.
+const CONFIRM: u32 = 4;
 
 impl Chooser {
     /// Whether the GPU is found the quicker, by the margin.
@@ -1292,11 +1297,20 @@ impl Chooser {
         let rate = took / work;
         let first_pair = self.gpu.is_none() || self.cpu.is_none();
         let side = if gpu { &mut self.gpu } else { &mut self.cpu };
-        *side = Some(side.map_or(rate, |r| 0.7 * r + 0.3 * rate));
+        *side = Some(match *side {
+            Some(r) if !probe => 0.7 * r + 0.3 * rate,
+            _ => rate,
+        });
         if let (true, Some(g), Some(c)) = (first_pair, self.gpu, self.cpu) {
-            // both sides tried once: the slower tried again soon, or, twice as slow, much later
-            let apart = g.max(c) / g.min(c).max(f64::MIN_POSITIVE);
-            self.wait = if apart >= 2.0 { RECHECK_MOST / 2 } else { RECHECK };
+            // both sides tried once: the slower tried again soon (the processor sooner: its first
+            // batch may have been slow), a GPU twice as slow much later
+            self.wait = if g >= 2.0 * c {
+                RECHECK_MOST / 2
+            } else if self.gpu_quicker() {
+                CONFIRM
+            } else {
+                RECHECK
+            };
             self.since = 0;
         } else if probe {
             // still the slower: tried again twice as far on; now the quicker: watched closely
@@ -1692,7 +1706,8 @@ mod tests {
     /// A brush's large batches go to the GPU only where it is clearly the quicker: each side tried
     /// once, then the GPU only when its time is under the margin of the processor's, the slower side
     /// tried again 24 batches on, then 48, 96… (so a much slower GPU costs a few batches in hundreds),
-    /// a GPU just 10 % quicker left alone; and what was learnt is kept for the brush's next strokes.
+    /// a GPU only a quarter quicker left alone; and what was learnt is kept for the brush's next
+    /// strokes.
     #[test]
     fn large_batches_go_to_the_gpu_only_where_it_is_clearly_the_quicker() {
         // a batch holds 100 000 pixels of work
@@ -1719,16 +1734,32 @@ mod tests {
         let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| **g).map(|(i, _)| i).collect();
         assert_eq!(tried.len(), 2, "{tried:?}");
         assert!(tried[1] - tried[0] > 1000, "{tried:?}");
-        // a GPU only 10 % quicker: still the processor's, but for its tries 24, 48 and 96 batches apart
+        // a GPU only a quarter quicker (under the margin: what it saves a batch can be lost on the
+        // rest of the stroke): still the processor's, but for its tries 24, 48 and 96 batches apart
         let mut c = Chooser::default();
-        let sides = run(&mut c, 3.6, 4.0, 200);
+        let sides = run(&mut c, 3.0, 4.0, 200);
         let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| **g).map(|(i, _)| i).collect();
         assert_eq!(tried, [0, 26, 75, 172]);
-        // a GPU twice as quick (a soft, grained brush): it takes every batch but the processor's
-        // first try
+        // a GPU twice as quick (a soft, grained brush): it takes the batches, the processor tried
+        // again 4, 8, 16… batches on
         let mut c = Chooser::default();
         let sides = run(&mut c, 2.0, 4.0, 400);
-        assert_eq!(sides.iter().filter(|g| !**g).count(), 1, "{sides:?}");
+        let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| !**g).map(|(i, _)| i).collect();
+        assert_eq!(tried, [1, 6, 15, 32, 65, 130, 259]);
+        // the processor's first batch slow (its clock not yet up) and the GPU 10 % slower: the GPU
+        // takes four batches, till the processor, tried again, is found the quicker; then the
+        // processor keeps them, the GPU tried again 24, 48, 96 and 192 on
+        let mut c = Chooser::default();
+        let mut sides = Vec::new();
+        for i in 0..400 {
+            let (gpu, probe) = c.pick();
+            let cpu_ms = if i == 1 { 12.0 } else { 4.0 };
+            c.tell(gpu, probe, 100_000.0, if gpu { 4.4 } else { cpu_ms } / 1000.0);
+            sides.push(gpu);
+        }
+        let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| **g).map(|(i, _)| i).collect();
+        let want: Vec<usize> = [0].into_iter().chain(2..6).chain([31, 80, 177, 370]).collect();
+        assert_eq!(tried, want);
         // kept for the brush's next stroke at that size, apart from its other sizes and brushes
         let key = ("tooncraft.test.chooser".to_owned(), 8);
         learn(key.clone(), c);

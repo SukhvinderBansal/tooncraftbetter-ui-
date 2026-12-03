@@ -302,3 +302,96 @@ fn the_picker_closing_on_a_gradient_makes_it_a_recent_one_and_wells_show_its_sto
     assert!(stops.is_empty());
     assert!(fill(&e, id).gradient().is_some());
 }
+
+/// Drags the stroke through canvas points `pts`, a point every pixel or so, as a pen gives them.
+fn drag(e: &mut Editor, pts: &[(f32, f32)]) {
+    let v = e.view().to_screen();
+    let mut dense = Vec::new();
+    for w in pts.windows(2) {
+        let (a, b) = (Vec2::new(w[0].0, w[0].1), Vec2::new(w[1].0, w[1].1));
+        let n = (b - a).length().ceil().max(1.0) as usize;
+        dense.extend((0..n).map(|i| a + (b - a) * (i as f32 / n as f32)));
+    }
+    dense.extend(pts.last().map(|&(x, y)| Vec2::new(x, y)));
+    let mut it = dense.into_iter().map(|p| v.apply(p));
+    let Some(first) = it.next() else { return };
+    assert!(e.stroke_begin(first, 1.0));
+    for p in it {
+        e.stroke_to(p, 1.0);
+    }
+    e.stroke_end();
+}
+
+#[test]
+fn a_vector_drawing_made_a_vector_group_takes_a_gradient_fill_through_the_path_tool() {
+    use tooncraft_engine::brush::BrushMode;
+    let mut e = Editor::new(Project::new("t", 200, 100, 24));
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    // a closed outline drawn with a vector line brush, filled red with the fill tool
+    let brush = e.tool_brush().brush.clone();
+    if let Some((c, b)) = e.library.find(&brush)
+        && let Some(b) = e.library.get_mut(c, b)
+    {
+        b.mode = BrushMode::VectorStroke;
+    }
+    e.set_brush_size(0.01);
+    e.set_colour(Rgba::BLACK);
+    drag(&mut e, &[(40.0, 20.0), (120.0, 20.0), (120.0, 80.0), (40.0, 80.0), (40.0, 20.0)]);
+    e.set_colour(RED);
+    e.tap_tool(Tool::Fill);
+    let at = e.view().to_screen().apply(Vec2::new(80.0, 50.0));
+    assert!(e.stroke_begin(at, 1.0));
+    e.stroke_end();
+    // Create Vector Group: a group of two path layers, the fill at the bottom
+    let v = e.current_drawing().unwrap().layers.iter().position(|l| l.is_vector()).unwrap();
+    assert!(e.create_vector_group(v));
+    let d = e.current_drawing().unwrap();
+    let (fill_at, line_at) = (v + 2, v + 1);
+    assert!(d.is_vector_group(v) && d.layers[fill_at].is_path() && d.layers[line_at].is_path());
+    assert_eq!((d.layers[line_at].name.as_str(), d.layers[fill_at].name.as_str()), ("Shape 2", "Shape 1"));
+    let id = d.layers[fill_at].id;
+    // the fill's path layer selected, the path tool in hand, the colour button's picker open:
+    // it edits the fill (the stroke is clear) and offers Solid / Linear / Radial
+    e.select_drawing_layer(fill_at);
+    e.tap_tool(Tool::Path);
+    e.set_colour_picker_open(true);
+    assert_eq!(e.colour(), RED);
+    assert_eq!(e.colour_fill().map(|f| f.kind), Some(ColourKind::Solid));
+    // Radial: red in the middle to black at a corner, a handle for each stop on the canvas
+    assert!(e.set_colour_kind(ColourKind::Radial));
+    let g = fill(&e, id).gradient().unwrap();
+    assert_eq!(g.kind, GradientKind::Radial);
+    assert_eq!(g.stops.iter().map(|s| s.colour).collect::<Vec<_>>(), [RED, Rgba::BLACK]);
+    assert!((g.start - Vec2::new(80.0, 50.0)).length() < 2.0, "{:?}", g.start);
+    let gz = e.gradient_gizmo().unwrap();
+    assert_eq!(gz.handles.len(), 2);
+    // the end handle dragged out: the end follows
+    let end = Vec2::new(gz.handles[1].x, gz.handles[1].y);
+    assert!(e.gradient_press(end));
+    e.gradient_move(end + Vec2::new(20.0, 0.0));
+    assert_eq!(e.gradient_release(), None);
+    let moved = fill(&e, id).gradient().unwrap();
+    let (to, back) = e.path_to_screen(id).unwrap();
+    let want = back.apply(to.apply(g.end) + Vec2::new(20.0, 0.0));
+    assert!((moved.end - want).length() < 1e-2 && moved.start == g.start, "{:?} {want:?}", moved.end);
+    // the end stop picked cyan: the picker edits it
+    e.select_gradient_stop(1);
+    e.set_colour_hsv(180.0, 1.0, 1.0);
+    assert_eq!(fill(&e, id).gradient().unwrap().stops[1].colour.rgb_hex(), 0x00FFFF);
+    // Linear: a new one from the selected stop's colour, corner to corner, drawn across the fill
+    assert!(e.set_colour_kind(ColourKind::Linear));
+    let g = fill(&e, id).gradient().unwrap();
+    assert_eq!((g.kind, g.stops[0].colour.rgb_hex()), (GradientKind::Linear, 0x00FFFF));
+    let l = e.current_drawing().unwrap().layers[fill_at].clone();
+    let r = l.path.clone().unwrap().draw(&l.keyframes, 0, 200, 100);
+    let (near, far) = (r.pixel(45, 25), r.pixel(115, 75));
+    assert!(near[1] > 200 && near[2] > 200 && near[3] == 255, "{near:?}");
+    assert!(far[1] < 60 && far[2] < 60 && far[3] == 255, "{far:?}");
+    // the line's path layer is left alone
+    let line = e.current_drawing().unwrap().layers[line_at].path.clone().unwrap();
+    assert!(line.shape.fill.gradient().is_none() && line.shape.stroke.gradient().is_none());
+    // the picker closed: the handles go and the path tool's points show
+    e.set_colour_picker_open(false);
+    assert!(e.gradient_gizmo().is_none());
+    assert!(e.path_gizmo().is_some());
+}

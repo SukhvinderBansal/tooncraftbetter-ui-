@@ -2282,20 +2282,41 @@ impl Editor {
     }
 
     /// What the colour button is bound to instead of the brush's colours: the selected layer,
-    /// while the text tool is in hand and it is a text layer, or while the transform tool is and
-    /// it is a text or a path layer; none while a Properties well has the picker.
+    /// while the text tool is in hand and it is a text layer; while the transform tool is and it
+    /// is a text or a path layer (or a group holding just one layer, a path layer: that path);
+    /// while the path tool is and it is a path layer the tool can edit (or such a group's path).
+    /// None while a Properties well has the picker.
     pub(super) fn colour_bound(&self) -> Option<Bound> {
         if self.colour_target.is_some() {
             return None;
         }
-        let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
-        match self.tool {
-            Tool::Text | Tool::Pointer if l.is_text() => Some(Bound::Text(l.id)),
-            Tool::Pointer if l.is_path() => {
-                let clear = |c: Option<Rgba>| c.is_none_or(|c| (c.a.clamp(0.0, 1.0) * 255.0).round() <= 0.0);
-                let fill_first = clear(self.path_colour(l.id, true)) && !clear(self.path_colour(l.id, false));
-                Some(Bound::Path { id: l.id, fill_first })
-            }
+        let i = self.selected_drawing_layer();
+        let l = self.current_drawing()?.layers.get(i)?;
+        let path = match self.tool {
+            Tool::Text | Tool::Pointer if l.is_text() => return Some(Bound::Text(l.id)),
+            // a path layer hidden or locked (or on a hidden or locked row) is left to the brush
+            Tool::Path if l.is_path() => self.editable_path().map(|_| l.id)?,
+            Tool::Pointer | Tool::Path => self.path_or_lone_path(i)?,
+            _ => return None,
+        };
+        let clear = |c: Option<Rgba>| c.is_none_or(|c| (c.a.clamp(0.0, 1.0) * 255.0).round() <= 0.0);
+        let fill_first = clear(self.path_colour(path, true)) && !clear(self.path_colour(path, false));
+        Some(Bound::Path { id: path, fill_first })
+    }
+
+    /// Drawing layer `i` when it is a path layer, or the one layer right inside it when it is a
+    /// group holding just one, a path layer.
+    fn path_or_lone_path(&self, i: usize) -> Option<Id> {
+        let layers = &self.current_drawing()?.layers;
+        let l = layers.get(i)?;
+        if l.is_path() {
+            return Some(l.id);
+        }
+        if !l.is_group() {
+            return None;
+        }
+        match tooncraft_engine::groups::children(layers, i).as_slice() {
+            [only] => layers.get(*only).filter(|c| c.is_path()).map(|c| c.id),
             _ => None,
         }
     }

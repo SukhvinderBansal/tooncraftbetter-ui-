@@ -816,6 +816,58 @@ mod tests {
         assert_eq!(stroke(&e).rgb_hex(), 0x00FF00, "the path left alone");
     }
 
+    #[test]
+    fn the_path_tool_binds_the_colour_button_to_a_path_it_can_edit_and_a_group_to_its_lone_path() {
+        let green = Rgba::new(0.0, 1.0, 0.0, 1.0);
+        let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let mut e = editor();
+        e.set_colour(green);
+        e.select_drawing_layer(1);
+        let id = e.current_drawing().unwrap().layers[1].id;
+        let fill = |e: &Editor| e.path_colour(id, false).unwrap();
+        // the path tool on a path layer: its fill in front (the stroke is clear), and a pick
+        // goes to it rather than to the brush
+        e.tap_tool(Tool::Path);
+        assert_eq!((e.colour().rgb_hex(), e.secondary().a), (0x0000FF, 0.0));
+        e.set_colour(red);
+        assert_eq!(fill(&e).rgb_hex(), 0xFF0000);
+        // the layer or its row locked or hidden: the tool can't edit it, so the brush's colours
+        let set = |e: &mut Editor, f: &dyn Fn(&mut tooncraft_engine::project::DrawingLayer)| {
+            if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(1)) {
+                f(l);
+            }
+        };
+        set(&mut e, &|l| l.locked = true);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        set(&mut e, &|l| (l.locked, l.visible) = (false, false));
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        set(&mut e, &|l| l.visible = true);
+        e.project.scenes[0].layers[0].locked = true;
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        e.project.scenes[0].layers[0].locked = false;
+        assert_eq!(e.colour().rgb_hex(), 0xFF0000);
+        // a group of two paths: the brush's colours, with either tool
+        e.select_drawing_layer(0);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        e.tap_tool(Tool::Pointer);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        // a group holding one layer, a path layer: that path, with either tool
+        if let Some(d) = e.current_drawing_mut() {
+            d.layers.remove(2);
+            d.settle_groups();
+        }
+        assert_eq!(e.colour().rgb_hex(), 0xFF0000);
+        e.tap_tool(Tool::Path);
+        assert_eq!(e.colour().rgb_hex(), 0xFF0000);
+        e.set_colour(Rgba::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(fill(&e).rgb_hex(), 0x0000FF);
+        assert_eq!(e.colour_fill().map(|f| f.kind), Some(crate::editor::gradients::ColourKind::Solid));
+        // another tool: the brush's colours again, and the brush's colour as it was
+        e.tap_tool(Tool::Brush);
+        assert_eq!(e.colour().rgb_hex(), 0x00FF00);
+        assert_eq!(e.colour_fill(), None);
+    }
+
     fn names(e: &Editor) -> Vec<(String, bool)> {
         e.current_drawing()
             .map(|d| d.layers.iter().map(|l| (l.name.clone(), l.is_path())).collect())

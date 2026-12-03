@@ -188,7 +188,7 @@ pub use path_api::{
 };
 pub use projects_import::{OPENING, ProjectsImportReport, opening_title};
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
-pub use reorder_api::{ListLooks, list_looks};
+pub use reorder_api::{ListLooks, list_looks, scenes_card};
 pub use selection_api::{
     SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,
     selection_mode_icon, selection_mode_label, selection_mode_title, selection_modes,

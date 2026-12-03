@@ -1240,7 +1240,7 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
     session.add_scene();
     let mut state = UiState::default();
     state.popover = Some(Popover::Scenes);
-    // the card above the anchor: 320 wide, its list of two 50 tall rows from y 678
+    // the card centred on the screen: 320 wide from x 560, its list of two 50 tall rows from y 431
     state.popover_anchor = egui::pos2(720.0, 800.0);
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -1250,12 +1250,12 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
         modifiers: egui::Modifiers::NONE,
     };
     let swipe_first = || {
-        let (from, to) = (egui::pos2(840.0, 700.0), egui::pos2(660.0, 700.0));
+        let (from, to) = (egui::pos2(840.0, 453.0), egui::pos2(660.0, 453.0));
         vec![
             egui::Event::PointerMoved(from),
             button(from, true),
-            egui::Event::PointerMoved(egui::pos2(800.0, 700.0)),
-            egui::Event::PointerMoved(egui::pos2(740.0, 700.0)),
+            egui::Event::PointerMoved(egui::pos2(800.0, 453.0)),
+            egui::Event::PointerMoved(egui::pos2(740.0, 453.0)),
             egui::Event::PointerMoved(to),
             button(to, false),
         ]
@@ -1266,7 +1266,7 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
     let titles = out.map(|v| v.buttons.into_iter().map(|b| b.title).collect::<Vec<_>>());
     assert_eq!(titles, Some(vec!["Rename".to_owned(), "Duplicate".to_owned(), "Delete".to_owned()]));
     // Rename: the scene's name edited in place
-    feed(&ctx, click_at(egui::pos2(705.0, 700.0)), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(705.0, 453.0)), |ui| ui::editor(ui, &session, &mut state));
     frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.renaming_scene, Some((0, "Scene 1".to_owned())));
     state.renaming_scene = None;
@@ -1274,7 +1274,7 @@ fn a_scene_swiped_left_in_the_scenes_popover_is_renamed_in_place_or_deleted() {
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
     feed(&ctx, swipe_first(), |ui| ui::editor(ui, &session, &mut state));
     frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
-    feed(&ctx, click_at(egui::pos2(875.0, 700.0)), |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(875.0, 453.0)), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(session.scenes().names, vec!["Scene 2".to_owned()]);
 }
 

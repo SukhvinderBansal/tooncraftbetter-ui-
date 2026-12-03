@@ -370,16 +370,32 @@ fn menu_above_laid<T: Copy>(
     (picked, card)
 }
 
-/// The scenes popover, 320 wide, above the scene button: a header with the title and the add
-/// button, then a row per scene, the open one highlighted. Returns whether a scene was picked or
-/// added (which closes it), and the card.
-pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState, anchor: Pos2) -> (bool, Rect) {
+/// A popover card at `card`, with no arrow.
+fn card_at(ui: &Ui, id: &str, card: Rect, body: impl FnOnce(&mut Ui, Rect)) -> Rect {
+    egui::Area::new(ui.scope_id().with(id)).constrain(false).order(egui::Order::Foreground).fixed_pos(card.min).show(
+        ui.ctx(),
+        |ui| {
+            ui.allocate_rect(card, Sense::click());
+            let p = ui.painter().clone();
+            popover_card(&p, card);
+            body(ui, card);
+        },
+    );
+    card
+}
+
+/// The scenes popover, 320 wide, centred on the screen without an arrow: a header with the title
+/// and the add button, then a row per scene, the open one highlighted. Returns whether a scene was
+/// picked or added (which closes it), and the card.
+pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState) -> (bool, Rect) {
     use tooncraft_core::LayerList;
     let scenes = session.scenes();
     let row_h = tooncraft_core::list_looks().scene_row;
-    let height = 62.0 + row_h * scenes.names.len() as f32 + 8.0;
     let mut done = false;
-    let card = card_above(ui, "scenes popover", anchor, vec2(320.0, height), |ui, r| {
+    let screen = ui.ctx().content_rect();
+    let b = tooncraft_core::scenes_card(screen.width(), screen.height(), scenes.names.len() as u32);
+    let at = Rect::from_min_size(screen.min + vec2(b.x, b.y), vec2(b.width, b.height));
+    let card = card_at(ui, "scenes popover", at, |ui, r| {
         let p = ui.painter().clone();
         p.text(r.min + vec2(20.0, 20.0), Align2::LEFT_TOP, "Scenes", crate::ui::semibold(20.0), c(theme().foreground));
         let add = Rect::from_min_size(pos2(r.right() - 56.0, r.top() + 6.0), vec2(50.0, 50.0));

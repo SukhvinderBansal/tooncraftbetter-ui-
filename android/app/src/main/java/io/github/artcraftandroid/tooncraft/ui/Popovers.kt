@@ -304,13 +304,22 @@ fun <T> MenuAbove(
     }
 }
 
-/** The scenes popover, 320 wide, above the scene button: the title and add button, a row each. */
+/** A popover card at [card] with no arrow; a press beside it calls [onClose]. */
 @Composable
-fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float, anchorY: Float, onClose: () -> Unit) {
+private fun CardAt(card: io.github.artcraftandroid.tooncraft.core.Bounds, onClose: () -> Unit, content: @Composable (left: Float, top: Float) -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Box(Modifier.fillMaxSize().clickable(interactionSource = source, indication = null, onClick = onClose))
+    Box(Modifier.offset(card.x.dp, card.y.dp).size(card.width.dp, card.height.dp).popoverCard().blockTouches())
+    content(card.x, card.y)
+}
+
+/** The scenes popover, 320 wide, centred on the screen without an arrow: the title and add button, a row each. */
+@Composable
+fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Float, onClose: () -> Unit) {
     val t = Look.theme
     val scenes = remember(vm.version) { s.scenes() }
     val rowH = listLooks().sceneRow
-    val height = 62f + rowH * scenes.names.size + 8f
+    val card = io.github.artcraftandroid.tooncraft.core.scenesCard(screenW, screenH, scenes.names.size.toUInt())
     // the scenes: held and dragged to a new place, swiped left for Rename, Duplicate, Delete
     val drag = rememberListDrag(s, LayerList.SCENES)
     val view = drag.view()
@@ -328,7 +337,7 @@ fun ScenesPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Floa
     val latestRenaming by rememberUpdatedState(renaming)
     // a scene's actions left out go back with the popover
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { s.closeSwipe(nowSeconds()) } }
-    CardAbove(screenW, anchorX, anchorY, 320f, height, onClose) { left, top ->
+    CardAt(card, onClose) { left, top ->
         At(left + 20f, top + 20f, 200f, 22f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label("Scenes", 20f, rgb(t.foreground), semibold = true) } }
         At(left + 320f - 56f, top + 6f, 50f, 50f) {
             IconButton(Icon.ADD, modifier = Modifier.fillMaxSize()) {

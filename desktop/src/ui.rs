@@ -1546,7 +1546,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
         },
-        Popover::Scenes => match crate::popovers::scenes(ui, session, state, state.popover_anchor) {
+        Popover::Scenes => match crate::popovers::scenes(ui, session, state) {
             (true, _) => {
                 state.popover = None;
                 state.renaming_scene = None;

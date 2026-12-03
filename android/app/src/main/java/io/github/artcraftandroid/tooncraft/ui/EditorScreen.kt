@@ -624,7 +624,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                     }
                 }
             }
-            Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.SCENES -> ScenesPopover(s, vm, w, h) { popover = null }
             Popover.HIERARCHY -> HierarchyPopover(s, vm, w, hierarchyButton.x, hierarchyButton.y) { popover = null }
             Popover.CELL_MENU -> {
                 // a transform row's cell menu: its one item opens the popover

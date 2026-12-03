@@ -288,11 +288,14 @@ fn transform_rows(take: usize, split: bool) -> Vec<(String, Vec<String>)> {
 /// A path layer adds Control Points and Corner Radius (one row each for all its points; an older
 /// file's whole-path keys as Control Points alone), Fill Color, Stroke Color, Stroke Width, Start
 /// Trim and End Trim after Opacity; a text layer Font Size, Line Spacing, Letter Spacing, Color,
-/// Stroke Color, Stroke Width and Trim.
+/// Stroke Color, Stroke Width and Trim; a symbol layer Time (the frame of its clip it shows).
 fn key_row_specs(layer: Option<&DrawingLayer>) -> Vec<(String, Vec<String>)> {
     let own = |label: &str, ids: &[&str]| (label.to_owned(), ids.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>());
     let mut rows = transform_rows(KEY_ROWS.len(), layer.is_some_and(|l| position_split(&l.keyframes)));
     let Some(layer) = layer else { return rows };
+    if layer.symbol.is_some() {
+        rows.push(own("Time", &[tooncraft_engine::symbol::TIME]));
+    }
     if let Some(art) = &layer.path {
         if layer.keyframes.channel(path_layer::LEGACY_PATH).is_some() {
             rows.push(own("Control Points", &[path_layer::LEGACY_PATH]));
@@ -402,6 +405,17 @@ fn plain(t: &Transform, opacity: f32, channel: &str) -> Option<KeyValue> {
 /// The value of `channel` at `local`: its keys' there, else the plain value. A position keeps
 /// its motion path's handles where a key sits.
 pub(super) fn value_at(layer: &DrawingLayer, channel: &str, local: i64) -> Option<KeyValue> {
+    // a symbol's Time: its key there, else the frame its keys or its own time give (whole)
+    if channel == tooncraft_engine::symbol::TIME
+        && let Some(u) = &layer.symbol
+    {
+        let c = layer.keyframes.channel(channel);
+        if let Some(k) = c.and_then(|c| c.keys.iter().find(|k| k.frame == local)) {
+            return Some(k.value.clone());
+        }
+        let shown = c.and_then(|c| c.float_at(local)).map_or(i64::from(u.time), |v| v.trunc() as i64);
+        return Some(KeyValue::Int(shown));
+    }
     if let Some(v) = layer.path.as_ref().and_then(|art| art.value_at(&layer.keyframes, channel, local)) {
         return Some(v);
     }

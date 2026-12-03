@@ -390,11 +390,23 @@ fn a_symbol_row_the_camera_and_a_transform_layer_show_their_rows_in_their_blocks
         e.clip().unwrap().layers.iter().position(|r| r.drawings.iter().any(|d| d.layers.iter().any(|l| l.is_symbol())));
     let s = s.unwrap();
     let mine = |e: &Editor, b: usize| e.key_rows().into_iter().filter(|r| r.block as usize == b).collect::<Vec<_>>();
+    // a symbol layer adds Time, the frame of its clip it shows, after Opacity
     assert_eq!(
         mine(&e, s).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-        ["Position", "Rotation", "Scale", "Opacity"]
+        ["Position", "Rotation", "Scale", "Opacity", "Time"]
     );
     e.select_layer(s);
+    // keyed where it is: the frame it shows there, a whole number
+    let time = e.key_rows().iter().position(|r| r.label == "Time" && r.block as usize == s).unwrap();
+    e.pick_key_row(Some(time));
+    assert!(e.add_keyframe());
+    let layer = e.clip().unwrap().layers[s].drawings.iter().flat_map(|d| d.layers.iter()).find(|l| l.is_symbol());
+    let keys = layer.unwrap().keyframes.channel(tooncraft_engine::symbol::TIME).unwrap();
+    assert_eq!(
+        keys.keys.iter().map(|k| k.value.clone()).collect::<Vec<_>>(),
+        [tooncraft_engine::keyframes::KeyValue::Int(1)]
+    );
+    assert_eq!(e.key_rows()[time].keys.len(), 1);
     assert!(e.add_effect(false, tooncraft_engine::effects::GAUSSIAN_BLUR));
     assert!(mine(&e, s).iter().any(|r| r.header.as_deref() == Some("Symbol Layer")));
     // the camera: Position, Rotation and Scale; a transform layer the same, headed with its own kind

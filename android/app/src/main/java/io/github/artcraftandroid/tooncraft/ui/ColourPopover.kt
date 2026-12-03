@@ -244,8 +244,7 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
     // brings its Delete
     if (floating) LaunchedEffect(vm.version) {
         val i = s.takeGradientDelete() ?: return@LaunchedEffect
-        val h = s.gradientGizmo()?.handles?.getOrNull(i.toInt()) ?: return@LaunchedEffect
-        stopMenu = i to inCard(Offset(h.x, h.y - GradientLook.g.gizmoHandle / 2f))
+        gizmoHandleTop(s, i)?.let { stopMenu = i to inCard(it) }
     }
     if (!floating) Box(Modifier.fillMaxSize().colourGround(s, vm, onMenu = { i, at -> stopMenu = i to inCard(at) }, onClose = onClose))
     GradientGizmoLayer(s, vm)

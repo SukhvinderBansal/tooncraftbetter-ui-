@@ -462,6 +462,16 @@ impl Editor {
             .collect()
     }
 
+    /// The tab the Library was left on.
+    pub fn library_tab(&self) -> LibraryTab {
+        self.clip_library.tab
+    }
+
+    /// The Library's order.
+    pub fn library_sort(&self) -> SortOrder {
+        self.clip_library.sort
+    }
+
     pub fn set_library_tab(&mut self, tab: LibraryTab) {
         if self.clip_library.tab != tab {
             self.clip_library.tab = tab;

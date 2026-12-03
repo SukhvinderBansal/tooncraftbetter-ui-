@@ -26,7 +26,7 @@ use tooncraft_engine::transform::place;
 use tooncraft_engine::view::View;
 use tooncraft_gpu::{Frame, FrameItem, FrameLayer, FrameSelection, UNMOVED};
 
-use crate::brush_editor::BrushEdit;
+use crate::brush_editor::{self, BrushEdit};
 use crate::brushes::{self, BrushLibrary};
 pub use step_name::Step;
 
@@ -726,6 +726,8 @@ pub struct Editor {
     tool_brushes: [ToolBrush; 3],
     /// The brush being edited in the brush editor.
     editing: Option<BrushEdit>,
+    /// The brush editor's tab last picked: it opens on it while the brush has it.
+    brush_tab: brush_editor::EditorTab,
     /// The library changed since it was last kept.
     library_changed: bool,
     /// Counts strokes, each one's random stamps seeded by it.
@@ -1083,6 +1085,7 @@ impl Editor {
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(ToolBrush::new),
             editing: None,
+            brush_tab: brush_editor::EditorTab::Stroke,
             library_changed: false,
             strokes: 0,
             loads_left: Vec::new(),
@@ -2138,9 +2141,33 @@ impl Editor {
         self.end_stroke();
         let Some((c, i)) = self.brush_place() else { return false };
         let Some(b) = self.library.get(c, i) else { return false };
-        self.editing = Some(BrushEdit::new(c, i, b));
+        let mut edit = BrushEdit::new(c, i, b);
+        edit.select_tab(self.brush_tab);
+        self.editing = Some(edit);
         self.changed();
         true
+    }
+
+    /// The brush editor's tab last picked.
+    pub fn brush_editor_tab(&self) -> brush_editor::EditorTab {
+        self.brush_tab
+    }
+
+    /// The tab the brush editor opens on (while the brush has it).
+    pub fn set_brush_editor_tab(&mut self, tab: brush_editor::EditorTab) {
+        self.brush_tab = tab;
+    }
+
+    /// The open brush editor shows tab `tab` (one the brush has), and opens on it from now on.
+    pub fn select_brush_editor_tab(&mut self, tab: brush_editor::EditorTab) {
+        let mut shown = false;
+        self.edit_brush(|b| {
+            b.select_tab(tab);
+            shown = b.tab == tab;
+        });
+        if shown {
+            self.brush_tab = tab;
+        }
     }
 
     pub fn brush_edit(&self) -> Option<&BrushEdit> {

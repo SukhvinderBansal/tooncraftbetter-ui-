@@ -535,6 +535,12 @@ pub struct AppSettings {
     pub curve: Option<Curve>,
     /// The Settings sheet's tab last shown.
     pub tab: u32,
+    /// The editor's Library: the tab it was left on and its order (one of
+    /// [`crate::editor::LIBRARY_SORTS`]).
+    pub library_tab: crate::editor::LibraryTab,
+    pub library_sort: crate::library::SortOrder,
+    /// The brush editor's tab last picked (its place in [`crate::brush_editor::EditorTab::ALL`]).
+    pub brush_tab: u32,
     /// The export settings the app keeps.
     pub export: crate::export::ExportPrefs,
     /// The selection tool's options.
@@ -788,6 +794,19 @@ impl AppSettings {
         if let Some(t) = int(v.get("tab")) {
             s.tab = t.round().clamp(0.0, 7.0) as u32;
         }
+        let tabs = crate::editor::LibraryTab::ALL;
+        if let Some(t) = int(v.get("libraryTab")).and_then(|t| tabs.get(t.round().clamp(0.0, 9.0) as usize)) {
+            s.library_tab = *t;
+        }
+        s.library_sort = match v.get("librarySortOption").and_then(Value::as_str) {
+            Some("name") => crate::library::SortOrder::Name,
+            Some("kind") => crate::library::SortOrder::Kind,
+            _ => crate::library::SortOrder::LastModified,
+        };
+        if let Some(t) = int(v.get("brushEditorTab")) {
+            let last = crate::brush_editor::EditorTab::ALL.len().saturating_sub(1) as f64;
+            s.brush_tab = t.round().clamp(0.0, last) as u32;
+        }
         if let Some(e) = v.get("export") {
             s.export = crate::export::ExportPrefs::from_json(e);
         }
@@ -859,6 +878,13 @@ impl AppSettings {
             "keys": self.keys.to_json(),
             "pressureCurve": self.curve.as_ref().map_or(Value::Null, Curve::to_json),
             "tab": self.tab,
+            "libraryTab": crate::editor::LibraryTab::ALL.iter().position(|t| *t == self.library_tab).unwrap_or(0),
+            "librarySortOption": match self.library_sort {
+                crate::library::SortOrder::Name => "name",
+                crate::library::SortOrder::Kind => "kind",
+                _ => "modified",
+            },
+            "brushEditorTab": self.brush_tab,
             "export": self.export.to_json(),
             "selection": {
                 "subtractNewAreas": self.selection.subtract,

@@ -1104,8 +1104,12 @@ impl Session {
         self.edit(|e| e.brush_edit().map(|edit| edit.cards()).unwrap_or_default())
     }
 
+    /// The brush editor shows tab `tab`; it opens on it next time too (kept between runs).
     pub fn select_editor_tab(&self, tab: EditorTab) {
-        self.edit(|e| e.edit_brush(|b| b.select_tab(tab)));
+        self.with(|st| {
+            st.editor.select_brush_editor_tab(tab);
+            crate::settings_api::keep_settings(st);
+        });
     }
 
     /// Shows the second brush's settings (or the first's), with the dual brush on.

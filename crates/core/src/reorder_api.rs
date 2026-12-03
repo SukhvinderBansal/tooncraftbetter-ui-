@@ -36,6 +36,30 @@ pub fn list_looks() -> ListLooks {
     }
 }
 
+/// The Scenes popover: its width and its header (the title and the add button) over a row per
+/// scene, the last row reaching its bottom.
+pub const SCENES_WIDTH: f32 = 320.0;
+pub const SCENES_HEADER: f32 = 62.0;
+
+/// The Scenes popover's card on a screen `screen_width` × `screen_height` holding `scenes` rows:
+/// centred on the screen, with no arrow (measured: 320 × 112 for one scene, at 406.5, 316 on the
+/// 1133 × 744 landscape screen), kept 10 inside it.
+#[uniffi::export]
+pub fn scenes_card(screen_width: f32, screen_height: f32, scenes: u32) -> crate::alert::Bounds {
+    let margin = crate::chrome::POPOVER_MARGIN;
+    let height = SCENES_HEADER + SCENE_ROW * scenes as f32;
+    let place = |screen: f32, size: f32| {
+        let at = (screen - size) / 2.0;
+        if at.is_finite() { at.max(margin) } else { margin }
+    };
+    crate::alert::Bounds {
+        x: place(screen_width, SCENES_WIDTH),
+        y: place(screen_height, height),
+        width: SCENES_WIDTH,
+        height,
+    }
+}
+
 #[uniffi::export]
 impl Session {
     /// A press on row `index` of `list` at `x`, `y` (from the list's top left: the first row's
@@ -108,5 +132,20 @@ impl Session {
 
     pub fn move_scene(&self, from: u32, to: u32) -> bool {
         self.edit(|e| e.move_scene(from as usize, to as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scenes_card_is_centred_on_the_screen_as_measured() {
+        let b = scenes_card(1133.0, 744.0, 1);
+        assert_eq!((b.x, b.y, b.width, b.height), (406.5, 316.0, 320.0, 112.0));
+        // more scenes: taller, still centred; past the screen: kept 10 inside its top
+        let b = scenes_card(1133.0, 744.0, 3);
+        assert_eq!((b.y, b.height), (266.0, 212.0));
+        assert_eq!(scenes_card(600.0, 300.0, 9).y, 10.0);
     }
 }

@@ -30,12 +30,13 @@ fn new_effects_start_with_the_apps_settings_and_names() {
     assert_eq!(EffectKind::new(ORIENT), EffectKind::Orient);
     assert_eq!(EffectKind::new(WARP), EffectKind::Warp(crate::distort::Warp::default()));
     assert_eq!(EffectKind::new(MESH), EffectKind::Mesh(mesh::Mesh::default()));
-    for kind in (100..=106).chain(120..=128) {
+    assert_eq!(EffectKind::new(TURBULENT_DISPLACE), EffectKind::TurbulentDisplace(turbulence::Turbulence::default()));
+    for kind in (100..=106).chain(120..=129) {
         assert!(is_effect(kind));
         assert_eq!(EffectKind::new(kind).file_kind(), kind);
         assert_ne!(default_name(kind), "Effect");
     }
-    assert!(!is_effect(10) && !is_effect(107) && !is_effect(129));
+    assert!(!is_effect(10) && !is_effect(107) && !is_effect(130));
     let e = Effect::new(7, ADJUSTMENTS);
     assert_eq!((e.name.as_str(), e.visible), ("Adjustments", true));
     // what changes nothing is passed by
@@ -374,6 +375,41 @@ fn halftone_draws_black_dots_as_large_as_the_colour_is_dark() {
     let mut bled = img_of(20, 20, |_, _| [0.0, 0.0, 0.0, 1.0]);
     passes::halftone(&mut bled, 10.0, 0.0, 1.0);
     assert!(bled.px[0][3] > 0.5);
+}
+
+/// A Turbulent Displace takes each pixel from a little way off: an opaque bar wobbles, no pixel
+/// further from it than the intensity's reach, the same for the same seed and another for
+/// another; without anti-aliasing each pixel is one of the picture's own.
+#[test]
+fn a_turbulent_displace_wobbles_the_picture_within_its_reach() {
+    use super::turbulence::Turbulence;
+    let layer = layer_with_rect(400, 200, (100, 95, 200, 10), [0, 0, 0]);
+    let t = Turbulence { intensity: 0.3, size: 40.0, complexity: 2.0, ..Turbulence::default() };
+    let run = |t: &Turbulence| {
+        apply(&layer, &[EffectKind::TurbulentDisplace(t.at_frame(0))], 2048, [1.0, 0.0, 0.0, 1.0]).unwrap()
+    };
+    let out = run(&t);
+    // nothing further than 30 px (the reach) above or below the bar; some of it moved off its rows
+    let row_ink = |r: &Raster, y: u32| (0..400).map(|x| u32::from(alpha(r, x, y))).sum::<u32>();
+    for y in (0..64).chain(136..200) {
+        assert_eq!(row_ink(&out, y), 0, "row {y}");
+    }
+    let moved: u32 = (64..95).chain(105..136).map(|y| row_ink(&out, y)).sum();
+    assert!(moved > 255 * 200, "{moved}");
+    // nor past its ends by more than the reach
+    for x in (0..69).chain(331..400) {
+        assert!((0..200).all(|y| alpha(&out, x, y) == 0), "column {x}");
+    }
+    // the same seed the same, another seed another
+    assert_eq!(out, run(&t));
+    assert_ne!(out, run(&Turbulence { seed: 2, ..t.clone() }));
+    // a step of evolution another field
+    assert_ne!(out, run(&Turbulence { evolution: 1.0, ..t.clone() }));
+    // nearest pixels: none mixed
+    let hard = run(&Turbulence { anti_alias: false, ..t.clone() });
+    assert!((0..200).all(|y| (0..400).all(|x| matches!(alpha(&hard, x, y), 0 | 255))));
+    // no intensity: nothing to do
+    assert!(EffectKind::TurbulentDisplace(Turbulence { intensity: 0.0, ..t }).is_identity());
 }
 
 #[test]

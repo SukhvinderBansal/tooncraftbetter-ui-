@@ -134,10 +134,11 @@ pub fn menu(ui: &mut Ui, session: &Session) -> Option<Rect> {
 pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
     let o = session.transform_options();
     let l = transform_looks();
-    let lefts = chrome::transform_option_lefts(bar.right(), o.scaling_shown, o.filter.is_some());
+    // narrow or wide (each option's own width)
+    let places = chrome::transform_option_places(bar.right(), o.scaling_shown, o.filter.is_some());
     let rect = |i: usize| {
-        let x = lefts.get(i).copied().unwrap_or(bar.left());
-        Rect::from_min_size(pos2(x, bar.center().y - l.option_height / 2.0), vec2(l.option_width, l.option_height))
+        let (x, w) = places.get(i).map_or((bar.left(), l.option_width), |p| (p.left, p.width));
+        Rect::from_min_size(pos2(x, bar.center().y - l.option_height / 2.0), vec2(w, l.option_height))
     };
     let icon = |ui: &mut Ui, r: Rect, which: Icon, on: bool, id: &str| {
         let response = ui.interact(r, ui.scope_id().with(id), Sense::click());
@@ -157,7 +158,7 @@ pub fn options(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect) {
         state.popover = if open { None } else { Some(Popover::ScalingMode) };
         state.popover_anchor = pos2(mode.center().x, mode.bottom());
     }
-    let flips = lefts.len().saturating_sub(2);
+    let flips = places.len().saturating_sub(2);
     if let Some(f) = o.filter {
         let r = rect(1 + usize::from(o.scaling_shown));
         let open = state.popover == Some(Popover::ResizingFilter);

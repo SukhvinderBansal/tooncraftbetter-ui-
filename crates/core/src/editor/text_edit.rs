@@ -95,6 +95,10 @@ pub struct TextQuad {
     pub corners: Vec<GizmoPoint>,
 }
 
+/// How far above the keyboard the box of the text typed into is kept (interface units; measured
+/// 25 on the landscape screen).
+pub const KEYBOARD_GAP: f32 = 25.0;
+
 /// What the text tool shows over the layer being edited, interface units from the screen's top
 /// left.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -263,6 +267,49 @@ impl Editor {
     }
 
     /// The map from layer `i`'s box to the screen, and back.
+    /// The keyboard now covers `cover` of the screen's height at its bottom (screen units; 0 when
+    /// it is away): while a text is typed into, the canvas is panned up just far enough that the
+    /// text's box ends `KEYBOARD_GAP` above the keyboard (never further than the box's top
+    /// reaching the top bar), and stays panned when the keyboard goes (a pan like any other: the
+    /// view is no longer the fitted one). Asked again as the text grows, it follows.
+    pub fn set_keyboard_cover(&mut self, cover: f32) {
+        self.keyboard = if cover.is_finite() { cover.max(0.0) } else { 0.0 };
+        let lift = self.keyboard_lift_wanted();
+        if lift > 1e-3 {
+            self.glide = None;
+            let m = Affine::translate(Vec2::new(0.0, -lift));
+            self.view = tooncraft_engine::view::View::from_affine(self.view.to_screen().then(m));
+            self.fitted = false;
+            self.view_changed();
+            self.changed();
+        }
+    }
+
+    /// How far up the canvas has to pan for the keyboard: the text box's bottom past the
+    /// keyboard's top less the gap, at most what keeps the box's top below the top bar; none while
+    /// nothing is typed into or no keyboard shows.
+    fn keyboard_lift_wanted(&self) -> f32 {
+        if self.keyboard <= 0.0 {
+            return 0.0;
+        }
+        let Some((_, i)) = self.text_edit_index() else { return 0.0 };
+        let Some((to, _)) = self.box_to_screen(i) else { return 0.0 };
+        let Some(laid) =
+            self.current_drawing().and_then(|d| d.layers.get(i)).and_then(|l| l.text.as_ref()).map(|t| &t.laid)
+        else {
+            return 0.0;
+        };
+        let (w, h) = (laid.width.max(0.0), laid.height.max(0.0));
+        let ys = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| to.apply(Vec2::new(x, y)).y);
+        let bottom = ys.iter().fold(f32::MIN, |a, &b| a.max(b));
+        let top = ys.iter().fold(f32::MAX, |a, &b| a.min(b));
+        let vp = self.viewport;
+        let density = vp.density.max(1e-3);
+        let over = bottom + KEYBOARD_GAP * density - (vp.height - self.keyboard);
+        let room = (top - vp.insets[1]).max(0.0);
+        over.clamp(0.0, room)
+    }
+
     fn box_to_screen(&self, i: usize) -> Option<(Affine, Affine)> {
         let to = self.drawing_layer_world(i)?.then(self.view.to_screen());
         Some((to, to.inverse()?))

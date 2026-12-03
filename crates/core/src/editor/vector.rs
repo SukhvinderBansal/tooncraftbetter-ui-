@@ -516,6 +516,24 @@ mod tests {
         }
     }
 
+    /// A layer of no kind yet (+ › Layer's) takes a vector brush's kind in place: the line goes on
+    /// it, no layer is added above; undone, it is of no kind again.
+    #[test]
+    fn a_vector_brush_on_a_layer_of_no_kind_makes_it_the_vector_layer() {
+        let mut e = editor();
+        assert!(e.add_drawing_layer());
+        assert!(e.current_drawing().unwrap().layers[0].is_untyped());
+        with_mode(&mut e, BrushMode::VectorStroke);
+        assert!(drag(&mut e, &[(20.0, 50.0), (60.0, 40.0), (100.0, 55.0), (150.0, 50.0)]));
+        assert_eq!(layers(&e), vec![("Layer 2".to_owned(), true), ("Layer 1".to_owned(), false)]);
+        assert_eq!(art(&e).shapes.len(), 1);
+        assert!(!e.current_drawing().unwrap().layers[0].untyped);
+        assert_eq!(e.drawing_layers()[0].kind_label, "Vector Layer");
+        assert!(e.undo());
+        assert!(e.current_drawing().unwrap().layers[0].is_untyped());
+        assert_eq!(layers(&e), vec![("Layer 2".to_owned(), false), ("Layer 1".to_owned(), false)]);
+    }
+
     #[test]
     fn a_vector_shape_brush_traces_its_stroke_and_merges_what_overlaps() {
         let mut e = editor();

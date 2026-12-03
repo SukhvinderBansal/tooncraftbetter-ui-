@@ -15,7 +15,6 @@ use tooncraft_core::chrome::cards::{SliderDrag, slider_drag};
 use tooncraft_core::chrome::scroll_within;
 
 /// The sheet's top (below the screen's top), its corners, the tabs' column and the cards' place.
-const SHEET_TOP: f32 = 54.0;
 const SHEET_RADIUS: u8 = 10;
 const TABS_TOP: f32 = 65.0;
 const TAB_ROW: f32 = 50.0;
@@ -277,30 +276,44 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("settings sheet"));
     let p = ui.ctx().layer_painter(layer);
     p.rect_filled(screen, 0, crate::ui::shade(theme().dim));
-    let top = screen.top() + SHEET_TOP + st.pull.max(0.0);
-    let sheet = Rect::from_min_max(pos2(screen.left(), top), pos2(screen.right(), screen.bottom().max(top)));
-    p.rect_filled(sheet, CornerRadius { nw: SHEET_RADIUS, ne: SHEET_RADIUS, sw: 0, se: 0 }, c(theme().background3));
+    // a sheet from under the top, or on a wide screen a card in the middle (a tap beside it closes it)
+    let place = tooncraft_core::settings_sheet_place(screen.width(), screen.height());
+    let frame = Rect::from_min_size(screen.min + vec2(place.x, place.y), vec2(place.width, place.height));
+    let top = frame.top() + if place.card { 0.0 } else { st.pull.max(0.0) };
+    let sheet = Rect::from_min_max(pos2(frame.left(), top), pos2(frame.right(), frame.bottom().max(top)));
+    let r = place.radius.round() as u8;
+    let corners = if place.card { CornerRadius::same(r) } else { CornerRadius { nw: r, ne: r, sw: 0, se: 0 } };
+    p.rect_filled(sheet, corners, c(theme().background3));
     // everything under the sheet is out of reach
     crate::ui::sink(ui, ui.scope_id().with("settings sink"), screen);
-    // pulled down by the header far enough, it closes
-    let head = Rect::from_min_size(pos2(screen.left(), top), vec2(CONTENT_X, 60.0));
-    let pull = hit(ui, ui.scope_id().with("settings pull"), head, Sense::drag());
-    if pull.dragged() {
-        st.pull += pull.drag_delta().y;
-    } else if pull.drag_stopped() {
-        if st.pull > PULL_TO_CLOSE {
+    let free = st.alert.is_none() && st.confirm.is_none() && st.notice.is_none() && st.working.is_none();
+    if place.card {
+        // a tap beside the card closes it
+        let tapped_beside =
+            ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at)));
+        if free && tapped_beside {
             return false;
         }
-        st.pull = 0.0;
+    } else {
+        // pulled down by the header far enough, it closes
+        let head = Rect::from_min_size(pos2(frame.left(), top), vec2(CONTENT_X, 60.0));
+        let pull = hit(ui, ui.scope_id().with("settings pull"), head, Sense::drag());
+        if pull.dragged() {
+            st.pull += pull.drag_delta().y;
+        } else if pull.drag_stopped() {
+            if st.pull > PULL_TO_CLOSE {
+                return false;
+            }
+            st.pull = 0.0;
+        }
     }
-    let x = screen.left();
+    let x = frame.left();
     text(&p, pos2(x + 20.0, top + 32.5), Align2::LEFT_CENTER, "Settings", bold(34.0), theme().foreground);
     let card_x0 = x + CARD_X;
-    let card_x1 = screen.right() - CARD_RIGHT_GAP;
+    let card_x1 = frame.right() - CARD_RIGHT_GAP;
     let content = Rect::from_min_max(pos2(card_x0, top + CARD_TOP), pos2(card_x1, sheet.bottom()));
     let tabs_view = Rect::from_min_max(pos2(x, top + TABS_TOP), pos2(x + CONTENT_X, sheet.bottom()));
     // a press in the tabs or the cards (nothing over the sheet): it may scroll them or pull the sheet
-    let free = st.alert.is_none() && st.confirm.is_none() && st.notice.is_none() && st.working.is_none();
     if !watch_press(ui, st, free && !st.curve, [(Part::Tabs, tabs_view), (Part::Cards, content)]) {
         return false;
     }

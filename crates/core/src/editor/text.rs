@@ -488,6 +488,44 @@ mod tests {
         true
     }
 
+    /// The keyboard over the box typed into: the canvas pans up just enough that the box ends 25
+    /// above it (never past the top bar) and stays there when the keyboard goes or the typing
+    /// ends; a keyboard short of the box moves nothing.
+    #[test]
+    fn typing_lifts_the_canvas_above_the_keyboard_and_lets_it_down_after() {
+        let mut e = editor();
+        e.set_viewport(Viewport { width: 300.0, height: 400.0, density: 1.0, insets: [0.0, 50.0, 0.0, 0.0] });
+        e.tap_tool(Tool::Text);
+        e.begin_text_edit(0, 0);
+        let bottom = |e: &Editor| e.text_gizmo(false).unwrap().frame.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let top = |e: &Editor| e.text_gizmo(false).unwrap().frame.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let before = e.view().to_screen();
+        let same = |e: &Editor| {
+            let m = e.view().to_screen();
+            [m.a - before.a, m.b - before.b, m.c - before.c, m.d - before.d, m.e - before.e, m.f - before.f]
+                .iter()
+                .all(|v| v.abs() < 1e-3)
+        };
+        e.set_keyboard_cover(10.0);
+        assert!(same(&e));
+        e.set_keyboard_cover(200.0);
+        assert!((bottom(&e) - (400.0 - 200.0 - 25.0)).abs() < 0.01, "{}", bottom(&e));
+        // asked again: nothing more to do
+        let lifted = e.view();
+        e.set_keyboard_cover(200.0);
+        assert_eq!(e.view(), lifted);
+        // a taller keyboard: up to the top bar, no further
+        e.set_keyboard_cover(300.0);
+        assert!((top(&e) - 50.0).abs() < 0.01, "{}", top(&e));
+        // the keyboard gone: it stays panned, no longer the fitted view
+        let lifted = e.view();
+        e.set_keyboard_cover(0.0);
+        assert_eq!(e.view(), lifted);
+        assert!(!same(&e));
+        e.set_viewport(Viewport { width: 300.0, height: 401.0, density: 1.0, insets: [0.0, 50.0, 0.0, 0.0] });
+        assert_eq!(e.view(), lifted);
+    }
+
     #[test]
     fn a_text_layer_shows_as_one_in_the_layers_panel() {
         let e = editor();

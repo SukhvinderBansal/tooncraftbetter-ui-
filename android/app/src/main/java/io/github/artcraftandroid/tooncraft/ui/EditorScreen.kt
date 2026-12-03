@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -88,8 +89,7 @@ import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.ToolState
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
-import io.github.artcraftandroid.tooncraft.core.moreWidth
-import io.github.artcraftandroid.tooncraft.core.sliderWidth
+import io.github.artcraftandroid.tooncraft.core.barLooks
 import io.github.artcraftandroid.tooncraft.core.otherBarContent
 import io.github.artcraftandroid.tooncraft.core.scrollWithin
 import io.github.artcraftandroid.tooncraft.core.resetTimelineHeightLabel
@@ -288,6 +288,13 @@ fun EditorScreen(vm: CanvasViewModel) {
             s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density)
             if (s.viewMap() != before) vm.changed()
         }
+        // the keyboard over the text being typed into: the canvas moves up to keep it in sight
+        val keyboard = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(LocalDensity.current)
+        SideEffect {
+            val before = s.viewMap()
+            s.setKeyboardCover(keyboard.toFloat())
+            if (s.viewMap() != before) vm.changed()
+        }
         // the side bars scroll when they don't fit between the top bar and the timeline
         val barH = (h - bar - timelineH).coerceAtLeast(0f)
         var toolScroll by remember { mutableFloatStateOf(0f) }
@@ -397,7 +404,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 toolList.forEachIndexed { i, tool ->
                     val ty = z.topBar + i * z.button - ts
                     At(0f, ty, z.button, z.button) {
-                        IconButton(toolIcon(tool), on = tool == tools.tool, modifier = Modifier.fillMaxSize()) {
+                        IconButton(toolIcon(tool), on = tool == tools.tool && !tools.resting, modifier = Modifier.fillMaxSize()) {
                             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
                             val again = s.tapTool(tool)
                             if (again && tool == io.github.artcraftandroid.tooncraft.core.Tool.SMUDGE && s.liquifyActive()) {
@@ -444,9 +451,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // both open, they share the column: the layers part as tall as its rows, at most half
         // (left-handed, the panel takes no room for the tool options' tab)
-        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !sides.leftHanded) z.labelsTab else 0f
+        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !tools.resting && !sides.leftHanded) z.labelsTab else 0f
         val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
+        // the canvas moves to the middle of the room beside the docked panel (while it fits there)
+        val panelColumn = if ((layersOpen || propertiesOpen) && !fullscreen) z.panelWidth * density else 0f
+        SideEffect {
+            val before = s.viewMap()
+            if (sides.leftHanded) s.setPanelColumn(panelColumn, 0f) else s.setPanelColumn(0f, panelColumn)
+            if (s.viewMap() != before) vm.changed()
+        }
         val split = if (layersOpen && propertiesOpen) {
             val rows = remember(vm.version) { s.drawingLayers().size }
             panelTop + minOf(z.panelRow * rows + z.panelHeader, (panelBottom - panelTop) / 2f)
@@ -480,7 +494,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             menuRow = row
             popover = Popover.CELL_MENU
             anchor = Offset(x, y)
-        }, hierarchyOpen = popover == Popover.HIERARCHY, onHierarchy = {
+        }, hierarchyOpen = popover == Popover.HIERARCHY, curvesOpen = popover == Popover.EASING, onHierarchy = {
             popover = if (popover == Popover.HIERARCHY) null else Popover.HIERARCHY
         }, onHierarchyButton = { hierarchyButton = it }, onCursorMenu = { x, y ->
             popover = Popover.CURSOR_MENU
@@ -631,7 +645,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                     }
                 }
             }
-            Popover.SCENES -> ScenesPopover(s, vm, w, anchor.x, anchor.y) { popover = null }
+            Popover.SCENES -> ScenesPopover(s, vm, w, h) { popover = null }
             Popover.HIERARCHY -> HierarchyPopover(s, vm, w, hierarchyButton.x, hierarchyButton.y) { popover = null }
             Popover.CELL_MENU -> {
                 // a transform row's cell menu: its one item opens the popover
@@ -803,6 +817,8 @@ private fun TopBar(
     At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onFullscreen)) { drawIcon(Icon.FULLSCREEN, rgb(t.foreground).copy(alpha = 0.2f)) }
     }
+    // no tool in hand (put down for an effect): no options
+    if (tools.resting) return
     if (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.POINTER) {
         TransformOptions(s, vm, w, onScalingModes, onResizingFilters)
         return
@@ -817,12 +833,14 @@ private fun TopBar(
     }
     if (!tools.tool.hasOptions()) return
     val fill = tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.FILL
-    val sw = sliderWidth(w)
+    // narrow or wide (a screen wider than the reference's portrait): the core's sizes and gaps
+    val bl = remember(w) { barLooks(w) }
+    val sw = bl.sliderWidth
     val strengthRight = w - z.fullscreen - z.fullscreenInset - 23f
     // the fill tool's More sits where the strength slider ends, its Threshold slider before it
-    val moreW = moreWidth(w)
+    val moreW = bl.moreWidth
     val strengthLeft = if (fill) strengthRight - moreW else strengthRight - sw
-    val sizeLeft = if (fill) strengthLeft - z.moreGap - sw else strengthLeft - z.sliderGap - sw
+    val sizeLeft = if (fill) strengthLeft - bl.moreGap - sw else strengthLeft - bl.sliderGap - sw
     val names = if (fill) listOf("Threshold", "More") else listOf("Size", "Strength")
     val secondW = if (fill) moreW else sw
     val drop = if (labels) z.labelsSliderDrop else 0f
@@ -835,7 +853,7 @@ private fun TopBar(
         (tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.BRUSH || tools.tool == io.github.artcraftandroid.tooncraft.core.Tool.ERASER)
     val firstLeft = if (liquifyShown || editShapeShown) liquifyOptionLeft(w, w) else sizeLeft
     if (labels) {
-        val tabLeft = firstLeft - 30f
+        val tabLeft = firstLeft - bl.tabBefore
         Canvas(Modifier.offset((tabLeft - 10f).dp, 0.dp).size((w - z.sideBar - tabLeft + 10f).dp, (z.topBar + z.labelsTab).dp).blockTouches()) {
             val u = density
             val fill = rgb(t.background2)
@@ -856,8 +874,8 @@ private fun TopBar(
                 fill,
             )
         }
-        At(sizeLeft, z.labelsTextY - 10f, sw, 20f) { Label(names[0], 12f, rgb(t.foreground)) }
-        At(strengthLeft, z.labelsTextY - 10f, secondW, 20f) { Label(names[1], 12f, rgb(t.foreground)) }
+        At(sizeLeft, z.labelsTextY - 12f, sw, 24f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label(names[0], bl.labelSize, rgb(t.foreground), semibold = bl.labelSemibold) } }
+        At(strengthLeft, z.labelsTextY - 12f, secondW, 24f) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label(names[1], bl.labelSize, rgb(t.foreground), semibold = bl.labelSemibold) } }
     }
     if (fill) {
         At(sizeLeft, drop, sw, z.topBar) {
@@ -896,7 +914,7 @@ private fun TopBar(
         if (liquifyShown) LiquifyButton(s, vm, w, drop, labels) {}
         if (editShapeShown) EditShapeButton(s, vm, w, drop)
     }
-    At(firstLeft - 21f - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
+    At(firstLeft - bl.arrowBefore - 12.5f, (z.topBar - 38f) / 2f, 25f, 38f) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onLabels)) {
             val c = center
             val u = density

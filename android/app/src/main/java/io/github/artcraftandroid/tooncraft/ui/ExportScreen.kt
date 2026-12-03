@@ -191,7 +191,9 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
     var sharing by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(false) }
     val version = vm.version
-    val layout = remember(version, w, h) { exportLayout(w, h, s.exportAspect()) }
+    // the wide layout's file types (MP4 | MOV, the picture formats) in a column of their own
+    val fileTypes = remember(version) { s.exportFileTypes() }
+    val layout = remember(version, w, h) { exportLayout(w, h, s.exportAspect(), fileTypes != null) }
     val page = remember(version, layout.compact) { s.exportPage(layout.compact) }
 
     // Cancel: the sheet goes at once, and the job's thread stops at its next look
@@ -383,9 +385,10 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         exportTabs().forEachIndexed { i, info ->
             val y = sizes.bar + 11f + i * sizes.tabRow
             val on = info.tab == current
+            // the chosen type on the accent
             Box(
                 Modifier.offset(12.dp, y.dp).size((sizes.tabsW - 24f).dp, sizes.tabRow.dp)
-                    .background(if (on) rgb(t.background2) else Color.Transparent, RoundedCornerShape(8.dp))
+                    .background(if (on) rgb(t.accent2) else Color.Transparent, RoundedCornerShape(8.dp))
                     .tap {
                         if (!on) {
                             s.setExportTab(info.tab)
@@ -396,10 +399,31 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
             )
             val colour = if (on) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.5f)
             At(12f + 25f - 20f, y + sizes.tabRow / 2f - 20f, 40f, 40f) {
-                Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) rgb(t.background2) else rgb(t.background3)) }
+                Canvas(Modifier.fillMaxSize()) { drawIcon(info.icon, colour, if (on) rgb(t.accent2) else rgb(t.background3)) }
             }
             Box(Modifier.offset((12f + 55f).dp, y.dp).size(170.dp, sizes.tabRow.dp), contentAlignment = Alignment.CenterStart) {
                 T(info.label, 19f, colour, FontWeight.Bold)
+            }
+        }
+        // the tab's file types: a chip each, the chosen one on the accent
+        if (fileTypes != null && layout.typesW > 0f) {
+            val row = sizes.typeRow
+            val inset = sizes.typeChipInset
+            fileTypes.items.forEachIndexed { i, label ->
+                val on = fileTypes.chosen?.toInt() == i
+                val y = layout.typesTop + i * row
+                Box(
+                    Modifier.offset(layout.typesX.dp, (y + inset).dp).size(layout.typesW.dp, (row - 2f * inset).dp)
+                        .background(if (on) rgb(t.accent2) else Color.Transparent, RoundedCornerShape(8.dp))
+                        .tap {
+                            if (!on) {
+                                s.exportChoose(io.github.artcraftandroid.tooncraft.core.ExportControl.FILE_TYPE, i.toUInt())
+                                vm.changed()
+                            }
+                        }
+                        .padding(start = sizes.typeTextX.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) { T(label, sizes.typeText, if (on) rgb(t.foreground) else rgb(t.foreground).copy(alpha = 0.5f)) }
             }
         }
     }

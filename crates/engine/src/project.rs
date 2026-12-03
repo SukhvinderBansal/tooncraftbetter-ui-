@@ -80,6 +80,10 @@ pub struct DrawingLayer {
     pub text: Option<TextArt>,
     /// A sound row's piece of sound (it has no picture); none for any other layer.
     pub audio: Option<AudioUse>,
+    /// A layer of no kind yet: made by the Layers panel's + › Layer (a placeholder in files) and
+    /// empty. It is kept as a pixel layer, and takes the kind of what is first put on it (see
+    /// [`DrawingLayer::is_untyped`]).
+    pub untyped: bool,
 }
 
 impl Nested for DrawingLayer {
@@ -147,6 +151,16 @@ impl DrawingLayer {
 
     /// A plain pixel layer: painted on, not drawn from shapes, a path, a text or a clip, nor a
     /// group, nor a piece of sound.
+    /// Whether it has no kind yet: made untyped and still holding nothing (no pixels, effects or
+    /// keys), so what is first put on it gives it its kind.
+    pub fn is_untyped(&self) -> bool {
+        self.untyped
+            && self.is_pixel()
+            && self.effects.is_empty()
+            && self.keyframes.channels.iter().all(|c| c.keys.is_empty())
+            && self.pixels.is_clear()
+    }
+
     pub fn is_pixel(&self) -> bool {
         !self.is_vector()
             && !self.is_group()
@@ -661,6 +675,25 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Whether a layer of no kind yet in it was given something (see [`Clip::settle_untyped`]).
+    pub fn untyped_to_settle(&self) -> bool {
+        self.layers
+            .iter()
+            .flat_map(|r| r.drawings.iter())
+            .flat_map(|d| d.layers.iter())
+            .any(|l| l.untyped && !l.is_untyped())
+    }
+
+    /// Every layer of no kind yet in it that something was put on keeps the kind it took (a pixel
+    /// layer's, unless it became another), so taking that away again leaves the kind.
+    pub fn settle_untyped(&mut self) {
+        for l in self.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()).flat_map(|d| d.layers.iter_mut()) {
+            if l.untyped && !l.is_untyped() {
+                l.untyped = false;
+            }
+        }
+    }
+
     /// The paper's colour on frame `frame` (from 1): its keys' there (their frames from the clip's
     /// first at 0), else its plain colour; opaque.
     pub fn paper_colour_at(&self, frame: u32) -> Rgba {
@@ -1157,7 +1190,14 @@ impl Project {
             path: None,
             text: None,
             audio: None,
+            untyped: false,
         }
+    }
+
+    /// A new layer of no kind yet (what the Layers panel's + › Layer makes): an empty pixel layer
+    /// that takes the kind of what is first put on it.
+    pub fn new_untyped_layer(&mut self, name: &str) -> DrawingLayer {
+        DrawingLayer { untyped: true, ..self.new_drawing_layer(name) }
     }
 
     /// A new empty group of layers (Pass Through, open), its pivot on the canvas's corner until it

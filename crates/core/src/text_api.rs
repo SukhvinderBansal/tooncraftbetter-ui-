@@ -63,6 +63,12 @@ impl Session {
         self.edit(|e| e.text_editing())
     }
 
+    /// The on-screen keyboard covers `cover` screen units of the screen's bottom (0 when it is
+    /// away): the canvas moves up to keep the text typed into above it, and back down after.
+    pub fn set_keyboard_cover(&self, cover: f32) {
+        self.edit(|e| e.set_keyboard_cover(cover));
+    }
+
     /// The box over the text being edited (`can_paste`: the clipboard holds text, for the edit
     /// menu), the caret blinking by the session's clock; none when none is.
     pub fn text_gizmo(&self, can_paste: bool) -> Option<TextGizmo> {

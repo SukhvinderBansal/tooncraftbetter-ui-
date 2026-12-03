@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -321,7 +322,8 @@ fun IconButton(
 
 /** A label in the bars' look. */
 @Composable
-fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false) {
+fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false, overflow: Boolean = false) {
+    // [overflow]: kept on one line past its box, centred on it, rather than broken at a space
     Text(
         text,
         color = colour,
@@ -329,6 +331,8 @@ fun Label(text: String, size: Float, colour: Color, semibold: Boolean = false) {
         fontFamily = Look.family,
         fontWeight = if (semibold) FontWeight.SemiBold else FontWeight.Normal,
         maxLines = 1,
+        softWrap = !overflow,
+        modifier = if (overflow) Modifier.wrapContentWidth(unbounded = true) else Modifier,
     )
 }
 

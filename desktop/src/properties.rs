@@ -928,6 +928,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         bone_bindings_page(ui, session, state, panel);
         return;
     }
+    // a layer of no kind yet: its tab shows no cards
+    if !animation && session.properties_untyped() {
+        return;
+    }
     let top = if alone { k::first_card_top_untabbed(tabs.top()) } else { k::first_card_top(tabs.bottom()) };
     // the cards below the tabs scroll up and down in the column (the wheel or a trackpad over it),
     // every card laid out and the column showing its part

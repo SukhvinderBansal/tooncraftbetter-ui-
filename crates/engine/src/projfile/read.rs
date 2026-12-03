@@ -589,7 +589,7 @@ fn kind_name(kind: i64) -> String {
         10 => "row".into(),
         11 => "background".into(),
         12 => "video layer".into(),
-        100..=106 | 120..=128 => "effect".into(),
+        100..=106 | 120..=129 => "effect".into(),
         k => format!("layer of unknown kind {k}"),
     }
 }
@@ -989,6 +989,7 @@ impl Reader {
             path: None,
             text: None,
             audio: Some(audio.clone()),
+            untyped: false,
         };
         if named {
             let snap = Snap::Audio {
@@ -1481,6 +1482,7 @@ impl Reader {
                     path: None,
                     text: None,
                     audio: None,
+                    untyped: false,
                 });
             }
             k => {
@@ -1534,6 +1536,7 @@ impl Reader {
             path: None,
             text: None,
             audio: None,
+            untyped: false,
         };
         if named {
             let snap = Snap::Pixel {
@@ -1598,6 +1601,7 @@ impl Reader {
             path: None,
             text: None,
             audio: None,
+            untyped: false,
         };
         // drawn the first time it is shown (a large project's art all drawn as it opened took
         // gigabytes), and again whenever it was let go of to keep within the memory's budget
@@ -1676,6 +1680,7 @@ impl Reader {
             path: Some(art),
             text: None,
             audio: None,
+            untyped: false,
         };
         // its shape at its first frame worked out now (what selecting it reads), its pixels drawn
         // the first time it is shown (as a vector layer's)
@@ -1752,6 +1757,7 @@ impl Reader {
             path: None,
             text: Some(art),
             audio: None,
+            untyped: false,
         };
         l.redraw();
         if named {
@@ -1839,6 +1845,7 @@ impl Reader {
             path: None,
             text: None,
             audio: None,
+            untyped: false,
         };
         if named {
             let snap = Snap::Symbol {

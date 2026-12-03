@@ -110,10 +110,11 @@ pub use backup::BackupCard;
 pub use backup_api::BackupNotice;
 pub use blend_api::BlendPicker;
 pub use brush_api::{
-    BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
-    CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon, brush_action_label,
-    brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon, collection_action_label,
-    library_add_actions, library_add_icon, library_add_label, texture_add_menu, texture_import_endings,
+    BrushAction, BrushEditorLayout, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView,
+    CollectionAction, CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon,
+    brush_action_label, brush_editor_layout, brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon,
+    collection_action_label, library_add_actions, library_add_icon, library_add_label, texture_add_menu,
+    texture_import_endings,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,
@@ -147,7 +148,10 @@ pub use editor::{
 };
 pub use editor::{CropGizmo, CropHandle, CropLabel};
 pub use editor::{MeshBar, MeshGizmo, MeshMode, WarpAnswer, WarpPrompt};
-pub use effects_api::{EFFECT_GROUP_ROW, EFFECT_LIST_TOP, EFFECT_ROW, EffectPage, EffectPageRow, effect_list_top};
+pub use effects_api::{
+    EFFECT_GROUP_ROW, EFFECT_LIST_TOP, EFFECT_ROW, EffectPage, EffectPageRow, EffectPageSizes, effect_list_top,
+    effect_page_sizes,
+};
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
@@ -163,7 +167,8 @@ pub use gesture_api::pipette_looks;
 pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{
-    EasingAction, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_modes, easing_presets,
+    EasingAction, EasingLooks, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_looks,
+    easing_modes, easing_presets, easing_value_at,
 };
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{
@@ -185,7 +190,7 @@ pub use path_api::{
 };
 pub use projects_import::{OPENING, ProjectsImportReport, opening_title};
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
-pub use reorder_api::{ListLooks, list_looks};
+pub use reorder_api::{ListLooks, list_looks, scenes_card};
 pub use selection_api::{
     SelectionLooks, SelectionOptions, max_soft_edge, selection_action_icon, selection_action_label, selection_looks,
     selection_mode_icon, selection_mode_label, selection_mode_title, selection_modes,
@@ -193,8 +198,8 @@ pub use selection_api::{
 pub use settings::Pref;
 pub use settings_api::{
     InfoValue, PressureCurveView, SettingsButton, SettingsCard, SettingsChoices, SettingsControl, SettingsGroup,
-    SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo,
-    settings_sizes, settings_tabs,
+    SettingsItem, SettingsKind, SettingsOutcome, SettingsPage, SettingsSizes, SettingsTab, SettingsTabInfo, SheetPlace,
+    settings_sheet_place, settings_sizes, settings_tabs,
 };
 pub use shape_edit_api::{EditShapeButton, ShapeHandle, ShapeHandleLooks, shape_handle_looks};
 pub use slider_preview::{SliderPreview, SliderPreviewLook, slider_preview_look, slider_preview_place};
@@ -262,6 +267,9 @@ pub struct CanvasSize {
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct ToolState {
     pub tool: Tool,
+    /// No tool in hand (an effect was added or picked over a drawing tool): the tool bar shows
+    /// none chosen and the top bar no options.
+    pub resting: bool,
     /// 0..1 along the slider, and the size it gives in pixels.
     pub size: f32,
     pub size_px: f32,
@@ -1932,6 +1940,13 @@ impl Session {
         self.edit(|e| e.set_viewport(Viewport { width, height, density, insets: [left, top, right, bottom] }));
     }
 
+    /// The Layers or Properties panel's column docked over the canvas's area, `left` and `right`
+    /// (screen units; 0 when none shows): the canvas moves to the middle of the room beside it
+    /// while it fits there.
+    pub fn set_panel_column(&self, left: f32, right: f32) {
+        self.edit(|e| e.set_panel_column(left, right));
+    }
+
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
     pub fn view_map(&self) -> Vec<f32> {
         self.edit(|e| {
@@ -2039,6 +2054,7 @@ impl Session {
     pub fn tool_state(&self) -> ToolState {
         self.edit(|e| ToolState {
             tool: e.tool(),
+            resting: e.tool_resting(),
             size: e.brush_size(),
             size_px: e.brush_size_px(),
             strength: e.brush_strength(),
@@ -2239,6 +2255,12 @@ impl Session {
         self.edit(|e| e.properties_blank())
     }
 
+    /// Whether the Properties panel's layer tab shows no cards (the selected drawing layer is of
+    /// no kind yet).
+    pub fn properties_untyped(&self) -> bool {
+        self.edit(|e| e.properties_untyped())
+    }
+
     /// A notice to show over the canvas (each given once), such as a fill that found no closed
     /// area or the step an undo took back: shown whole for [`chrome::NOTICE_HOLD`], then faded
     /// out over its own time (see [`chrome::notice_alpha`]).
@@ -2382,7 +2404,9 @@ impl Session {
             let (locked, fill_reference) = layer.as_ref().map_or((false, false), |l| (l.locked, l.fill_reference));
             // only a pixel layer's transparency can be locked
             let symbol = layer.as_ref().is_some_and(|l| l.symbol);
-            let alpha_lock = layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path).map(|l| l.alpha_lock);
+            let untyped = layer.as_ref().is_some_and(|l| l.untyped);
+            let alpha_lock =
+                layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path && !l.untyped).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
             let merges = Merges {
                 rasterize: e.can_rasterize_layer(i),
@@ -2391,7 +2415,16 @@ impl Session {
                 vector_layer: e.can_create_vector_layer(i),
                 vector_group: e.can_create_vector_group(i),
             };
-            layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol)
+            let mut groups =
+                layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol);
+            // a layer of no kind yet holds nothing to clear
+            if untyped {
+                for g in &mut groups {
+                    g.retain(|a| *a != LayerAction::Clear);
+                }
+                groups.retain(|g| !g.is_empty());
+            }
+            groups
         })
     }
 

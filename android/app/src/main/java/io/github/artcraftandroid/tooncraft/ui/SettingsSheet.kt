@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,6 +66,7 @@ import io.github.artcraftandroid.tooncraft.core.SettingsKind
 import io.github.artcraftandroid.tooncraft.core.SettingsOutcome
 import io.github.artcraftandroid.tooncraft.core.SettingsTab
 import io.github.artcraftandroid.tooncraft.core.settingsSizes
+import io.github.artcraftandroid.tooncraft.core.settingsSheetPlace
 import io.github.artcraftandroid.tooncraft.core.settingsTabs
 import io.github.artcraftandroid.tooncraft.core.SliderDrag
 import io.github.artcraftandroid.tooncraft.core.sliderDrag
@@ -95,7 +97,6 @@ private object SettingsLook {
     val curve get() = rgb(t.curve)
     val curvePoint get() = rgb(t.curvePoint)
     val curveReset get() = rgb(t.curveReset)
-    const val SHEET_TOP = 54f
     const val TABS_TOP = 65f
     const val TAB_ROW = 50f
     const val CONTENT_X = 214f
@@ -142,9 +143,13 @@ private fun CanvasViewModel.settingsChanged(s: Session) {
  * and does is the core's.
  */
 @Composable
-fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab: SettingsTab, toFill: Boolean, onClose: () -> Unit) {
+fun SettingsSheet(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Float, startTab: SettingsTab, toFill: Boolean, onClose: () -> Unit) {
     val t = Look.theme
     val k = SettingsLook
+    // a sheet from under the top, or on a wide screen a card in the middle (a tap beside it closes it)
+    val place = remember(screenW, screenH) { settingsSheetPlace(screenW, screenH) }
+    val w = place.width
+    val h = place.y + place.height
     var pull by remember { mutableFloatStateOf(0f) }
     var tab by remember { mutableStateOf(startTab) }
     var picker by remember { mutableStateOf<SettingsControl?>(null) }
@@ -203,14 +208,26 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
             }
         }
     }
-    val top = k.SHEET_TOP + pull.coerceAtLeast(0f)
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f)).blockTouches())
+    val top = place.y + if (place.card) 0f else pull.coerceAtLeast(0f)
+    val dim = Modifier.fillMaxSize().background(Color.Black.copy(alpha = t.dim.toFloat() / 255f))
+    if (place.card) {
+        Box(dim.pointerInput(Unit) {
+            detectTapGestures {
+                s.settingsStopRecording()
+                onClose()
+            }
+        })
+    } else {
+        Box(dim.blockTouches())
+    }
+    Box(Modifier.offset(place.x.dp, 0.dp).fillMaxSize()) {
+    val corners = if (place.card) RoundedCornerShape(place.radius.dp) else RoundedCornerShape(topStart = place.radius.dp, topEnd = place.radius.dp)
     Box(
         Modifier.offset(0.dp, top.dp).size(w.dp, (h - top).coerceAtLeast(0f).dp)
-            .background(rgb(t.background3), RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)).blockTouches(),
+            .background(rgb(t.background3), corners).blockTouches(),
     )
-    // the header: pulled down far enough, the sheet closes
-    Box(
+    // the header: pulled down far enough, the sheet closes (a card closes by a tap beside it)
+    if (!place.card) Box(
         Modifier.offset(0.dp, top.dp).size(k.CONTENT_X.dp, 60.dp).pointerInput(Unit) {
             detectVerticalDragGestures(
                 onDragEnd = {
@@ -264,7 +281,6 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
             Box(Modifier.height(10.dp))
         }
     }
-    val shownAlert = alert
     if (curve) {
         CurvePage(s, vm, k.CONTENT_X, top, w - k.CONTENT_X, h - top) { curve = false }
     } else {
@@ -297,20 +313,22 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, startTab:
             }
         }
     }
+    }
     // an alert without buttons (a backup's end, a cleanup's) goes by itself
     val shownNotice = notice
+    val shownAlert = alert
     if (shownNotice != null) {
-        TitleNotice(w, h, shownNotice.first, shownNotice.third, shownNotice.second) { notice = null }
+        TitleNotice(screenW, screenH, shownNotice.first, shownNotice.third, shownNotice.second) { notice = null }
     } else if (shownAlert != null) {
-        Alert(w, h, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
+        Alert(screenW, screenH, shownAlert.first, shownAlert.second, listOf("OK" to false)) { alert = null }
     }
     confirm?.let { ask ->
-        Alert(w, h, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to ask.destructive)) { choice ->
+        Alert(screenW, screenH, ask.title, ask.message, listOf("Cancel" to false, ask.confirm to ask.destructive)) { choice ->
             confirm = null
             if (choice == 1) onOutcome(s.settingsConfirmed(ask.button))
         }
     }
-    working?.let { ProgressOverlay(w, h, it, null, null) }
+    working?.let { ProgressOverlay(screenW, screenH, it, null, null) }
 }
 
 /** One card: its parts (a title, or a line and a title) and rows. */

@@ -34,7 +34,7 @@ import io.github.artcraftandroid.tooncraft.core.pathModeIcon
 import io.github.artcraftandroid.tooncraft.core.pathModeLabel
 import io.github.artcraftandroid.tooncraft.core.pathModeLooks
 import io.github.artcraftandroid.tooncraft.core.pathModes
-import io.github.artcraftandroid.tooncraft.core.pathOptionLefts
+import io.github.artcraftandroid.tooncraft.core.pathOptionPlaces
 import io.github.artcraftandroid.tooncraft.core.shapePopoverLooks
 import io.github.artcraftandroid.tooncraft.core.ToolPopover
 import io.github.artcraftandroid.tooncraft.core.toolPopoverPlace
@@ -51,11 +51,11 @@ private val modeLooks = pathModeLooks()
 @Composable
 fun PathOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit) {
     val o = remember(vm.version) { s.pathOptions() }
-    val lefts = remember(w) { pathOptionLefts(w) }
+    val places = remember(w) { pathOptionPlaces(w) }
     val top = (Look.sizes.topBar - gizmoLooks.optionHeight) / 2f
     @Composable
     fun Option(i: Int, icon: Icon, on: Boolean, onTap: () -> Unit) {
-        At(lefts[i], top, gizmoLooks.optionWidth, gizmoLooks.optionHeight) {
+        At(places[i].left, top, places[i].width, gizmoLooks.optionHeight) {
             Box(
                 Modifier.fillMaxSize()
                     .background(if (on) rgb(Look.theme.accent2) else Color.Transparent, RoundedCornerShape(gizmoLooks.optionRadius.dp))
@@ -72,7 +72,7 @@ fun PathOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Floa
         s.setPathSnapping(!o.snapping)
         vm.changed()
     }
-    Option(1, pathModeIcon(o.mode), false) { onModes(lefts[1] + gizmoLooks.optionWidth / 2f, top + gizmoLooks.optionHeight) }
+    Option(1, pathModeIcon(o.mode), false) { onModes(places[1].left + places[1].width / 2f, top + gizmoLooks.optionHeight) }
 }
 
 /** The path tool's modes under their button, the current one ticked. */

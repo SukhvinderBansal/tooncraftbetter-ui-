@@ -96,6 +96,62 @@ pub fn easing_presets() -> Vec<String> {
     PRESETS.iter().map(|(name, _)| (*name).to_owned()).collect()
 }
 
+/// The easing popover's settings card and preview (as measured): the card from `card_x` past the
+/// list (and the graph), `card_top` below the popover's top, `card_width` wide and `card_height`
+/// tall for the curve shown; the preview's dot `dot` wide, its middle `dot_x` past the graph's
+/// right edge, rising through the curve's values in `preview_ms`, then still for `hold_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct EasingLooks {
+    pub card_x: f32,
+    pub card_top: f32,
+    pub card_width: f32,
+    pub card_height: f32,
+    pub dot: f32,
+    pub dot_x: f32,
+    pub preview_ms: u32,
+    pub hold_ms: u32,
+}
+
+/// A settings row's height in the card, and the card's room above its first and below its last.
+pub const EASING_ROW: f32 = 56.0;
+const EASING_CARD_PAD: f32 = 15.0;
+/// The custom curve's card (Allow Overshoot, its slider and its presets).
+const EASING_CUSTOM_CARD: f32 = 246.0;
+
+/// The card's sliders for `view`: Intensity, Bounciness and First Bounce, then Step or Previous
+/// Keyframes.
+fn easing_rows(view: &EasingView) -> u32 {
+    u32::from(view.has_intensity) + 2 * u32::from(view.is_bounce) + 1
+}
+
+/// [`EasingLooks`] for `view`.
+#[uniffi::export]
+pub fn easing_looks(view: &EasingView) -> EasingLooks {
+    let card_height =
+        if view.is_custom { EASING_CUSTOM_CARD } else { EASING_CARD_PAD + EASING_ROW * easing_rows(view) as f32 };
+    EasingLooks {
+        card_x: 12.0,
+        card_top: 33.5,
+        card_width: 192.0,
+        card_height,
+        dot: 20.0,
+        dot_x: 35.0,
+        preview_ms: 1200,
+        hold_ms: 600,
+    }
+}
+
+/// The curve's value at `t` (0..1) along its drawn points, for the preview's dot.
+#[uniffi::export]
+pub fn easing_value_at(view: &EasingView, t: f32) -> f32 {
+    let n = view.curve.len().saturating_sub(1).max(1);
+    let f = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 } * n as f32;
+    let i = (f as usize).min(n - 1);
+    let a = view.curve.get(i).copied().unwrap_or(0.0);
+    let b = view.curve.get(i + 1).copied().unwrap_or(a);
+    a + (b - a) * (f - i as f32)
+}
+
 fn view(e: &Easing, overshoot: bool) -> EasingView {
     let index = |i: Option<usize>| u32::try_from(i.unwrap_or(0)).unwrap_or(0);
     EasingView {
@@ -407,6 +463,25 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As measured: Linear's card holds only Step, 71 points tall and 192 wide, 33.5 below the
+    /// popover's top; the dot, 20 wide, 35 past the graph, rises from its foot to its top.
+    #[test]
+    fn the_settings_card_is_as_tall_as_its_rows_and_the_dot_follows_the_curve() {
+        let linear = view(&Easing::new(EaseKind::Linear), false);
+        let l = easing_looks(&linear);
+        assert_eq!((l.card_x, l.card_top, l.card_width, l.card_height), (12.0, 33.5, 192.0, 71.0));
+        assert_eq!((l.dot, l.dot_x), (20.0, 35.0));
+        let back = view(&Easing::new(EaseKind::Back), false);
+        assert_eq!(easing_looks(&back).card_height, 15.0 + 2.0 * 56.0);
+        let bounce = view(&Easing::new(EaseKind::Bounce), false);
+        assert_eq!(easing_looks(&bounce).card_height, 15.0 + 3.0 * 56.0);
+        assert_eq!(easing_looks(&view(&Easing::new(EaseKind::Custom), false)).card_height, 246.0);
+        assert_eq!(easing_value_at(&linear, 0.0), 0.0);
+        assert!((easing_value_at(&linear, 0.25) - 0.25).abs() < 1e-3);
+        assert!((easing_value_at(&linear, 1.0) - 1.0).abs() < 1e-4);
+        assert_eq!(easing_value_at(&linear, f32::NAN), 0.0);
+    }
 
     #[test]
     fn the_popovers_lists_and_view_come_from_the_curve() {

@@ -51,7 +51,7 @@ import io.github.artcraftandroid.tooncraft.core.scalingModeIcon
 import io.github.artcraftandroid.tooncraft.core.scalingModeLabel
 import io.github.artcraftandroid.tooncraft.core.scalingModes
 import io.github.artcraftandroid.tooncraft.core.transformLooks
-import io.github.artcraftandroid.tooncraft.core.transformOptionLefts
+import io.github.artcraftandroid.tooncraft.core.transformOptionPlaces
 
 private val looks = transformLooks()
 
@@ -174,12 +174,12 @@ fun TransformGizmoOverlay(s: Session, vm: CanvasViewModel, canvasTop: Float, can
 fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit, onFilters: (Float, Float) -> Unit) {
     val o = remember(vm.version) { s.transformOptions() }
     val withFilter = o.filter != null
-    val lefts = remember(w, o.scalingShown, withFilter) { transformOptionLefts(w, o.scalingShown, withFilter) }
+    val places = remember(w, o.scalingShown, withFilter) { transformOptionPlaces(w, o.scalingShown, withFilter) }
     val z = Look.sizes
     val top = (z.topBar - looks.optionHeight) / 2f
     @Composable
     fun Option(i: Int, icon: Icon, on: Boolean, onTap: () -> Unit) {
-        At(lefts[i], top, looks.optionWidth, looks.optionHeight) {
+        At(places[i].left, top, places[i].width, looks.optionHeight) {
             Box(
                 Modifier.fillMaxSize()
                     .background(if (on) rgb(Look.theme.accent2) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
@@ -198,10 +198,10 @@ fun TransformOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         vm.changed()
     }
     // several things selected: no scaling mode
-    if (o.scalingShown) Option(1, scalingModeIcon(o.scaling), false) { onModes(lefts[1] + looks.optionWidth / 2f, top + looks.optionHeight) }
+    if (o.scalingShown) Option(1, scalingModeIcon(o.scaling), false) { onModes(places[1].left + places[1].width / 2f, top + looks.optionHeight) }
     val filterAt = if (o.scalingShown) 2 else 1
-    o.filter?.let { f -> Option(filterAt, resizeFilterIcon(f), false) { onFilters(lefts[filterAt] + looks.optionWidth / 2f, top + looks.optionHeight) } }
-    val flips = lefts.size - 2
+    o.filter?.let { f -> Option(filterAt, resizeFilterIcon(f), false) { onFilters(places[filterAt].left + places[filterAt].width / 2f, top + looks.optionHeight) } }
+    val flips = places.size - 2
     Option(flips, Icon.FLIP_ACROSS, false) {
         s.flipLayer(true)
         vm.changed()

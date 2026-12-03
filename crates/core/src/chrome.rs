@@ -122,6 +122,8 @@ pub struct Theme {
     pub button_pressed: u32,
     pub button_text: u32,
     pub editor_button: u32,
+    /// The onion skin's out-of-pegs buttons while their neighbour is on its pegs: a dot.
+    pub peg_dot: u32,
     /// The brush editor's labels and a slider's empty track on its page.
     pub editor_label: u32,
     pub editor_track: u32,
@@ -238,6 +240,7 @@ pub const DARK: Theme = Theme {
     button_pressed: 0x484848,
     button_text: 0xDFDFDF,
     editor_button: 0x505050,
+    peg_dot: 0x505050,
     editor_label: 0xB3B3B3,
     editor_track: 0x636363,
     quiet_button: 0x282828,
@@ -337,6 +340,7 @@ pub const LIGHT: Theme = Theme {
     button_pressed: 0xC1C1C1,
     button_text: 0x2F2F2F,
     editor_button: 0xBFBFBF,
+    peg_dot: 0xBFBFBF,
     editor_label: 0x5C5C5C,
     editor_track: 0xB9B9B9,
     quiet_button: 0x858585,
@@ -411,25 +415,113 @@ pub const OPTION_WIDTH: f32 = 60.0;
 pub const OPTION_HEIGHT: f32 = 40.0;
 pub const OPTION_GAP: f32 = 6.0;
 pub const OPTION_RADIUS: f32 = 8.0;
+/// On a screen wider than [`WIDE_SCREEN`] the options are wider and further apart (chips 100
+/// across at a pitch of 116, measured on the landscape bar); the transform tool's flips stay a
+/// double button of two 60s, and the selection tool's Add and Subtract sit side by side.
+pub const OPTION_WIDTH_WIDE: f32 = 100.0;
+pub const OPTION_GAP_WIDE: f32 = 16.0;
+/// The two sliders' gap, the fill tool's More's gap from its slider, the disclosure arrow's middle
+/// before the first option and the labels' tab's left before it, and the labels' size (semibold
+/// on a wide screen), narrow and wide.
+pub const SLIDER_GAP_WIDE: f32 = 30.0;
+pub const MORE_GAP_WIDE: f32 = 15.0;
+pub const BAR_ARROW_BEFORE: f32 = 21.0;
+pub const BAR_ARROW_BEFORE_WIDE: f32 = 48.0;
+pub const BAR_TAB_BEFORE: f32 = 30.0;
+pub const BAR_TAB_BEFORE_WIDE: f32 = 67.0;
+pub const BAR_LABEL: f32 = 12.0;
+pub const BAR_LABEL_WIDE: f32 = 17.0;
 
-/// The lefts of the transform tool's options in a top bar whose right edge is at `bar_right`:
-/// snapping, (with `scaling` the scaling mode, with `filter` the resizing filter,) flip across and
-/// flip down (the flips one double button).
+/// The top bar's tool options as laid out on a screen `width` wide (see [`WIDE_SCREEN`]).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BarLooks {
+    pub slider_width: f32,
+    pub slider_gap: f32,
+    pub more_width: f32,
+    pub more_gap: f32,
+    /// From the disclosure arrow's middle to the first option's left.
+    pub arrow_before: f32,
+    /// From the labels' tab's left to the first option's left.
+    pub tab_before: f32,
+    pub label_size: f32,
+    pub label_semibold: bool,
+    pub option_width: f32,
+    pub option_gap: f32,
+}
+
+#[uniffi::export]
+pub fn bar_looks(width: f32) -> BarLooks {
+    let wide = width > WIDE_SCREEN;
+    BarLooks {
+        slider_width: slider_width(width),
+        slider_gap: if wide { SLIDER_GAP_WIDE } else { SLIDER_GAP },
+        more_width: more_width(width),
+        more_gap: if wide { MORE_GAP_WIDE } else { MORE_GAP },
+        arrow_before: if wide { BAR_ARROW_BEFORE_WIDE } else { BAR_ARROW_BEFORE },
+        tab_before: if wide { BAR_TAB_BEFORE_WIDE } else { BAR_TAB_BEFORE },
+        label_size: if wide { BAR_LABEL_WIDE } else { BAR_LABEL },
+        label_semibold: wide,
+        option_width: if wide { OPTION_WIDTH_WIDE } else { OPTION_WIDTH },
+        option_gap: if wide { OPTION_GAP_WIDE } else { OPTION_GAP },
+    }
+}
+
+/// The right edge of the last option in a top bar whose right edge is at `bar_right`.
+fn options_right(bar_right: f32) -> f32 {
+    bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0
+}
+
+/// An option's place along the top bar: its left and width.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct OptionPlace {
+    pub left: f32,
+    pub width: f32,
+}
+
+/// The transform tool's options in a top bar whose right edge is at `bar_right` (the screen's
+/// width): snapping, (with `scaling` the scaling mode, with `filter` the resizing filter,) flip
+/// across and flip down (the flips one double button of two 60s).
+#[uniffi::export]
+pub fn transform_option_places(bar_right: f32, scaling: bool, filter: bool) -> Vec<OptionPlace> {
+    let l = bar_looks(bar_right);
+    let flip = options_right(bar_right) - 2.0 * OPTION_WIDTH;
+    let before: u8 = 1 + u8::from(scaling) + u8::from(filter);
+    let mut places: Vec<OptionPlace> = (1..=before)
+        .rev()
+        .map(|k| OptionPlace { left: flip - f32::from(k) * (l.option_gap + l.option_width), width: l.option_width })
+        .collect();
+    places.extend([
+        OptionPlace { left: flip, width: OPTION_WIDTH },
+        OptionPlace { left: flip + OPTION_WIDTH, width: OPTION_WIDTH },
+    ]);
+    places
+}
+
+/// The lefts of [`transform_option_places`].
 #[uniffi::export]
 pub fn transform_option_lefts(bar_right: f32, scaling: bool, filter: bool) -> Vec<f32> {
-    let right = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0;
-    let flip = right - 2.0 * OPTION_WIDTH;
-    let before: u8 = 1 + u8::from(scaling) + u8::from(filter);
-    let mut lefts: Vec<f32> = (1..=before).rev().map(|k| flip - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect();
-    lefts.extend([flip, flip + OPTION_WIDTH]);
-    lefts
+    transform_option_places(bar_right, scaling, filter).iter().map(|p| p.left).collect()
 }
-/// The lefts of the selection tool's options in a top bar whose right edge is at `bar_right`:
-/// Add, Subtract, the mode, Deselect and More, a gap between each.
+
+/// The selection tool's options in a top bar whose right edge is at `bar_right`: Add, Subtract,
+/// the mode, Deselect and More, a gap between each (on a wide screen Add and Subtract side by
+/// side).
+#[uniffi::export]
+pub fn selection_option_places(bar_right: f32) -> Vec<OptionPlace> {
+    let l = bar_looks(bar_right);
+    let w = l.option_width;
+    let last = options_right(bar_right) - w;
+    let mut lefts: Vec<f32> = (0..4u8).rev().map(|k| last - f32::from(k) * (l.option_gap + w)).collect();
+    let subtract = lefts.first().copied().unwrap_or(last);
+    let add = if bar_right > WIDE_SCREEN { subtract - w } else { subtract - (l.option_gap + w) };
+    lefts.insert(0, add);
+    lefts.into_iter().map(|left| OptionPlace { left, width: w }).collect()
+}
+
+/// The lefts of [`selection_option_places`].
 #[uniffi::export]
 pub fn selection_option_lefts(bar_right: f32) -> Vec<f32> {
-    let last = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0 - OPTION_WIDTH;
-    (0..5u8).rev().map(|k| last - f32::from(k) * (OPTION_GAP + OPTION_WIDTH)).collect()
+    selection_option_places(bar_right).iter().map(|p| p.left).collect()
 }
 
 /// The smudge tool's Liquify popover: its width, the room it leaves of the screen's height and
@@ -459,17 +551,27 @@ pub fn liquify_height(screen_height: f32) -> f32 {
 /// on a screen `width` wide: before the Size slider, a gap between.
 #[uniffi::export]
 pub fn liquify_option_left(bar_right: f32, width: f32) -> f32 {
-    let strength_right = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0;
-    let size_left = strength_right - 2.0 * slider_width(width) - SLIDER_GAP;
-    size_left - MORE_GAP - more_width(width)
+    let l = bar_looks(width);
+    let size_left = options_right(bar_right) - 2.0 * l.slider_width - l.slider_gap;
+    size_left - l.more_gap - l.more_width
 }
 
-/// The lefts of the path tool's options in a top bar whose right edge is at `bar_right`: Snapping
-/// and the Path Mode, a gap between them.
+/// The path tool's options in a top bar whose right edge is at `bar_right`: Snapping and the Path
+/// Mode, a gap between them.
+#[uniffi::export]
+pub fn path_option_places(bar_right: f32) -> Vec<OptionPlace> {
+    let l = bar_looks(bar_right);
+    let last = options_right(bar_right) - l.option_width;
+    [last - (l.option_gap + l.option_width), last]
+        .into_iter()
+        .map(|left| OptionPlace { left, width: l.option_width })
+        .collect()
+}
+
+/// The lefts of [`path_option_places`].
 #[uniffi::export]
 pub fn path_option_lefts(bar_right: f32) -> Vec<f32> {
-    let last = bar_right - FULLSCREEN - FULLSCREEN_INSET - 23.0 - OPTION_WIDTH;
-    vec![last - (OPTION_GAP + OPTION_WIDTH), last]
+    path_option_places(bar_right).iter().map(|p| p.left).collect()
 }
 
 /// The Soft Edge popover: its size, the title's place and size, the slider's place and height
@@ -549,6 +651,8 @@ pub const LAYER_THUMB_Y: f32 = 5.0;
 pub const LAYER_BADGE: f32 = 22.0;
 pub const LAYER_BADGE_X: f32 = 60.0;
 pub const LAYER_NAME_X: f32 = 89.0;
+/// A layer of no kind yet has no badge: its name sits 15 past the thumbnail (measured 69.5).
+pub const LAYER_NAME_X_BARE: f32 = LAYER_THUMB_X + LAYER_THUMB + 15.0;
 pub const LAYER_EYE_X: f32 = 248.0;
 pub const PANEL_ADD_X: f32 = 242.0;
 /// A row masked by the one under it (a Layers panel row or a timeline row): the arrow's column
@@ -965,6 +1069,9 @@ pub const SEGMENT_LABEL: f32 = crate::projects::SEGMENT_TEXT_SIZE;
 /// The onion skin popover's grey labels: the counts' names ("Previous Drawings", "Next Drawings")
 /// and Opacity (the reference's measure 118, 92 and 48.5 points across, this face's at 13).
 pub const ONION_LABEL: f32 = 13.0;
+/// The onion skin's out-of-pegs buttons, each neighbour on its pegs: a grey dot this wide (as
+/// measured, 14 points in the 40-point button; a neighbour off its pegs shows the PegsOn icon).
+pub const ONION_PEG_DOT: f32 = 14.0;
 
 /// The timeline.
 pub const TIMELINE_HEADER: f32 = 50.0;
@@ -1649,6 +1756,7 @@ pub struct ChromeSizes {
     pub editor_menu_label_x: f32,
     pub editor_menu_label: f32,
     pub onion_label: f32,
+    pub onion_peg_dot: f32,
     pub column_line: f32,
     pub panel_width: f32,
     pub panel_header: f32,
@@ -1685,6 +1793,7 @@ pub struct ChromeSizes {
     pub notice_padding: f32,
     pub notice_text: f32,
     pub layer_name_x: f32,
+    pub layer_name_x_bare: f32,
     pub layer_eye_x: f32,
     /// A timeline row's eye, and a row marker's side.
     pub row_eye_x: f32,
@@ -1794,6 +1903,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         editor_menu_label_x: EDITOR_MENU_LABEL_X,
         editor_menu_label: EDITOR_MENU_LABEL,
         onion_label: ONION_LABEL,
+        onion_peg_dot: ONION_PEG_DOT,
         column_line: COLUMN_LINE,
         panel_width: PANEL_WIDTH,
         panel_header: PANEL_HEADER,
@@ -1825,6 +1935,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         notice_padding: NOTICE_PADDING,
         notice_text: NOTICE_TEXT,
         layer_name_x: LAYER_NAME_X,
+        layer_name_x_bare: LAYER_NAME_X_BARE,
         layer_eye_x: LAYER_EYE_X,
         row_eye_x: ROW_EYE_X,
         marker: MARKER,
@@ -2350,6 +2461,40 @@ mod tests {
         assert_eq!(laid.xs, vec![0.0, 0.0, 0.0]);
     }
 
+    /// The landscape bar (1133 wide) as measured: the sliders 206 each, 30 apart, ending 69 from
+    /// the right (Size's track from 622); the arrow's middle 48 before (574.25 measured); the
+    /// labels 17 semibold; the options 100 wide at a pitch of 116 (the selection's Add chip from
+    /// 516, the transform's snapping from 712, the path's from 848; the flips two 60s ending at
+    /// 1064). The portrait bar (744) keeps the narrow layout.
+    #[test]
+    fn the_wide_bar_lays_its_options_out_as_measured() {
+        let l = bar_looks(1133.0);
+        assert_eq!((l.slider_width, l.slider_gap, l.more_width, l.more_gap), (206.0, 30.0, 100.0, 15.0));
+        assert_eq!((l.arrow_before, l.tab_before, l.label_size, l.label_semibold), (48.0, 67.0, 17.0, true));
+        let size_left = options_right(1133.0) - 2.0 * l.slider_width - l.slider_gap;
+        assert_eq!(size_left, 622.0);
+        assert!((size_left - l.arrow_before - 574.25).abs() < 0.5);
+        assert_eq!(selection_option_lefts(1133.0), [516.0, 616.0, 732.0, 848.0, 964.0]);
+        assert!(selection_option_places(1133.0).iter().all(|p| p.width == 100.0));
+        let t = transform_option_places(1133.0, true, false);
+        assert_eq!(
+            t.iter().map(|p| (p.left, p.width)).collect::<Vec<_>>(),
+            [(712.0, 100.0), (828.0, 100.0), (944.0, 60.0), (1004.0, 60.0)]
+        );
+        assert_eq!(path_option_lefts(1133.0), [848.0, 964.0]);
+        // the fill tool's More 15 after its slider (963.8 and 949 measured)
+        assert_eq!(options_right(1133.0) - l.more_width - l.more_gap, 949.0);
+        // narrow: as before
+        let n = bar_looks(744.0);
+        assert_eq!(
+            (n.slider_width, n.slider_gap, n.arrow_before, n.label_size, n.label_semibold),
+            (165.0, 6.0, 21.0, 12.0, false)
+        );
+        assert_eq!(selection_option_lefts(744.0), [351.0, 417.0, 483.0, 549.0, 615.0]);
+        assert_eq!(transform_option_lefts(744.0, true, false), [423.0, 489.0, 555.0, 615.0]);
+        assert_eq!(path_option_lefts(744.0), [549.0, 615.0]);
+    }
+
     #[test]
     fn the_bottom_bar_texts_stay_clear_of_its_icons() {
         // Add Drawing 349 in from the right (as measured at 744: at 395), Add Keyframe 307 in with
@@ -2675,6 +2820,8 @@ mod tests {
         assert!((9.0..=9.75).contains(&capitals), "{capitals}");
         // the onion skin's grey labels: 16 before, now 13
         assert_eq!((ONION_LABEL, chrome_sizes().onion_label), (13.0, 13.0));
+        // the out-of-pegs buttons' dot: 14 points of #505050 on the dark theme
+        assert_eq!((chrome_sizes().onion_peg_dot, theme_of(false).peg_dot), (14.0, 0x505050));
     }
 
     #[test]

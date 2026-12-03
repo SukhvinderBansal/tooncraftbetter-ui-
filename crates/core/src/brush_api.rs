@@ -556,6 +556,87 @@ pub fn brush_sizes() -> BrushSizes {
     SIZES
 }
 
+/// At this width and over, the brush editor lists its tabs in a sidebar (an icon and its label on
+/// each row, the title on one line), the rest of the page moved right past it; below it, a rail
+/// of icons over small labels (the measured portrait page).
+pub const EDITOR_WIDE_FROM: f32 = 1000.0;
+/// The sidebar: its width, each chip's left and width, each row's icon middle and label left, the
+/// labels' size; the title's size (bold, one line) and middle. Measured on the landscape page:
+/// the sidebar 227 wide, its chips 5 to 214.5, icons' middles 26.75 and labels from 50, capitals
+/// 12 high (17), the title's 16.5 high (23.5) on a middle of 32.
+pub const EDITOR_SIDEBAR: f32 = 227.0;
+pub const EDITOR_SIDEBAR_CHIP_X: f32 = 5.0;
+pub const EDITOR_SIDEBAR_CHIP_W: f32 = 209.5;
+pub const EDITOR_SIDEBAR_ICON_X: f32 = 27.0;
+pub const EDITOR_SIDEBAR_LABEL_X: f32 = 50.0;
+pub const EDITOR_SIDEBAR_LABEL: f32 = 17.0;
+pub const EDITOR_WIDE_TITLE: f32 = 23.5;
+pub const EDITOR_WIDE_TITLE_Y: f32 = 32.0;
+/// The pad's sliders and colour disc keep their distance from the screen's right edge, as
+/// measured on the 744-wide page (and 1133-wide: the strength slider 172.5 from it).
+pub const EDITOR_MEASURED_WIDTH: f32 = 744.0;
+
+/// The brush editor laid out for a screen `width` wide: the rail or the sidebar, the title, how
+/// far right the header's buttons, the cards and the pad move past a sidebar, and the pad's
+/// sliders and colour disc from the right edge.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct BrushEditorLayout {
+    pub wide: bool,
+    pub tab_rail: f32,
+    pub tab_chip_x: f32,
+    pub tab_chip_width: f32,
+    /// A tab's icon middle and (on the sidebar) label left, and the labels' size.
+    pub tab_icon_x: f32,
+    pub tab_label_x: f32,
+    pub tab_label_size: f32,
+    pub title_size: f32,
+    pub title_one_line: bool,
+    pub title_y: f32,
+    /// Added to the header buttons', the options', the cards' and the pad's lefts.
+    pub shift: f32,
+    pub pad_size_x: f32,
+    pub pad_strength_x: f32,
+    pub pad_colour_x: f32,
+}
+
+#[uniffi::export]
+pub fn brush_editor_layout(width: f32) -> BrushEditorLayout {
+    let width = if width.is_finite() { width } else { EDITOR_MEASURED_WIDTH };
+    let wide = width >= EDITOR_WIDE_FROM;
+    let right = width - EDITOR_MEASURED_WIDTH;
+    let z = SIZES;
+    let mut l = BrushEditorLayout {
+        wide,
+        tab_rail: z.tab_rail,
+        tab_chip_x: z.tab_chip_x,
+        tab_chip_width: z.tab_chip_width,
+        tab_icon_x: z.tab_rail / 2.0,
+        tab_label_x: 0.0,
+        tab_label_size: z.tab_label_size,
+        title_size: z.editor_title_size,
+        title_one_line: false,
+        title_y: z.editor_header / 2.0,
+        shift: 0.0,
+        pad_size_x: z.pad_size_x + right,
+        pad_strength_x: z.pad_strength_x + right,
+        pad_colour_x: z.pad_colour_x + right,
+    };
+    if wide {
+        l.tab_rail = EDITOR_SIDEBAR;
+        l.tab_chip_x = EDITOR_SIDEBAR_CHIP_X;
+        l.tab_chip_width = EDITOR_SIDEBAR_CHIP_W;
+        l.tab_icon_x = EDITOR_SIDEBAR_ICON_X;
+        l.tab_label_x = EDITOR_SIDEBAR_LABEL_X;
+        l.tab_label_size = EDITOR_SIDEBAR_LABEL;
+        l.title_size = EDITOR_WIDE_TITLE;
+        l.title_one_line = true;
+        l.title_y = EDITOR_WIDE_TITLE_Y;
+        // the cards from the sidebar's edge (measured), all the page past it moved as far
+        l.shift = EDITOR_SIDEBAR - z.card_x;
+    }
+    l
+}
+
 /// The library's brush column scrolled to `wanted` (points from its top: a drag, the wheel, a
 /// glide), kept within its `count` cells shown `visible` points tall.
 #[uniffi::export]
@@ -1303,6 +1384,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The landscape page (1133 wide) as measured: the sidebar 227 wide (chips 5 to 214.5), the
+    /// cards from 227 (were 73 past the rail), Done from 232.5, the pad from 570; the pad's size
+    /// and strength sliders and colour disc kept as far from the right edge as on the portrait
+    /// page (the strength slider 172.5 from it, measured). Portrait (744) keeps the rail.
+    #[test]
+    fn the_brush_editor_lists_its_tabs_in_a_sidebar_on_a_wide_screen() {
+        let l = brush_editor_layout(1133.0);
+        assert!(l.wide && l.title_one_line);
+        assert_eq!((l.tab_rail, l.tab_chip_x, l.tab_chip_x + l.tab_chip_width), (227.0, 5.0, 214.5));
+        assert_eq!((l.tab_icon_x, l.tab_label_x, l.tab_label_size), (27.0, 50.0, 17.0));
+        assert_eq!(SIZES.card_x + l.shift, 227.0);
+        assert_eq!(SIZES.done_x + l.shift, 232.0);
+        assert_eq!(SIZES.pad_x + l.shift, 570.0);
+        assert_eq!(1133.0 - l.pad_strength_x, 173.0);
+        assert_eq!(1133.0 - l.pad_colour_x, 744.0 - SIZES.pad_colour_x);
+        let p = brush_editor_layout(744.0);
+        assert!(!p.wide && !p.title_one_line);
+        assert_eq!((p.tab_rail, p.shift, p.pad_size_x), (SIZES.tab_rail, 0.0, SIZES.pad_size_x));
+        assert!(!brush_editor_layout(999.0).wide && brush_editor_layout(f32::NAN).pad_size_x == SIZES.pad_size_x);
+    }
     use crate::Tool;
 
     /// A brush file of the image editors' kind (version 6.2) holding one raw 3 × 2 tip.

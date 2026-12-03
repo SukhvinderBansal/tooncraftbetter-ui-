@@ -608,6 +608,8 @@ pub struct DrawingLayerInfo {
     pub kind_label: String,
     /// The glyph on its type badge (see [`layer_badge`]).
     pub badge: crate::icons::Icon,
+    /// Of no kind yet (+ › Layer's, empty): no badge, "Layer" in the Properties panel, no cards.
+    pub untyped: bool,
 }
 
 /// A drawing layer's type badge: a vector group's folder holding a curve, a group's folder, a
@@ -708,6 +710,9 @@ pub struct Editor {
     secondary_layers: Vec<Id>,
     secondary_drawings: Vec<Id>,
     tool: Tool,
+    /// No tool in hand: an effect was added or picked while a tool that shows the layers without
+    /// their effects was (see [`Editor::tool_resting`]).
+    tool_resting: bool,
     /// The tool in hand before the last change of tool (the pen's button goes back to it).
     tool_before: Tool,
     /// Settings' Pen Button: what the pen's side button does.
@@ -790,6 +795,12 @@ pub struct Editor {
     screen_ppi: Option<f32>,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
+    /// The Layers or Properties panel's column docked over the canvas's area (screen units, at
+    /// its left and right): a fitted canvas is fitted beside it (see [`Editor::set_panel_column`]).
+    panel: [f32; 2],
+    /// The screen's height the keyboard covers at its bottom (screen units; see
+    /// [`Editor::set_keyboard_cover`]).
+    keyboard: f32,
     /// The view gliding to where a two-finger gesture's end put it (see [`VIEW_GLIDE`]).
     glide: Option<Glide>,
     /// The screen changed while a press was on the canvas: the fit waits for the press to end, so a
@@ -1052,6 +1063,7 @@ impl Editor {
             secondary_layers: Vec::new(),
             secondary_drawings: Vec::new(),
             tool: Tool::Brush,
+            tool_resting: false,
             tool_before: Tool::Brush,
             pen_button: PenButtonAction::EraserAndBack,
             library: BrushLibrary::defaults(),
@@ -1098,6 +1110,8 @@ impl Editor {
             viewport: Viewport::default(),
             screen_ppi: None,
             fitted: true,
+            panel: [0.0; 2],
+            keyboard: 0.0,
             glide: None,
             refit_after_press: false,
             stroke: None,
@@ -1302,6 +1316,12 @@ impl Editor {
         );
         // a step taken: the shape kept for Edit Shape is no longer the last stroke's
         self.shape_edit = None;
+        // a layer of no kind yet that something was put on keeps the kind it took
+        if self.clip().is_some_and(|c| c.untyped_to_settle())
+            && let Some(c) = self.clip_mut()
+        {
+            c.settle_untyped();
+        }
         before.name = Some(name);
         before.held = before.project.pixel_bytes_beyond(&self.project);
         self.history.record(before);
@@ -1625,6 +1645,24 @@ impl Editor {
         self.tool
     }
 
+    /// Whether no tool is in hand: an effect added or picked while the tool in hand showed the
+    /// layers without their effects (a brush, the eraser, the smudge, the fill, the selection, text
+    /// or path tool) puts it down, so the effect shows at once. The tool bar then shows none
+    /// chosen and the top bar no options, a press on the canvas draws nothing, and any tool picked
+    /// takes one up again.
+    pub fn tool_resting(&self) -> bool {
+        self.tool_resting
+    }
+
+    /// Puts the tool down when it hides the layers' effects (see [`Editor::tool_resting`]).
+    pub(crate) fn rest_tool_for_effects(&mut self) {
+        if !self.tool_resting && !self.tool_shows_effects() {
+            self.tool_resting = true;
+            self.tool_banner = None;
+            self.changed();
+        }
+    }
+
     /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).
     pub fn tap_tool(&mut self, tool: Tool) -> bool {
         let again = self.pick_tool(tool);
@@ -1639,6 +1677,13 @@ impl Editor {
     /// Picks `tool` (a shortcut: nothing more when it is already in hand); true when it was.
     /// Pixels lifted by a selection drop when the tool changes.
     pub fn pick_tool(&mut self, tool: Tool) -> bool {
+        // a tool put down for an effect: taken up again, a fresh pick (no second tap's options)
+        if std::mem::take(&mut self.tool_resting) {
+            self.changed();
+            if self.tool == tool && self.crop.is_none() {
+                return false;
+            }
+        }
         // the crop tool is put down by any tool taken up (its rectangle and steps go)
         let cropping = self.crop.is_some();
         // the transform tool lets an onion skin's neighbour go as another is taken up
@@ -2417,13 +2462,34 @@ impl Editor {
         let vp = self.viewport;
         let m = FIT_MARGIN * vp.density;
         let [l, t, r, b] = vp.insets;
+        // a docked panel's column is no room for the canvas
+        let [pl, pr] = self.panel;
         let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
         self.glide = None;
-        self.view = View::fit_inside(self.canvas_size(), screen, [l + m, t + m, r + m, b + m]);
+        self.view = View::fit_inside(self.canvas_size(), screen, [l + pl + m, t + m, r + pr + m, b + m]);
         let (fx, fy) = self.flip;
         self.mirror(fx, fy);
         self.fitted = true;
         self.changed();
+    }
+
+    /// The Layers or Properties panel's column now covers `left` and `right` of the canvas's area
+    /// (screen units; 0 for none): a fitted canvas is fitted again in the room beside it (smaller
+    /// when the room is narrower, centred in it) and again in the whole area as the panel goes; a
+    /// canvas moved or zoomed by hand stays where it is, under the panel.
+    pub fn set_panel_column(&mut self, left: f32, right: f32) {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let panel = [clean(left), clean(right)];
+        if panel != self.panel {
+            self.panel = panel;
+            if self.fitted {
+                if self.canvas_pressed() {
+                    self.refit_after_press = true;
+                } else {
+                    self.fit();
+                }
+            }
+        }
     }
 
     /// Mirrors the view across and/or up and down, about the middle of the canvas's area.
@@ -2748,6 +2814,10 @@ impl Editor {
         if self.guide_press_begin(at) {
             return true;
         }
+        // no tool in hand: nothing is drawn
+        if self.tool_resting {
+            return false;
+        }
         // while it liquifies, the smudge tool's strokes are Liquify's
         self.liquify_settle();
         if self.tool == Tool::Smudge && self.liquify_active() {
@@ -2829,6 +2899,18 @@ impl Editor {
                 drawing.layers = vec![self.project.new_vector_layer(&name)];
             }
             self.add_on_row(self.layer, drawing);
+        }
+        // a layer of no kind yet takes a vector brush's in place: the stroke draws on it
+        if vector_brush && !self.vector_groups {
+            let k = self.drawing_layer;
+            if let Some(l) = self.current_drawing_mut().and_then(|d| d.layers.get_mut(k))
+                && l.is_untyped()
+                && l.visible
+                && !l.locked
+            {
+                l.vector = Some(tooncraft_engine::vector::VectorArt::default());
+                l.untyped = false;
+            }
         }
         let Some(d) = self.current_drawing_index() else { return false };
         let Some(drawing) = self.clip().and_then(|c| c.layers.get(self.layer)).and_then(|r| r.drawings.get(d)) else {
@@ -4122,7 +4204,9 @@ impl Editor {
                     vector_group: d.is_vector_group(i),
                     collapsed: l.group.is_some_and(|g| g.collapsed),
                     depth: l.depth as u32,
+                    untyped: l.is_untyped(),
                     kind_label: match () {
+                        _ if l.is_untyped() => "Layer",
                         _ if l.is_group() => "Group Layer",
                         _ if l.is_vector() => "Vector Layer",
                         _ if l.is_symbol() => "Symbol Layer",
@@ -4145,6 +4229,17 @@ impl Editor {
     pub fn properties_blank(&self) -> bool {
         let Some(row) = self.clip().and_then(|c| c.layers.get(self.layer)) else { return false };
         row.holds_drawings() && !row.sound && !row.is_video() && row.drawing_at(self.frame).is_none()
+    }
+
+    /// Whether the Properties panel's layer tab shows no cards: the selected drawing layer is of
+    /// no kind yet (its tab reads "Layer"; no Effects, Blending or Transform card until something
+    /// is put on it).
+    pub fn properties_untyped(&self) -> bool {
+        !self.paper_selected()
+            && self
+                .current_drawing()
+                .and_then(|d| d.layers.get(self.selected_drawing_layer()))
+                .is_some_and(|l| l.is_untyped())
     }
 
     pub fn property_tabs(&self) -> Vec<String> {
@@ -4235,7 +4330,8 @@ impl Editor {
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer();
-            let mut layer = e.project.new_drawing_layer(&name);
+            // of no kind yet: it takes the kind of what is first put on it
+            let mut layer = e.project.new_untyped_layer(&name);
             let Some(d) = e.current_drawing_mut() else { return false };
             let (place, depth) = groups::place_new(&d.layers, at);
             layer.depth = depth;
@@ -5571,6 +5667,55 @@ mod tests {
         assert_eq!(e.view(), moved);
     }
 
+    /// The measured landscape screen (1133 × 744): a 1920 × 1080 canvas fitted 932 wide in the
+    /// middle (566.5) with the timeline folded; the Layers panel's 300 column docked: fitted again
+    /// beside it, 633 wide in the middle of the room (416.5); as measured, and back as the panel
+    /// goes. With the timeline open (244 tall) it keeps its 622 and moves to 416.5. In portrait
+    /// (744 wide) 544 becomes 244 (middle 222). A view zoomed by hand stays where it is.
+    #[test]
+    fn a_docked_panel_refits_a_fitted_canvas_in_the_room_beside_it() {
+        let middle = |e: &Editor| {
+            let m = e.view().to_screen();
+            (m.apply(Vec2::ZERO).x + m.apply(Vec2::new(1920.0, 1080.0)).x) / 2.0
+        };
+        let wide = |e: &Editor| {
+            e.view().to_screen().apply(Vec2::new(1920.0, 0.0)).x - e.view().to_screen().apply(Vec2::ZERO).x
+        };
+        let mut e = Editor::new(Project::new("t", 1920, 1080, 24));
+        e.set_viewport(Viewport { width: 1133.0, height: 744.0, density: 1.0, insets: [50.0, 50.0, 50.0, 70.0] });
+        assert!((middle(&e) - 566.5).abs() < 0.01 && (wide(&e) - 932.0).abs() < 0.5, "{}", wide(&e));
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01 && (wide(&e) - 633.0).abs() < 0.5, "{}", wide(&e));
+        // Layers to Properties: the same column, nothing moves
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01);
+        e.set_panel_column(0.0, 0.0);
+        assert!((middle(&e) - 566.5).abs() < 0.01 && (wide(&e) - 932.0).abs() < 0.5);
+        // left-handed: the column on the left, the canvas beside it on the right
+        e.set_panel_column(300.0, 0.0);
+        assert!((middle(&e) - 716.5).abs() < 0.01);
+        e.set_panel_column(0.0, 0.0);
+        // the timeline open: height-bound, 622 wide either way, moved beside the column
+        e.set_viewport(Viewport { width: 1133.0, height: 744.0, density: 1.0, insets: [50.0, 50.0, 50.0, 244.0] });
+        assert!((wide(&e) - 622.0).abs() < 1.0);
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01 && (wide(&e) - 622.0).abs() < 1.0);
+        e.set_panel_column(0.0, 0.0);
+        // zoomed by hand: the panel leaves it where it is
+        e.gesture(Vec2::new(566.0, 300.0), Vec2::ZERO, 1.3, 0.0);
+        let before = e.view();
+        e.set_panel_column(0.0, 300.0);
+        assert_eq!(e.view(), before);
+        e.set_panel_column(0.0, 0.0);
+        assert_eq!(e.view(), before);
+        // portrait: 544 wide fitted becomes 244 in the room beside the column (middle 222)
+        let mut p = Editor::new(Project::new("t", 1920, 1080, 24));
+        p.set_viewport(Viewport { width: 744.0, height: 1133.0, density: 1.0, insets: [50.0, 50.0, 50.0, 100.0] });
+        assert!((wide(&p) - 544.0).abs() < 0.5);
+        p.set_panel_column(0.0, 300.0);
+        assert!((middle(&p) - 222.0).abs() < 0.01 && (wide(&p) - 244.0).abs() < 0.5, "{}", wide(&p));
+    }
+
     #[test]
     fn the_canvas_stays_put_under_a_stroke_while_the_screen_changes_and_fits_after() {
         let mut e = editor();
@@ -6356,15 +6501,32 @@ mod tests {
         assert!(e.add_drawing_layer());
         assert_eq!(names(&e), vec!["Layer 2", "Layer 1"]);
         assert!(e.drawing_layers()[0].selected);
-        // + › Layer makes a pixel layer, badged with the grid of pixels as the first one is
+        // + › Layer makes a layer of no kind yet: "Layer", no badge, no cards, Rasterize and no
+        // Clear or Lock Transparency in its menu (the first one is a pixel layer, badged)
         let new = &e.drawing_layers()[0];
-        assert_eq!((new.kind_label.as_str(), new.badge), ("Pixel Layer", crate::icons::Icon::BadgePixel));
+        assert_eq!((new.kind_label.as_str(), new.untyped), ("Layer", true));
         assert!(!new.text && !new.vector && !new.path);
+        assert!(!e.drawing_layers()[1].untyped);
         assert_eq!(e.drawing_layers()[1].badge, crate::icons::Icon::BadgePixel);
-        // strokes go on the selected layer
+        assert_eq!(e.property_tabs(), ["Layer", "Animation Layer"]);
+        assert!(e.properties_untyped());
+        assert!(e.can_rasterize_layer(0));
+        // strokes go on the selected layer, which takes the pixel brush's kind and keeps it
         scribble(&mut e);
         let d = &e.clip().unwrap().layers[0].drawings[0];
         assert!(!d.layers[0].pixels.is_clear() && d.layers[1].pixels.is_clear());
+        assert!(!d.layers[0].untyped);
+        let typed = &e.drawing_layers()[0];
+        assert_eq!(
+            (typed.kind_label.as_str(), typed.badge, typed.untyped),
+            ("Pixel Layer", crate::icons::Icon::BadgePixel, false)
+        );
+        assert!(!e.properties_untyped() && !e.can_rasterize_layer(0));
+        // undone, it is of no kind again; redone, a pixel layer
+        assert!(e.undo());
+        assert!(e.drawing_layers()[0].untyped);
+        assert!(e.redo());
+        assert!(!e.drawing_layers()[0].untyped);
         e.select_drawing_layer(1);
         scribble(&mut e);
         // another drawing has its own stack

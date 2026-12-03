@@ -329,7 +329,7 @@ mod tests {
         let groups = e.effect_groups(true);
         assert_eq!(groups.len(), 4);
         let kinds: Vec<i64> = groups.iter().flat_map(|g| g.items.iter().map(|i| i.kind)).collect();
-        assert_eq!(kinds.len(), 16);
+        assert_eq!(kinds.len(), 17);
         assert!(groups.iter().flat_map(|g| &g.items).all(|i| i.available));
         for k in [effects::NOISE, effects::ORIENT, effects::SPIN, effects::PARALLAX] {
             assert!(kinds.contains(&k), "{k}");

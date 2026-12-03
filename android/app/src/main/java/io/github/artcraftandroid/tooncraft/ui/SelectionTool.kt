@@ -47,7 +47,7 @@ import io.github.artcraftandroid.tooncraft.core.selectionModeIcon
 import io.github.artcraftandroid.tooncraft.core.selectionModeLabel
 import io.github.artcraftandroid.tooncraft.core.selectionModeTitle
 import io.github.artcraftandroid.tooncraft.core.selectionModes
-import io.github.artcraftandroid.tooncraft.core.selectionOptionLefts
+import io.github.artcraftandroid.tooncraft.core.selectionOptionPlaces
 import io.github.artcraftandroid.tooncraft.core.transformLooks
 
 private val looks = transformLooks()
@@ -60,12 +60,12 @@ private val sel = selectionLooks()
 @Composable
 fun SelectionOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float, Float) -> Unit, onMore: (Float, Float) -> Unit) {
     val o = remember(vm.version) { s.selectionOptions() }
-    val lefts = remember(w) { selectionOptionLefts(w) }
+    val places = remember(w) { selectionOptionPlaces(w) }
     val z = Look.sizes
     val top = (z.topBar - looks.optionHeight) / 2f
     @Composable
     fun Option(i: Int, icon: Icon, on: Boolean, onTap: () -> Unit) {
-        At(lefts[i], top, looks.optionWidth, looks.optionHeight) {
+        At(places[i].left, top, places[i].width, looks.optionHeight) {
             Box(
                 Modifier.fillMaxSize()
                     .background(if (on) rgb(Look.theme.accent2) else Color.Transparent, RoundedCornerShape(looks.optionRadius.dp))
@@ -87,12 +87,12 @@ fun SelectionOptions(s: Session, vm: CanvasViewModel, w: Float, onModes: (Float,
         s.setSelectionSubtract(true)
         vm.changed()
     }
-    Option(2, selectionModeIcon(o.mode), false) { onModes(lefts[2] + looks.optionWidth / 2f, below) }
+    Option(2, selectionModeIcon(o.mode), false) { onModes(places[2].left + places[2].width / 2f, below) }
     Option(3, Icon.CLEAR_SELECTION, false) {
         s.deselect()
         vm.changed()
     }
-    Option(4, Icon.MORE, false) { onMore(lefts[4] + looks.optionWidth / 2f, below) }
+    Option(4, Icon.MORE, false) { onMore(places[4].left + places[4].width / 2f, below) }
 }
 
 /** The selection modes under their button, the current one ticked. */

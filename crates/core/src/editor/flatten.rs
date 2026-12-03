@@ -172,7 +172,7 @@ impl Editor {
 
     /// Whether layer `index`'s menu offers Rasterize: every layer but a pixel layer.
     pub fn can_rasterize_layer(&self, index: usize) -> bool {
-        self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| !l.is_pixel())
+        self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| !l.is_pixel() || l.is_untyped())
     }
 
     /// Rasterize: layer `index` (a vector layer, or a group with what is in it) made one pixel layer
@@ -183,6 +183,15 @@ impl Editor {
     pub fn rasterize_layer(&mut self, index: usize) -> bool {
         if !self.can_rasterize_layer(index) || self.refuse_layer_edit(index) || self.refuse_row_edit() {
             return false;
+        }
+        // a layer of no kind yet becomes a pixel layer as it is
+        if self.current_drawing().and_then(|d| d.layers.get(index)).is_some_and(|l| l.is_untyped()) {
+            return self.step(Step::Rasterized, |e| {
+                let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(index)) else { return false };
+                l.untyped = false;
+                e.drawing_layer = index;
+                true
+            });
         }
         let (local, fps, size, cap) = (self.frame_in_drawing(), self.fps(), self.canvas_size(), self.shown_cap());
         self.step(Step::Rasterized, |e| {
@@ -695,7 +704,8 @@ mod tests {
         // one pixel layer: no Rasterize, nothing to merge
         assert!(!s.layer_menu(0).iter().flatten().any(|a| matches!(a, L::Rasterize | L::MergeAllVisible)));
         s.add_drawing_layer();
-        assert_eq!(last(&s, 0), [L::MergeDown, L::MergeAllVisible]);
+        // the new layer, of no kind yet, can be made a pixel layer
+        assert_eq!(last(&s, 0), [L::Rasterize, L::MergeDown, L::MergeAllVisible]);
         assert!(s.layer_action(0, L::MergeAllVisible));
         assert_eq!(s.drawing_layers().len(), 3);
         let rows = s.row_menu(0);

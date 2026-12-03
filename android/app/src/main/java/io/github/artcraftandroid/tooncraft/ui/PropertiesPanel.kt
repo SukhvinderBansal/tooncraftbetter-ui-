@@ -203,6 +203,8 @@ fun PropertiesPanel(
         }
         return
     }
+    // a layer of no kind yet: its tab shows no cards
+    if (!row && remember(version) { s.propertiesUntyped() }) return
     // the cards below the tabs scroll up and down in the column (all of them drawn, the window
     // showing its part)
     val camera = remember(version) { s.cameraSelected() }

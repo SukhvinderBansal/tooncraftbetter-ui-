@@ -33,6 +33,7 @@ import io.github.artcraftandroid.tooncraft.core.liquifyLooks
 import io.github.artcraftandroid.tooncraft.core.liquifyOptionLeft
 import io.github.artcraftandroid.tooncraft.core.liquifyPopoverHeight
 import io.github.artcraftandroid.tooncraft.core.moreWidth
+import io.github.artcraftandroid.tooncraft.core.barLooks
 
 private val looks = liquifyLooks()
 private val library = brushSizes()
@@ -65,7 +66,12 @@ fun LiquifyButton(s: Session, vm: CanvasViewModel, w: Float, drop: Float, labels
             }
         }
     }
-    if (labels) At(left, z.labelsTextY - 10f, bw, 20f) { Label("Liquify", 12f, rgb(t.foreground)) }
+    if (labels) {
+        val bl = barLooks(w)
+        At(left, z.labelsTextY - 12f, bw, 24f) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label("Liquify", bl.labelSize, rgb(t.foreground), semibold = bl.labelSemibold) }
+        }
+    }
 }
 
 /**

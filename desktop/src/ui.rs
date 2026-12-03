@@ -553,7 +553,7 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     // the canvas first, so the bars drawn after take their own clicks; the labels' tab covers it
     let top = Rect::from_min_size(screen.min, vec2(screen.width(), chrome::TOP_BAR));
     let mut covered: Vec<Rect> = Vec::new();
-    let tab_open = state.labels && has_options(tools.tool) && !state.fullscreen;
+    let tab_open = state.labels && has_options(tools.tool) && !tools.resting && !state.fullscreen;
     if tab_open {
         let first = option_rects(top, tools.tool).0.left();
         let liquify = if tools.tool == Tool::Smudge { crate::liquify::button_rect(session, top) } else { None };
@@ -569,8 +569,16 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         );
         Rect::from_min_size(pos2(screen.left() + sides.panel_x, r.top()), r.size())
     };
-    if (state.layers_open || state.properties_open) && !state.fullscreen {
+    let docked = (state.layers_open || state.properties_open) && !state.fullscreen;
+    if docked {
         covered.push(panel);
+    }
+    // the canvas moves to the middle of the room beside the docked panel (while it fits there)
+    let column = if docked { chrome::PANEL_WIDTH * ppp } else { 0.0 };
+    if sides.left_handed {
+        session.set_panel_column(column, 0.0);
+    } else {
+        session.set_panel_column(0.0, column);
     }
     covered.extend(state.transform_menu);
     covered.extend(state.text_menu);
@@ -643,7 +651,8 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         top_bar(ui, session, state, top, &tools);
         // while a rig is selected the bone tools take the bar
         if !crate::bones::bar(ui, session, state, left) && !crate::mesh::bar(ui, session, state, left) {
-            tool_bar(ui, session, state, left, tools.tool);
+            // none chosen while the tool is put down for an effect
+            tool_bar(ui, session, state, left, (!tools.resting).then_some(tools.tool));
         }
         right_bar(ui, session, state, right, &tools);
         if state.layers_open {
@@ -907,6 +916,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         state.fullscreen = true;
         state.popover = None;
     }
+    // no tool in hand (put down for an effect): no options
+    if tools.resting {
+        return;
+    }
     if tools.tool == Tool::Pointer {
         crate::transform::options(ui, session, state, bar);
         return;
@@ -940,9 +953,11 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
         ui.painter().rect_filled(tab, CornerRadius { nw: 0, ne: 0, sw: 18, se: 0 }, c(theme().background2));
         fillet(ui.painter(), pos2(tab.left(), bar.bottom()), 10.0, c(theme().background2));
         let drop = vec2(0.0, chrome::LABELS_SLIDER_DROP);
+        let looks = chrome::bar_looks(bar.width());
+        let font = if looks.label_semibold { semibold(looks.label_size) } else { medium(looks.label_size) };
         for (r, text) in [(size, names[0]), (strength, names[1])] {
             let at = pos2(r.center().x, bar.top() + chrome::LABELS_TEXT_Y);
-            ui.painter().text(at, Align2::CENTER_CENTER, text, medium(12.0), c(theme().foreground));
+            ui.painter().text(at, Align2::CENTER_CENTER, text, font.clone(), c(theme().foreground));
         }
         (size.translate(drop), strength.translate(drop))
     } else {
@@ -989,7 +1004,10 @@ fn top_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tools
             crate::shape_edit::button(ui, session, r);
         }
     }
-    let arrow = Rect::from_center_size(pos2(first_left - 21.0, bar.center().y), vec2(25.0, 38.0));
+    let arrow = Rect::from_center_size(
+        pos2(first_left - chrome::bar_looks(bar.width()).arrow_before, bar.center().y),
+        vec2(25.0, 38.0),
+    );
     let response = ui.interact(arrow, ui.scope_id().with("labels"), Sense::click());
     let p = ui.painter();
     if state.labels {
@@ -1016,24 +1034,24 @@ fn has_options(tool: Tool) -> bool {
 /// The places of the tool's two options on the top bar, right-aligned before the fullscreen
 /// button: the size and strength sliders, or the fill tool's Threshold slider and More.
 pub(crate) fn option_rects(bar: Rect, tool: Tool) -> (Rect, Rect) {
-    let w = chrome::slider_width(bar.width());
+    let looks = chrome::bar_looks(bar.width());
+    let w = looks.slider_width;
     let right = bar.right() - chrome::FULLSCREEN - chrome::FULLSCREEN_INSET - 23.0;
     if tool == Tool::Fill {
-        let more =
-            Rect::from_min_max(pos2(right - chrome::more_width(bar.width()), bar.top()), pos2(right, bar.bottom()));
-        let threshold_right = more.left() - chrome::MORE_GAP;
+        let more = Rect::from_min_max(pos2(right - looks.more_width, bar.top()), pos2(right, bar.bottom()));
+        let threshold_right = more.left() - looks.more_gap;
         let threshold = Rect::from_min_max(pos2(threshold_right - w, bar.top()), pos2(threshold_right, bar.bottom()));
         return (threshold, more);
     }
     let strength = Rect::from_min_max(pos2(right - w, bar.top()), pos2(right, bar.bottom()));
-    (strength.translate(vec2(-(w + chrome::SLIDER_GAP), 0.0)), strength)
+    (strength.translate(vec2(-(w + looks.slider_gap), 0.0)), strength)
 }
 
 /// The tab the options (the first at `first_left`) and their labels drop into: from before the
 /// arrow to the right bar, a bar deeper.
 fn labels_tab(bar: Rect, first_left: f32) -> Rect {
     Rect::from_min_max(
-        pos2(first_left - 30.0, bar.top()),
+        pos2(first_left - chrome::bar_looks(bar.width()).tab_before, bar.top()),
         pos2(bar.right() - chrome::SIDE_BAR, bar.bottom() + chrome::LABELS_TAB),
     )
 }
@@ -1121,13 +1139,13 @@ fn slider(ui: &mut Ui, rect: Rect, value: f32, id: &str) -> BarSlide {
     out
 }
 
-fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Tool) {
+fn tool_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, current: Option<Tool>) {
     for (i, (tool, icon)) in TOOL_ICONS.iter().enumerate() {
         let r = Rect::from_min_size(
             pos2(bar.left(), bar.top() + i as f32 * chrome::BUTTON),
             vec2(chrome::BUTTON, chrome::BUTTON),
         );
-        if icon_button(ui, r, *icon, *tool == current, true, &format!("tool {i}")).clicked() {
+        if icon_button(ui, r, *icon, current == Some(*tool), true, &format!("tool {i}")).clicked() {
             // a second tap on a brush tool opens the brush library, on the path tool Add Shape
             let again = session.tap_tool(*tool);
             if again && *tool == Tool::Smudge && session.liquify_active() {
@@ -1564,7 +1582,7 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
                 return;
             }
         },
-        Popover::Scenes => match crate::popovers::scenes(ui, session, state, state.popover_anchor) {
+        Popover::Scenes => match crate::popovers::scenes(ui, session, state) {
             (true, _) => {
                 state.popover = None;
                 state.renaming_scene = None;

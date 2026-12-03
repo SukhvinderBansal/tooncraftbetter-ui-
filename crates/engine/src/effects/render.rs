@@ -436,6 +436,11 @@ fn growth(
             let p = stroke_pad(*width * scale, *align, *anti_alias, scale);
             (p, p, p, p)
         }
+        // a pixel can be taken from as far as the intensity reaches, so as far out
+        EffectKind::TurbulentDisplace(t) => {
+            let p = (t.reach() * scale).ceil().clamp(0.0, 1.0e6) as usize;
+            (p, p, p, p)
+        }
         _ => (0, 0, 0, 0),
     }
 }
@@ -938,8 +943,59 @@ fn run_in_place(kind: &EffectKind, work: &mut Work, linear: [f32; 4], fit: f32) 
             super::stroke::stroke(&mut work.img, width * s, *align, *colour, *anti_alias);
             (p, p)
         }
+        EffectKind::TurbulentDisplace(t) => {
+            let p = (t.reach() * s).ceil().clamp(0.0, 1.0e6) as usize;
+            work.img = work.img.padded((p, p, p, p));
+            let origin = work.origin - Vec2::new(p as f32, p as f32) * (1.0 / s.max(1e-6));
+            work.img = displaced(&work.img, t, origin, s);
+            (p, p)
+        }
         _ => (0, 0),
     })
+}
+
+/// `img` (its top left at `origin` in the layer's pixels, `s` of its pixels to one of the
+/// layer's) with each pixel taken from where `t`'s field sends it: the four pixels round that
+/// place mixed (anti-aliased), else the nearest; clear past the picture.
+pub(super) fn displaced(img: &Img, t: &super::turbulence::Turbulence, origin: Vec2, s: f32) -> Img {
+    let (w, h) = (img.w, img.h);
+    let mut out = Img::new(w, h);
+    let at = |x: isize, y: isize| -> [f32; 4] {
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return CLEAR;
+        }
+        img.px.get(y as usize * w + x as usize).copied().unwrap_or(CLEAR)
+    };
+    let s = s.max(1e-6);
+    in_bands(&mut out.px, w, &|y0, band| {
+        for (dy, row) in band.chunks_mut(w.max(1)).enumerate() {
+            let y = y0 + dy;
+            for (x, p) in row.iter_mut().enumerate() {
+                // the pixel's middle in the layer's pixels, moved by the field there
+                let layer = origin + Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * (1.0 / s);
+                let d = t.displacement(layer) * s;
+                let (fx, fy) = (x as f32 + d.x, y as f32 + d.y);
+                *p = if t.anti_alias {
+                    let (x0, y0) = (fx.floor(), fy.floor());
+                    let (tx, ty) = (fx - x0, fy - y0);
+                    let (xi, yi) = (x0 as isize, y0 as isize);
+                    let mix = |p: [f32; 4], q: [f32; 4], t: f32| {
+                        let mut o = p;
+                        for (o, q) in o.iter_mut().zip(q) {
+                            *o += (q - *o) * t;
+                        }
+                        o
+                    };
+                    let top = mix(at(xi, yi), at(xi + 1, yi), tx);
+                    let bottom = mix(at(xi, yi + 1), at(xi + 1, yi + 1), tx);
+                    mix(top, bottom, ty)
+                } else {
+                    at(fx.round() as isize, fy.round() as isize)
+                };
+            }
+        }
+    });
+    out
 }
 
 /// The layer's silhouette in `rgb` at `opacity`, moved by `o` and blurred by `r`, with the layer

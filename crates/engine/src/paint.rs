@@ -653,7 +653,11 @@ impl StrokePaint {
 
     /// As [`StrokePaint::apply`], only the tiles in `rect` whose coverage changed since they were
     /// last worked out (a big brush's stamps change their rims and leave the middles at their cap):
-    /// the same pixels, fewer worked out.
+    /// the same pixels, fewer worked out. Tiles showing stamps laid for showing only (the reach
+    /// ahead, see [`StrokePaint::show_instead`]) are left as they show until that is shown again
+    /// or taken away, which works them out with the stroke's stamps since: worked out now they
+    /// would lose it, and the reach would show cut away along the edges of the tiles the stroke
+    /// went on into.
     pub fn apply_changed(&mut self, target: &mut Raster, rect: IRect) {
         if self.wet.is_some() {
             self.apply(target, rect);
@@ -663,7 +667,10 @@ impl StrokePaint {
         let tiles: Vec<(u32, u32)> = self
             .before
             .tiles_in(rect)
-            .filter(|&(tx, ty)| self.changed_tiles.get((ty * cols + tx) as usize).copied().unwrap_or(true))
+            .filter(|&(tx, ty)| {
+                let i = (ty * cols + tx) as usize;
+                self.changed_tiles.get(i).copied().unwrap_or(true) && !self.shown_tiles.contains(&i)
+            })
             .collect();
         self.apply_tiles(target, tiles.into_iter());
     }
@@ -1290,6 +1297,73 @@ mod tests {
             }
             assert!(parts > 100 && shared.touched() == alone.touched(), "{name}");
             assert!(a.read_rect(a.bounds()) != before.read_rect(before.bounds()), "{name}: it painted");
+        }
+    }
+
+    /// A big airbrush's reach ahead is shown at most once a screen's frame while the pen's samples
+    /// come faster: between showings, the stroke's own stamps go on into the tiles it shows on.
+    /// After every sample, the tiles showing the reach show it whole as it was shown (the stroke
+    /// under it as it was then), the rest the stroke so far, to the byte: the reach is never cut
+    /// away along the edges of the tiles the stroke went into (frames showed it in pieces with
+    /// straight edges, and clear notches where it was taken away). Shown again, and taken away at
+    /// the end, every tile holds the stroke's stamps since.
+    #[test]
+    fn the_reach_ahead_shows_whole_between_showings_while_the_stroke_goes_on_into_it() {
+        let firm = BrushSettings { shape: textures::FIRM_ROUND.into(), ..BrushSettings::new_brush() };
+        let soft = BrushSettings::new_brush();
+        for (name, brush, radius) in [("firm", &firm, 118.0), ("smooth round", &soft, 96.0)] {
+            let colour = Rgba::from_rgb_hex(0x101010);
+            let before = Raster::new(1100, 700);
+            let mut paint = StrokePaint::new(&before, colour, 1.0, brush, PaintMode::Paint);
+            let mut layer = before.clone();
+            let mut shown = IRect::EMPTY;
+            // the yardsticks: the same stamps, never anything shown; and as they were at the last
+            // showing, with what it showed
+            let mut truth = paint.clone();
+            let mut at_showing = before.clone();
+            // a zigzag, a stamp a pixel apart, four to a sample; the line reaches 40 pixels on
+            // to the pen, shown again every third sample
+            let at = |t: f32| {
+                let leg = (t / 160.0).fract();
+                let up = ((t / 160.0) as u32).is_multiple_of(2);
+                Vec2::new(200.0 + 1.6 * t, if up { 470.0 - 240.0 * leg } else { 230.0 + 240.0 * leg })
+            };
+            let stamp = |t: f32| {
+                let p = at(t);
+                Dab { flow: 0.6, ..dab(p.x, p.y, radius) }
+            };
+            let (cols, _) = before.grid();
+            let mut mismatched = Vec::new();
+            for k in 0..110u32 {
+                let dabs: Vec<Dab> = (0..4).map(|j| stamp((k * 4 + j) as f32)).collect();
+                let r = paint.add_dabs(&dabs);
+                paint.apply_changed(&mut layer, r);
+                let _ = truth.add_dabs(&dabs);
+                if k % 3 == 0 {
+                    let ahead: Vec<Dab> = (1..=40).map(|j| stamp((k * 4 + 3 + j) as f32)).collect();
+                    shown = paint.show_instead(&ahead, &mut layer, shown);
+                    let mut with = truth.clone();
+                    at_showing = before.clone();
+                    with.apply(&mut at_showing, before.bounds());
+                    let _ = with.show(&ahead, &mut at_showing);
+                }
+                // the tiles showing the reach as that showing made them, the rest the stroke now
+                let mut want = before.clone();
+                truth.clone().apply(&mut want, before.bounds());
+                for &i in &paint.shown_tiles {
+                    let (tx, ty) = (i as u32 % cols, i as u32 / cols);
+                    want.set_tile(tx, ty, at_showing.tile(tx, ty));
+                }
+                if layer.read_rect(layer.bounds()) != want.read_rect(want.bounds()) {
+                    mismatched.push(k);
+                }
+            }
+            assert!(mismatched.is_empty(), "{name}: the layer showed the reach cut after samples {mismatched:?}");
+            // taken away for good (the stroke's end): the stroke alone, its every stamp
+            let _ = paint.show_instead(&[], &mut layer, shown);
+            let mut alone = before.clone();
+            truth.apply(&mut alone, before.bounds());
+            assert_eq!(layer.read_rect(layer.bounds()), alone.read_rect(alone.bounds()), "{name}");
         }
     }
 

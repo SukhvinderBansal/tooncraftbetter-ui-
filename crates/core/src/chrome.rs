@@ -122,6 +122,8 @@ pub struct Theme {
     pub button_pressed: u32,
     pub button_text: u32,
     pub editor_button: u32,
+    /// The onion skin's out-of-pegs buttons while their neighbour is on its pegs: a dot.
+    pub peg_dot: u32,
     /// The brush editor's labels and a slider's empty track on its page.
     pub editor_label: u32,
     pub editor_track: u32,
@@ -238,6 +240,7 @@ pub const DARK: Theme = Theme {
     button_pressed: 0x484848,
     button_text: 0xDFDFDF,
     editor_button: 0x505050,
+    peg_dot: 0x505050,
     editor_label: 0xB3B3B3,
     editor_track: 0x636363,
     quiet_button: 0x282828,
@@ -337,6 +340,7 @@ pub const LIGHT: Theme = Theme {
     button_pressed: 0xC1C1C1,
     button_text: 0x2F2F2F,
     editor_button: 0xBFBFBF,
+    peg_dot: 0xBFBFBF,
     editor_label: 0x5C5C5C,
     editor_track: 0xB9B9B9,
     quiet_button: 0x858585,
@@ -1023,6 +1027,9 @@ pub const SEGMENT_LABEL: f32 = crate::projects::SEGMENT_TEXT_SIZE;
 /// The onion skin popover's grey labels: the counts' names ("Previous Drawings", "Next Drawings")
 /// and Opacity (the reference's measure 118, 92 and 48.5 points across, this face's at 13).
 pub const ONION_LABEL: f32 = 13.0;
+/// The onion skin's out-of-pegs buttons, each neighbour on its pegs: a grey dot this wide (as
+/// measured, 14 points in the 40-point button; a neighbour off its pegs shows the PegsOn icon).
+pub const ONION_PEG_DOT: f32 = 14.0;
 
 /// The timeline.
 pub const TIMELINE_HEADER: f32 = 50.0;
@@ -1707,6 +1714,7 @@ pub struct ChromeSizes {
     pub editor_menu_label_x: f32,
     pub editor_menu_label: f32,
     pub onion_label: f32,
+    pub onion_peg_dot: f32,
     pub column_line: f32,
     pub panel_width: f32,
     pub panel_header: f32,
@@ -1853,6 +1861,7 @@ pub fn chrome_sizes() -> ChromeSizes {
         editor_menu_label_x: EDITOR_MENU_LABEL_X,
         editor_menu_label: EDITOR_MENU_LABEL,
         onion_label: ONION_LABEL,
+        onion_peg_dot: ONION_PEG_DOT,
         column_line: COLUMN_LINE,
         panel_width: PANEL_WIDTH,
         panel_header: PANEL_HEADER,
@@ -2719,6 +2728,8 @@ mod tests {
         assert!((9.0..=9.75).contains(&capitals), "{capitals}");
         // the onion skin's grey labels: 16 before, now 13
         assert_eq!((ONION_LABEL, chrome_sizes().onion_label), (13.0, 13.0));
+        // the out-of-pegs buttons' dot: 14 points of #505050 on the dark theme
+        assert_eq!((chrome_sizes().onion_peg_dot, theme_of(false).peg_dot), (14.0, 0x505050));
     }
 
     #[test]

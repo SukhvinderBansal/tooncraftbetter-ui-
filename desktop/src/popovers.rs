@@ -247,14 +247,12 @@ pub fn onion(ui: &mut Ui, session: &Session, anchor: Pos2) -> Rect {
                 d => o.after_pegs.get((d - 1) as usize).copied().unwrap_or(false),
             };
             let button = Rect::from_center_size(at(x, 444.0), vec2(40.0, 40.0));
-            let colour = if lit { theme().foreground } else { theme().disabled };
-            icons::draw_on(
-                &p,
-                button,
-                if lit { Icon::PegsOn } else { Icon::PegsOff },
-                c(colour),
-                c(theme().background3),
-            );
+            // on its pegs a grey dot; off them the PegsOn icon
+            if lit {
+                icons::draw_on(&p, button, Icon::PegsOn, c(theme().foreground), c(theme().background3));
+            } else {
+                p.circle_filled(button.center(), tooncraft_core::chrome::ONION_PEG_DOT / 2.0, c(theme().peg_dot));
+            }
             if ui.interact(button, ui.scope_id().with(("onion peg", k)), Sense::click()).clicked() {
                 session.toggle_onion_peg(distance);
             }

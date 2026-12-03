@@ -479,7 +479,7 @@ fun EditorScreen(vm: CanvasViewModel) {
             menuRow = row
             popover = Popover.CELL_MENU
             anchor = Offset(x, y)
-        }, hierarchyOpen = popover == Popover.HIERARCHY, onHierarchy = {
+        }, hierarchyOpen = popover == Popover.HIERARCHY, curvesOpen = popover == Popover.EASING, onHierarchy = {
             popover = if (popover == Popover.HIERARCHY) null else Popover.HIERARCHY
         }, onHierarchyButton = { hierarchyButton = it }, onCursorMenu = { x, y ->
             popover = Popover.CURSOR_MENU

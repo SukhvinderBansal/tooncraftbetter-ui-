@@ -166,7 +166,8 @@ pub use gesture_api::pipette_looks;
 pub use grid_api::{GridLooks, fit_picture, grid_looks};
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{
-    EasingAction, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_modes, easing_presets,
+    EasingAction, EasingLooks, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_looks,
+    easing_modes, easing_presets, easing_value_at,
 };
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{

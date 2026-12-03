@@ -189,6 +189,7 @@ fun Timeline(
     hierarchyOpen: Boolean,
     onHierarchy: () -> Unit,
     onHierarchyButton: (Offset) -> Unit,
+    curvesOpen: Boolean = false,
     onCursorMenu: (Float, Float) -> Unit = { _, _ -> },
     onMarkerInfo: (UInt, Float, Float) -> Unit = { _, _, _ -> },
     pendingInfo: Pair<UInt, Boolean>? = null,
@@ -508,7 +509,7 @@ fun Timeline(
         drawMarkerStrip(markerViews, markerLooks, measurer)
     }
 
-    BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
+    BottomBar(s, vm, w, bottomTop, tl, hierarchyOpen, curvesOpen, onAdd = { onSettings(Popover.ADD_ROW_MENU, 22f, bottomTop) }, onCurves = { x -> onSettings(Popover.EASING, x, bottomTop) }, onHierarchy = onHierarchy, onHierarchyButton = onHierarchyButton)
 }
 
 /** The lines keyframe mode's property rows take under row [i] (the paper's after the last). */
@@ -1234,6 +1235,7 @@ private fun BottomBar(
     top: Float,
     tl: TimelineInfo,
     hierarchyOpen: Boolean,
+    curvesOpen: Boolean,
     onAdd: () -> Unit,
     onCurves: (Float) -> Unit,
     onHierarchy: () -> Unit,
@@ -1290,7 +1292,7 @@ private fun BottomBar(
         val texts: List<Pair<Triple<String, Float, Float>, () -> Unit>> = when {
             picked -> {
                 At(at(z.curvesX), 0f, 44f, 44f) {
-                    IconButton(Icon.CURVES, modifier = Modifier.fillMaxSize()) {
+                    IconButton(Icon.CURVES, on = curvesOpen, modifier = Modifier.fillMaxSize()) {
                         // the popover, or (no key to show) the core's alert
                         if (s.openCurves()) onCurves(z.curvesX + 22f - scroll.value / density) else vm.changed()
                     }

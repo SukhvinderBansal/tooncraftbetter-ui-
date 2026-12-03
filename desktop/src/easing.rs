@@ -74,8 +74,20 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         }
     }
     let mut x = r.left() + LIST_W;
+    let looks = tooncraft_core::easing_looks(&view);
     if view.has_graph {
-        graph(ui, session, &p, Rect::from_min_size(pos2(x + 63.0, r.top() + 34.0), vec2(212.0, 212.0)), &view);
+        let sq = Rect::from_min_size(pos2(x + 63.0, r.top() + 34.0), vec2(212.0, 212.0));
+        graph(ui, session, &p, sq, &view);
+        // the preview: a dot rising through the curve's values, over and over
+        let cycle = (looks.preview_ms + looks.hold_ms).max(1) as f64 / 1000.0;
+        let t = ((ui.input(|i| i.time) % cycle) * 1000.0 / f64::from(looks.preview_ms.max(1))) as f32;
+        let v = tooncraft_core::easing_value_at(&view, t.min(1.0));
+        p.circle_filled(
+            pos2(sq.right() + looks.dot_x, sq.bottom() - v * sq.height()),
+            looks.dot / 2.0,
+            c(theme().accent2),
+        );
+        ui.ctx().request_repaint();
         if view.has_mode {
             let modes = tooncraft_core::easing_modes();
             let labels: Vec<&str> = modes.iter().map(String::as_str).collect();
@@ -86,8 +98,11 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         }
         x += GRAPH_W;
     }
-    let card_h = if view.is_custom { 206.0 + SWITCH_ROW } else { 206.0 };
-    card(ui, session, &p, Rect::from_min_size(pos2(x + 5.0, r.top() + 22.0), vec2(CARD_W - 19.0, card_h)), &view);
+    let card = Rect::from_min_size(
+        pos2(x + looks.card_x, r.top() + looks.card_top),
+        vec2(looks.card_width, looks.card_height),
+    );
+    self::card(ui, session, &p, card, &view);
     if let Some(at) = menu {
         menu = kinds_menu(ui, session, at);
     }
@@ -212,20 +227,20 @@ fn card(ui: &mut Ui, session: &Session, p: &egui::Painter, r: Rect, view: &Easin
     }
     let mut row = |label: &str, shown: String, t: f32, setting: EasingSetting, most: f32, whole: bool| {
         p.text(
-            pos2(r.left() + 14.0, y + 8.0),
+            pos2(r.left() + 12.0, y + 8.0),
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(16.0),
             c(theme().foreground),
         );
         p.text(
-            pos2(r.right() - 14.0, y + 8.0),
+            pos2(r.right() - 13.5, y + 8.0),
             Align2::RIGHT_CENTER,
             shown,
             FontId::proportional(16.0),
             c(theme().foreground),
         );
-        let track = Rect::from_min_max(pos2(r.left() + 14.0, y + 32.0), pos2(r.right() - 14.0, y + 36.0));
+        let track = Rect::from_min_max(pos2(r.left() + 20.0, y + 24.0), pos2(r.right() - 20.0, y + 28.0));
         let response = ui.interact(
             track.expand2(vec2(8.0, 12.0)),
             ui.scope_id().with(("easing slider", label.to_owned())),

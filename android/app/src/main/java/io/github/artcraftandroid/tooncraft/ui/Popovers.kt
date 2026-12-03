@@ -49,6 +49,8 @@ import io.github.artcraftandroid.tooncraft.core.OnionSettings
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.easingActionLabel
 import io.github.artcraftandroid.tooncraft.core.easingKinds
+import io.github.artcraftandroid.tooncraft.core.easingLooks
+import io.github.artcraftandroid.tooncraft.core.easingValueAt
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
 import io.github.artcraftandroid.tooncraft.core.sideMenuCard
@@ -230,7 +232,9 @@ fun OnionPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float
                     s.toggleOnionPeg(distance)
                     vm.changed()
                 }) {
-                    drawIcon(if (lit) Icon.PEGS_ON else Icon.PEGS_OFF, rgb(if (lit) t.foreground else t.disabled), rgb(t.background3))
+                    // on its pegs a grey dot; off them the PegsOn icon
+                    if (lit) drawIcon(Icon.PEGS_ON, rgb(t.foreground), rgb(t.background3))
+                    else drawCircle(rgb(t.pegDot), Look.sizes.onionPegDot / 2f * density)
                 }
             }
         }
@@ -494,6 +498,7 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
         LaunchedEffect(Unit) { onClose() }
         return
     }
+    val looks = remember(view) { easingLooks(view) }
     val listW = 148f
     val graphW = if (view.hasGraph) 335f else 0f
     val cardW = 235f
@@ -589,6 +594,20 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
                 }
             }
         }
+        // the preview: a dot rising through the curve's values, over and over
+        val clock = remember { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(view.kind, view.curve) {
+            while (true) {
+                clock.snapTo(0f)
+                clock.animateTo(1f, androidx.compose.animation.core.tween(looks.previewMs.toInt(), easing = androidx.compose.animation.core.LinearEasing))
+                kotlinx.coroutines.delay(looks.holdMs.toLong())
+            }
+        }
+        val dotY = top + 34f + sq - easingValueAt(view, clock.value) * sq
+        val dot = looks.dot
+        At(x + 63f + sq + looks.dotX - dot / 2f, dotY - dot / 2f, dot, dot) {
+            Canvas(Modifier.fillMaxSize()) { drawCircle(rgb(t.accent2)) }
+        }
         if (view.hasMode) {
             val modes = remember { easingModes() }
             Segmented(modes, view.mode.toInt(), Modifier.offset((x + 14f).dp, (top + 274f).dp).size(307.dp, 32.dp)) {
@@ -598,13 +617,12 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
         }
         x += graphW
     }
-    // the settings card
-    val cardLeft = x + 5f
-    val cardTop = top + 22f
-    val cw = cardW - 19f
+    // the settings card (as measured: 192 wide, as tall as its rows; the custom curve's holds its
+    // presets too)
+    val cardLeft = x + looks.cardX
+    val cardTop = top + looks.cardTop
+    val cw = looks.cardWidth
     val switchRow = 40f
-    val cardH = if (view.isCustom) 206f + switchRow else 206f
-    Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, cardH.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
     val rows = mutableListOf<Triple<String, String, Pair<Float, (Float) -> Unit>>>()
     fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
     fun countAt(v: UInt, most: UInt) = (v.toFloat() - 1f) / (maxOf(most, 2u).toFloat() - 1f)
@@ -622,6 +640,8 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
         val most = view.mostStep.toFloat()
         rows += Triple("Step", view.step.toString(), countAt(view.step, view.mostStep) to { v: Float -> s.setEasingSetting(EasingSetting.STEP, 1f + v * (most - 1f)) })
     }
+    val cardH = looks.cardHeight
+    Box(Modifier.offset(cardLeft.dp, cardTop.dp).size(cw.dp, cardH.dp).background(rgb(t.row), RoundedCornerShape(10.dp)))
     var y = cardTop + 14f
     // the custom curve's Allow Overshoot first
     if (view.isCustom) {
@@ -643,13 +663,13 @@ fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Floa
     }
     for ((label, shown, slider) in rows) {
         val (at, onValue) = slider
-        At(cardLeft + 14f, y, cw - 28f, 16f) {
+        At(cardLeft + 12f, y, cw - 25.5f, 16f) {
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.align(Alignment.CenterStart)) { Label(label, 16f, rgb(t.foreground)) }
                 Box(Modifier.align(Alignment.CenterEnd)) { Label(shown, 16f, rgb(t.foreground)) }
             }
         }
-        At(cardLeft + 8f, y + 22f, cw - 16f, 24f) {
+        At(cardLeft + 14f, y + 14f, cw - 28f, 24f) {
             Canvas(
                 Modifier.fillMaxSize().dragValue(false) { v ->
                     onValue(v)

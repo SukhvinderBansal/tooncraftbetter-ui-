@@ -864,6 +864,7 @@ fn drawing_clip(d: &Drawing) -> Clip {
         thumbnail_frame: 1,
         hierarchy: Default::default(),
         markers: Vec::new(),
+        exact_fps: None,
     };
     let mut drawing = d.clone();
     drawing.start = 1;

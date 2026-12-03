@@ -681,7 +681,10 @@ impl Reader {
         let PaperRead { colour: background, visible: background_visible, infinite, in_symbols, paper } =
             background.unwrap_or_default();
         let name = str_at(&raw.clip, "na").map_or_else(|| format!("Scene {number}"), str::to_owned);
-        let fps = f64_at(&raw.clip, "fr").map_or(fps, fps_of);
+        let fr = f64_at(&raw.clip, "fr");
+        let fps = fr.map_or(fps, fps_of);
+        // a rate that isn't whole (a video's 29.97) is kept for the clip's time
+        let exact_fps = fr.and_then(crate::project::exact_rate);
         // the thumbnail's frame is kept from the third version of the record on (from 1)
         let thumbnail_frame = if i64_at(&raw.clip, "v").is_some_and(|v| v >= 3) {
             i64_at(&raw.clip, "tF").map_or(1, |f| u32::try_from(f.clamp(1, i64::from(u32::MAX))).unwrap_or(1))
@@ -735,6 +738,7 @@ impl Reader {
             thumbnail_frame,
             hierarchy,
             markers,
+            exact_fps,
         };
         clip.settle_groups();
         clip

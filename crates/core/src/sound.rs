@@ -3,8 +3,8 @@
 //!
 //! The interface's sound output pulls samples from a [`SoundOut`] on its own thread; the deck it
 //! reads is set by the editor as playback starts, loops, stops and as the frame is moved by hand.
-//! Its clock is the scene's time in seconds: playback from frame `f` at `fps` starts at
-//! `(f − 1) / fps`, as the picture does, ahead by the output's latency (what is played now is heard
+//! Its clock is the scene's time in seconds: playback from frame `f` at the clip's rate (whole or
+//! not) starts at `(f − 1) / rate`, as the picture does, ahead by the output's latency (what is played now is heard
 //! that much later), and wraps where the picture wraps.
 
 use std::collections::HashMap;
@@ -79,8 +79,8 @@ pub fn pieces_in(project: &Project, clip: &Clip, first: u32, last: u32) -> Vec<P
     if !hearing.audible(clip) {
         return out;
     }
-    let fps = clip.fps.max(1);
-    let seconds = 1.0 / f64::from(fps);
+    let rate = clip.rate();
+    let seconds = 1.0 / rate;
     let mut open: HashMap<Vec<Id>, Open> = HashMap::new();
     let mut slices = Vec::new();
     for frame in first.max(1)..=last {
@@ -105,7 +105,7 @@ pub fn pieces_in(project: &Project, clip: &Clip, first: u32, last: u32) -> Vec<P
                         gains: vec![s.gains.0, s.gains.1],
                     };
                     if let Some(done) = open.insert(s.voice, new) {
-                        out.push(done.piece(fps));
+                        out.push(done.piece(rate));
                     }
                 }
             }
@@ -114,11 +114,11 @@ pub fn pieces_in(project: &Project, clip: &Clip, first: u32, last: u32) -> Vec<P
         let ended: Vec<Vec<Id>> = open.iter().filter(|(_, o)| o.until <= frame).map(|(k, _)| k.clone()).collect();
         for k in ended {
             if let Some(done) = open.remove(&k) {
-                out.push(done.piece(fps));
+                out.push(done.piece(rate));
             }
         }
     }
-    out.extend(open.into_values().map(|o| o.piece(fps)));
+    out.extend(open.into_values().map(|o| o.piece(rate)));
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     out
 }
@@ -147,13 +147,12 @@ struct Open {
 }
 
 impl Open {
-    fn piece(self, fps: u32) -> Piece {
-        let rate = f64::from(fps.max(1));
+    fn piece(self, rate: f64) -> Piece {
         let first = self.gains.first().copied().unwrap_or(1.0);
         let volume = if self.gains.iter().all(|g| *g == first) {
             Volume::plain(first)
         } else {
-            Volume { fps: fps.max(1), values: self.gains, skip: 0.0 }
+            Volume { rate, values: self.gains, skip: 0.0 }
         };
         Piece {
             pcm: self.pcm,
@@ -233,7 +232,7 @@ impl Hearing<'_> {
         if !heard.iter().any(|h| *h) {
             return;
         }
-        let fps = f64::from(clip.fps.max(1));
+        let fps = clip.rate();
         let whole = if frame.is_finite() { frame.floor().clamp(1.0, f64::from(u32::MAX)) } else { 1.0 };
         let part = (frame - whole).clamp(0.0, 1.0);
         // the frame each row shows, its looping groups applied
@@ -266,7 +265,7 @@ impl Hearing<'_> {
                     continue;
                 }
                 let Some(s) = self.project.symbol(u.clip) else { continue };
-                let f = u.time_at(&l.keyframes, local, clip.fps, s.clip.fps, s.clip.length());
+                let f = u.time_at(&l.keyframes, local, clip.rate(), s.clip.rate(), s.clip.length());
                 chain.push(u.clip);
                 voice.push(l.id);
                 self.slices(&s.clip, f, seconds, chain, voice, out);
@@ -450,7 +449,7 @@ impl SoundSync {
     pub(crate) fn sync(&mut self, editor: &crate::editor::Editor, scrub: bool) {
         let cue = editor.sound_cue();
         let Some(last) = self.last.replace(cue) else { return };
-        let frame_seconds = 1.0 / f64::from(cue.fps.max(1));
+        let frame_seconds = tooncraft_engine::playback::frame_time(cue.rate);
         let at = f64::from(cue.frame.max(1) - 1) * frame_seconds;
         let same_place = (cue.scene, cue.open) == (last.scene, last.open);
         if cue.playing && (!last.playing || !same_place) {

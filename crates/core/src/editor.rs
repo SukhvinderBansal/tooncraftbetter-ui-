@@ -4959,14 +4959,15 @@ impl Editor {
         })
     }
 
-    /// Sets the open clip's frame rate (1 to 60): one undo step, changes in a row (the FPS slider
-    /// dragged) merging into it.
+    /// Sets the open clip's frame rate (1 to 60, whole: a rate read that wasn't whole is let go
+    /// of): one undo step, changes in a row (the FPS slider dragged) merging into it.
     pub fn set_fps(&mut self, fps: u32) -> bool {
         let fps = fps.clamp(MIN_FPS, MAX_FPS);
         let Some(id) = self.clip().map(|c| c.id) else { return false };
         self.step_merging(Step::FrameRate, ("frame rate", id), |e| match e.clip_mut() {
             Some(c) if c.fps != fps => {
                 c.fps = fps;
+                c.exact_fps = None;
                 true
             }
             _ => false,
@@ -5075,6 +5076,11 @@ impl Editor {
         self.clip().map_or(24, |c| c.fps)
     }
 
+    /// The open clip's frames a second as its time runs (see [`Clip::rate`]).
+    fn rate(&self) -> f64 {
+        self.clip().map_or(24.0, Clip::rate)
+    }
+
     fn length(&self) -> u32 {
         self.clip().map_or(1, Clip::length)
     }
@@ -5095,8 +5101,8 @@ impl Editor {
             }
         } else {
             self.play_from = self.frame;
-            let (fps, len, lp) = (self.fps(), self.length(), self.looping);
-            self.frame = self.player.play(now, self.frame, fps, len, &lp);
+            let (rate, len, lp) = (self.rate(), self.length(), self.looping);
+            self.frame = self.player.play(now, self.frame, rate, len, &lp);
         }
         self.changed();
     }
@@ -5108,9 +5114,9 @@ impl Editor {
         if !self.player.is_playing() {
             return liquified;
         }
-        let (fps, len, lp) = (self.fps(), self.length(), self.looping);
+        let (rate, len, lp) = (self.rate(), self.length(), self.looping);
         let was_playing = self.player.is_playing();
-        let f = self.player.tick(now, self.frame, fps, len, &lp);
+        let f = self.player.tick(now, self.frame, rate, len, &lp);
         let changed = f != self.frame || was_playing != self.player.is_playing();
         if !self.player.is_playing() {
             self.clear_secondary();
@@ -6015,6 +6021,37 @@ mod tests {
         assert_eq!(e.undo_steps(), before + 1);
         assert!(e.undo());
         assert_eq!((cells(&e), e.timeline().fps), (drawn + 1, 20));
+    }
+
+    #[test]
+    fn a_clip_at_a_rate_that_isnt_whole_plays_at_it_until_a_whole_one_is_set() {
+        let mut e = editor();
+        let rate = 30_000.0 / 1001.0;
+        if let Some(c) = e.clip_mut() {
+            c.fps = 30;
+            c.exact_fps = Some(rate);
+        }
+        assert_eq!((e.fps(), e.rate()), (30, rate));
+        assert_eq!(e.sound_cue().rate, rate);
+        // playing: frame 2 is due a 29.97th of a second in, not a 30th
+        for _ in 0..3 {
+            e.add_drawing();
+        }
+        e.go_to_frame(1);
+        e.play_pause(0.0);
+        e.tick(1.0 / 30.0 + 1e-6);
+        assert_eq!(e.frame, 1);
+        e.tick(1.0 / rate + 1e-6);
+        assert_eq!(e.frame, 2);
+        e.play_pause(1.0);
+        e.go_to_frame(1);
+        // the FPS slider sets a whole rate, the other let go of; undo brings it back
+        assert!(e.set_fps(24));
+        assert_eq!((e.rate(), e.clip().and_then(|c| c.exact_fps)), (24.0, None));
+        assert!(e.set_fps(30));
+        assert_eq!(e.rate(), 30.0);
+        assert!(e.undo());
+        assert_eq!(e.rate(), rate);
     }
 
     #[test]

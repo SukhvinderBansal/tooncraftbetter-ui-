@@ -86,12 +86,13 @@ impl Player {
         self.from
     }
 
-    /// Starts playing at time `now` (seconds) from `frame`; returns the frame to show first. From
-    /// the last frame of the range (or outside it) playback starts again at its first.
-    pub fn play(&mut self, now: f64, frame: u32, fps: u32, clip_length: u32, lp: &Loop) -> u32 {
+    /// Starts playing at time `now` (seconds) from `frame`, `rate` frames a second (the clip's,
+    /// whole or not); returns the frame to show first. From the last frame of the range (or
+    /// outside it) playback starts again at its first.
+    pub fn play(&mut self, now: f64, frame: u32, rate: f64, clip_length: u32, lp: &Loop) -> u32 {
         let (lo, hi) = lp.range(clip_length);
         let first = if frame >= hi || frame < lo { lo } else { frame };
-        *self = Player { playing: true, step: 1, due: now + frame_time(fps), from: frame };
+        *self = Player { playing: true, step: 1, due: now + frame_time(rate), from: frame };
         first
     }
 
@@ -102,12 +103,12 @@ impl Player {
     /// The frame to show at time `now`, from `frame`: the next one once its time has come (one
     /// frame a tick however late: none is left out). Without a loop, playback stops on the
     /// range's last frame.
-    pub fn tick(&mut self, now: f64, frame: u32, fps: u32, clip_length: u32, lp: &Loop) -> u32 {
+    pub fn tick(&mut self, now: f64, frame: u32, rate: f64, clip_length: u32, lp: &Loop) -> u32 {
         if !self.playing || !now.is_finite() {
             return frame;
         }
         let (lo, hi) = lp.range(clip_length);
-        let dt = frame_time(fps);
+        let dt = frame_time(rate);
         let mut f = frame.clamp(lo, hi);
         // far behind: carry on from now rather than race to catch up
         if now - self.due > MOST_BEHIND {
@@ -147,9 +148,9 @@ impl Player {
 /// How far behind its clock playback may fall (seconds) before it starts again from now.
 pub const MOST_BEHIND: f64 = 0.5;
 
-/// One frame's time at `fps`.
-pub fn frame_time(fps: u32) -> f64 {
-    1.0 / f64::from(fps.max(1))
+/// One frame's time at `rate` frames a second (at least 1).
+pub fn frame_time(rate: f64) -> f64 {
+    if rate.is_finite() { 1.0 / rate.max(1.0) } else { 1.0 }
 }
 
 #[cfg(test)]
@@ -161,15 +162,15 @@ mod tests {
         let lp = Loop::default();
         let mut p = Player::default();
         // from the last frame it starts again at 1
-        assert_eq!(p.play(0.0, 4, 24, 4, &lp), 1);
-        let dt = frame_time(24);
-        assert_eq!(p.tick(dt * 0.5, 1, 24, 4, &lp), 1);
-        assert_eq!(p.tick(dt * 1.01, 1, 24, 4, &lp), 2);
+        assert_eq!(p.play(0.0, 4, 24.0, 4, &lp), 1);
+        let dt = frame_time(24.0);
+        assert_eq!(p.tick(dt * 0.5, 1, 24.0, 4, &lp), 1);
+        assert_eq!(p.tick(dt * 1.01, 1, 24.0, 4, &lp), 2);
         // late: the next frame, not the one the time would say
-        assert_eq!(p.tick(dt * 3.01, 2, 24, 4, &lp), 3);
-        assert_eq!(p.tick(dt * 3.02, 3, 24, 4, &lp), 4);
+        assert_eq!(p.tick(dt * 3.01, 2, 24.0, 4, &lp), 3);
+        assert_eq!(p.tick(dt * 3.02, 3, 24.0, 4, &lp), 4);
         assert!(!p.is_playing());
-        assert_eq!(p.tick(dt * 9.0, 4, 24, 4, &lp), 4);
+        assert_eq!(p.tick(dt * 9.0, 4, 24.0, 4, &lp), 4);
         assert_eq!(p.started_from(), 4);
     }
 
@@ -177,20 +178,20 @@ mod tests {
     fn a_loop_runs_round_or_back_and_forth() {
         let lp = Loop { enabled: true, start: Some(2), end: Some(4), mode: LoopMode::Normal };
         let mut p = Player::default();
-        assert_eq!(p.play(0.0, 1, 10, 9, &lp), 2);
+        assert_eq!(p.play(0.0, 1, 10.0, 9, &lp), 2);
         let mut f = 2;
         let mut seen = vec![];
         for i in 1..=5 {
-            f = p.tick(0.1 * f64::from(i) + 1e-6, f, 10, 9, &lp);
+            f = p.tick(0.1 * f64::from(i) + 1e-6, f, 10.0, 9, &lp);
             seen.push(f);
         }
         assert_eq!(seen, vec![3, 4, 2, 3, 4]);
         let bo = Loop { mode: LoopMode::Boomerang, ..lp };
         let mut p = Player::default();
-        let mut f = p.play(0.0, 2, 10, 9, &bo);
+        let mut f = p.play(0.0, 2, 10.0, 9, &bo);
         let mut seen = vec![];
         for i in 1..=6 {
-            f = p.tick(0.1 * f64::from(i) + 1e-6, f, 10, 9, &bo);
+            f = p.tick(0.1 * f64::from(i) + 1e-6, f, 10.0, 9, &bo);
             seen.push(f);
         }
         assert_eq!(seen, vec![3, 4, 3, 2, 3, 4]);
@@ -212,10 +213,27 @@ mod tests {
     fn far_behind_it_carries_on_from_now() {
         let lp = Loop { enabled: true, ..Loop::default() };
         let mut p = Player::default();
-        p.play(0.0, 1, 24, 100, &lp);
-        let f = p.tick(60.0, 1, 24, 100, &lp);
+        p.play(0.0, 1, 24.0, 100, &lp);
+        let f = p.tick(60.0, 1, 24.0, 100, &lp);
         assert_eq!(f, 2);
         assert!(p.wait(60.0) > 0.0);
+    }
+
+    #[test]
+    fn a_rate_that_isnt_whole_keeps_its_own_time() {
+        // 29.97 frames a second: frame 301 comes 10.01 s in, not 10 s
+        let lp = Loop { enabled: false, ..Loop::default() };
+        let rate = 30_000.0 / 1001.0;
+        let mut p = Player::default();
+        let mut f = p.play(0.0, 1, rate, 1000, &lp);
+        let mut now = 0.0;
+        while f < 301 {
+            now += 0.001;
+            f = p.tick(now, f, rate, 1000, &lp);
+        }
+        assert!((now - 10.01).abs() < 0.0015, "{now}");
+        assert!((frame_time(rate) - 1001.0 / 30_000.0).abs() < 1e-12);
+        assert_eq!((frame_time(0.0), frame_time(f64::NAN)), (1.0, 1.0));
     }
 
     /// Frames that take three times their time to draw: every frame shown, one a tick, playback
@@ -223,7 +241,7 @@ mod tests {
     #[test]
     fn slow_frames_slow_playback_and_none_is_left_out() {
         let lp = Loop { enabled: true, ..Loop::default() };
-        let (fps, len) = (24, 48);
+        let (fps, len) = (24.0, 48);
         let dt = frame_time(fps);
         let mut p = Player::default();
         let mut f = p.play(0.0, 1, fps, len, &lp);

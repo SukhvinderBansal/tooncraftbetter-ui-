@@ -302,6 +302,45 @@ fn a_project_round_trips_with_its_pictures_and_editor_state() {
 }
 
 #[test]
+fn a_clips_rate_that_isnt_whole_is_kept_and_written_back() {
+    // a scene at a video's 29.97 (as the file's Float gives it): counted in frames of 30, its time
+    // at 29.97, written back as it came; once set to a whole rate, that is written
+    let (mut p, state) = sample();
+    let fr = f64::from(30_000.0f32 / 1001.0);
+    p.scenes[0].fps = 30;
+    p.scenes[0].exact_fps = crate::project::exact_rate(fr);
+    let bytes = write(&p, &state, NOW).unwrap();
+    let clip_fr = |bytes: &[u8], scene: &str| -> Value {
+        let (_, files) = unpack(bytes);
+        let anim = sqlite::open(&files[&format!("Animations/{scene}.tsanim")]).unwrap();
+        let row = anim.table("animationClip").unwrap();
+        let clip: Value = serde_json::from_slice(row.rows[0][1].as_bytes().unwrap()).unwrap();
+        clip["fr"].clone()
+    };
+    let scene = p.file.uuid(Kind::Object, p.scenes[0].id);
+    assert_eq!(clip_fr(&bytes, &scene), json!(fr));
+    let back = read(&bytes).unwrap();
+    let c = &back.project.scenes[0];
+    assert_eq!((c.fps, c.exact_fps, c.rate()), (30, Some(fr), fr));
+    // the other scene, whole, stays whole
+    assert_eq!((back.project.scenes[1].exact_fps, back.project.scenes[1].rate()), (None, 30.0));
+    // read and written again it keeps the same
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    assert_eq!(clip_fr(&again, &scene), json!(fr));
+    // a whole rate set over it: that is written
+    let mut whole = back.project.clone();
+    whole.scenes[0].fps = 24;
+    whole.scenes[0].exact_fps = None;
+    let bytes = write(&whole, &back.state, NOW + 120).unwrap();
+    assert_eq!(clip_fr(&bytes, &scene), json!(24));
+    assert_eq!(read(&bytes).unwrap().project.scenes[0].rate(), 24.0);
+    // rates that are whole, out of range or not numbers aren't kept
+    for fr in [24.0, 24.000_01, 0.5, 61.5, f64::NAN] {
+        assert_eq!(crate::project::exact_rate(fr), None, "{fr}");
+    }
+}
+
+#[test]
 fn a_new_file_gives_the_timeline_the_apps_frame_width() {
     // the app's new projects keep a frame width of 80 (each scene's `pCS` `sFW`); it takes our
     // edit state's `sFW` for every scene, so 30 showed our projects' frames narrow there

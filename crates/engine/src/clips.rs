@@ -155,6 +155,7 @@ impl Project {
             thumbnail_frame: 1,
             hierarchy: Default::default(),
             markers: Vec::new(),
+            exact_fps: None,
         };
         let (w, h) = size;
         let side = |v: u32| v.clamp(crate::project::MIN_SIDE, crate::project::MAX_SIDE);
@@ -221,13 +222,13 @@ impl Project {
     /// Gives the symbol layers of the drawings of row `row` of `clip` (on `canvas`) that cover
     /// `frame` the pictures they show there.
     pub fn show_row_symbols(&self, clip: &mut Clip, row: usize, frame: u32, canvas: (u32, u32)) {
-        let (fps, outer) = (clip.fps, clip.id);
+        let (rate, outer) = (clip.rate(), clip.id);
         let Some(d) = clip.layers.get_mut(row).and_then(|r| r.drawings.iter_mut().find(|d| d.covers(frame))) else {
             return;
         };
         let local = i64::from(frame) - i64::from(d.start);
         let mut pictures = SymbolPictures::of(&self.file);
-        crate::symbol::show_drawing(&self.symbols, fps, canvas, d, local, &mut pictures, &mut vec![outer]);
+        crate::symbol::show_drawing(&self.symbols, rate, canvas, d, local, &mut pictures, &mut vec![outer]);
     }
 
     /// A new clip `name` of a picture taken in: `size` at `fps`, a white paper and one row "Layer

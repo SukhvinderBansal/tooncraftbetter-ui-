@@ -15,13 +15,14 @@ use super::Editor;
 
 /// What playback's sound follows of the editor: whether it plays, where, at what rate, over which
 /// frames and how it loops.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Cue {
     pub playing: bool,
     pub frame: u32,
     pub scene: usize,
     pub open: Option<Id>,
-    pub fps: u32,
+    /// The clip's frames a second, whole or not.
+    pub rate: f64,
     /// The frames playback runs over (first and last).
     pub range: (u32, u32),
     pub looping: Option<LoopMode>,
@@ -33,10 +34,11 @@ const MOST_FRAMES: u32 = 100_000;
 /// The name a sound taken in without one gets.
 pub const UNNAMED: &str = "Unnamed Audio";
 
-/// The frames a piece of a sound of `seconds` runs at `fps`: the whole frames it fills, one at
-/// least.
-pub fn frames_of(seconds: f64, fps: u32) -> u32 {
-    let f = (seconds.max(0.0) * f64::from(fps.max(1)) + 1e-9).floor();
+/// The frames a piece of a sound of `seconds` runs at `rate` frames a second (whole or not): the
+/// whole frames it fills, one at least.
+pub fn frames_of(seconds: f64, rate: f64) -> u32 {
+    let rate = if rate.is_finite() { rate.max(1.0) } else { 1.0 };
+    let f = (seconds.max(0.0) * rate + 1e-9).floor();
     if f.is_finite() { (f as u32).clamp(1, MOST_FRAMES) } else { 1 }
 }
 
@@ -77,14 +79,14 @@ pub fn kept_form(pcm: &Pcm) -> Pcm {
 
 impl Editor {
     pub(crate) fn sound_cue(&self) -> Cue {
-        let (fps, len) = (self.fps(), self.length());
+        let (rate, len) = (self.rate(), self.length());
         let looping = self.looping.enabled.then_some(self.looping.mode);
         Cue {
             playing: self.player.is_playing(),
             frame: self.frame,
             scene: self.scene,
             open: self.open_symbol(),
-            fps,
+            rate,
             range: self.looping.range(len),
             looping,
         }
@@ -117,7 +119,7 @@ impl Editor {
         let seconds = pcm.seconds();
         self.step(Step::SoundAdded, |e| {
             let Some(id) = e.add_sound(&name, pcm) else { return false };
-            let (start, length) = (e.frame.max(1), frames_of(seconds, e.fps()));
+            let (start, length) = (e.frame.max(1), frames_of(seconds, e.rate()));
             let end = start.saturating_add(length - 1);
             // into the selected sound row when nothing there is in the way
             let fits = into_selected
@@ -299,7 +301,7 @@ impl Editor {
     /// change it). Empty when it isn't a piece whose sound is decoded.
     pub fn cell_wave(&self, id: Id, columns: usize) -> Vec<f32> {
         let Some(clip) = self.clip() else { return Vec::new() };
-        let fps = f64::from(clip.fps.max(1));
+        let fps = clip.rate();
         let Some(d) = clip.layers.iter().filter(|r| r.sound).flat_map(|r| &r.drawings).find(|d| d.id == id) else {
             return Vec::new();
         };

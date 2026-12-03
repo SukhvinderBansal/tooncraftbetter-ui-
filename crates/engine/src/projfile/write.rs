@@ -2647,8 +2647,9 @@ impl<'a> Writer<'a> {
                     "na": clip.name,
                     "cD": self.created,
                     "re": resolution(size.0, size.1),
-                    // a video's clip runs at the video's own rate, whole or not
-                    "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or(json!(clip.fps), |v| json!(f64::from(v.fps))),
+                    // a video's clip runs at the video's own rate, whole or not; a clip read
+                    // at a rate that isn't whole keeps it
+                    "fr": self.p.video_of_clip(clip.id).and_then(|v| self.p.video(v)).map_or_else(|| clip_rate(clip), |v| json!(f64::from(v.fps))),
                     "tH": hierarchy_json(clip, ids),
                     "cL": camera.map_or(Value::Null, |id| json!(ids.uuid(Kind::Object, id))),
                     "lO": order,
@@ -2868,7 +2869,7 @@ impl<'a> Writer<'a> {
             patch.set("re", resolution(p.width, p.height));
         }
         if !patch.has("fr") {
-            patch.settle("fr", json!(project_fps(p)));
+            patch.settle("fr", project_fps(p));
         }
         if !patch.has("cD") {
             patch.settle("cD", json!(self.created));
@@ -3247,8 +3248,16 @@ impl<'a> Writer<'a> {
 
 /// The project's frame rate: its first scene's, else (a part of a project, with no scene) its
 /// first clip's.
-fn project_fps(p: &Project) -> u32 {
-    p.scenes.first().or_else(|| p.symbols.first().map(|s| &*s.clip)).map_or(crate::project::DEFAULT_FPS, |c| c.fps)
+fn project_fps(p: &Project) -> Value {
+    p.scenes
+        .first()
+        .or_else(|| p.symbols.first().map(|s| &*s.clip))
+        .map_or(json!(crate::project::DEFAULT_FPS), clip_rate)
+}
+
+/// A clip's `fr`: its rate, whole as a whole number, else as it is.
+fn clip_rate(c: &crate::project::Clip) -> Value {
+    if c.exact_fps.is_some() && c.rate() != f64::from(c.fps) { json!(c.rate()) } else { json!(c.fps) }
 }
 
 /// A scene's thumbnail size: its canvas fitted into [`THUMBNAIL`] square.

@@ -579,7 +579,9 @@ pub fn editor(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEdit
     let p = ui.painter().clone();
     p.rect_filled(screen, 0, c(theme().background2));
     // the scratch pad
-    let pad = Rect::from_min_max(pos2(screen.left() + s.pad_x, screen.top() + s.editor_header), screen.max);
+    // a rail of icons, or on a wide screen a sidebar of icons and labels with the page moved past it
+    let l = tooncraft_core::brush_editor_layout(screen.width());
+    let pad = Rect::from_min_max(pos2(screen.left() + s.pad_x + l.shift, screen.top() + s.editor_header), screen.max);
     p.rect_filled(pad, 0, c(theme().pad));
     scratch_pad(ui, session, st, view, pad, ppp);
     header(ui, session, &p, screen);
@@ -604,25 +606,22 @@ fn button(ui: &mut Ui, p: &egui::Painter, r: Rect, label: &str, fill: u32, id: &
 
 fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
+    let l = tooncraft_core::brush_editor_layout(screen.width());
     let (x, top) = (screen.left(), screen.top());
-    text(
-        p,
-        pos2(x + s.editor_title_x, top + 22.5),
-        Align2::LEFT_CENTER,
-        "Brush",
-        bold(s.editor_title_size),
-        theme().panel_title,
-    );
-    text(
-        p,
-        pos2(x + s.editor_title_x, top + 43.5),
-        Align2::LEFT_CENTER,
-        "Editor",
-        bold(s.editor_title_size),
-        theme().panel_title,
-    );
+    if l.title_one_line {
+        let at = pos2(x + s.editor_title_x, top + l.title_y);
+        text(p, at, Align2::LEFT_CENTER, "Brush Editor", bold(l.title_size), theme().panel_title);
+    } else {
+        let at = pos2(x + s.editor_title_x, top + 22.5);
+        text(p, at, Align2::LEFT_CENTER, "Brush", bold(l.title_size), theme().panel_title);
+        let at = pos2(x + s.editor_title_x, top + 43.5);
+        text(p, at, Align2::LEFT_CENTER, "Editor", bold(l.title_size), theme().panel_title);
+    }
     let b = |bx: f32| {
-        Rect::from_min_size(pos2(x + bx, top + s.editor_button_y), vec2(s.editor_button_width, s.editor_button_height))
+        Rect::from_min_size(
+            pos2(x + bx + l.shift, top + s.editor_button_y),
+            vec2(s.editor_button_width, s.editor_button_height),
+        )
     };
     if button(ui, p, b(s.done_x), "Done", theme().accent2, "done") {
         session.close_brush_editor(true);
@@ -636,7 +635,7 @@ fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
     // the pad's own size and strength sliders, and its colour
     let tools = session.tool_state();
     let mid = top + s.editor_header / 2.0;
-    for (sx, value, id) in [(s.pad_size_x, tools.size, "pad size"), (s.pad_strength_x, tools.strength, "pad strength")]
+    for (sx, value, id) in [(l.pad_size_x, tools.size, "pad size"), (l.pad_strength_x, tools.strength, "pad strength")]
     {
         let r = Rect::from_min_size(pos2(x + sx, mid - 15.0), vec2(s.pad_slider_width, 30.0));
         if let Some(v) = bar_slider(ui, p, r, value, id) {
@@ -647,7 +646,7 @@ fn header(ui: &mut Ui, session: &Session, p: &egui::Painter, screen: Rect) {
             }
         }
     }
-    p.circle_filled(pos2(x + s.pad_colour_x + 15.0, mid), 15.0, Color32::WHITE);
+    p.circle_filled(pos2(x + l.pad_colour_x + 15.0, mid), 15.0, Color32::WHITE);
 }
 
 /// A slider with a 30-unit thumb (the bars' kind). Returns a new value while dragged.
@@ -681,28 +680,37 @@ fn tab_label_lines(p: &egui::Painter, tab: EditorTab, size: f32, room: f32) -> V
 
 fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorView, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
+    let l = tooncraft_core::brush_editor_layout(screen.width());
     let mut y = screen.top() + s.editor_header + s.content_top;
     let chip = |y: f32| {
-        Rect::from_min_size(pos2(screen.left() + s.tab_chip_x, y + 1.0), vec2(s.tab_chip_width, s.tab_row - 2.0))
+        Rect::from_min_size(pos2(screen.left() + l.tab_chip_x, y + 1.0), vec2(l.tab_chip_width, s.tab_row - 2.0))
     };
     for tab in &view.tabs {
         let on = *tab == view.tab;
-        let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
+        let row = Rect::from_min_size(pos2(screen.left(), y), vec2(l.tab_rail, s.tab_row));
         if on {
             p.rect_filled(chip(y), 9, c(theme().accent2));
         }
         let colour = if on { theme().selected_foreground } else { theme().rail_label };
         let under = if on { theme().accent2 } else { theme().background2 };
-        let mid_x = screen.left() + s.tab_rail / 2.0;
+        let icon_x = screen.left() + l.tab_icon_x;
+        // the sidebar: the icon and its label side by side on the row's middle; the rail: the
+        // icon over its label
+        let icon_y = if l.wide { y + s.tab_row / 2.0 } else { y + 20.5 };
         icons::draw_on(
             p,
-            Rect::from_center_size(pos2(mid_x, y + 20.5), vec2(50.0, 50.0)),
+            Rect::from_center_size(pos2(icon_x, icon_y), vec2(50.0, 50.0)),
             tooncraft_core::editor_tab_icon(*tab),
             c(colour),
             c(under),
         );
         let lines = tab_label_lines(p, *tab, s.tab_label_size, s.tab_chip_width - 4.0);
-        if lines.len() == 1 {
+        let mid_x = icon_x;
+        if l.wide {
+            let at = pos2(screen.left() + l.tab_label_x, y + s.tab_row / 2.0);
+            let label = tooncraft_core::editor_tab_label(*tab);
+            text(p, at, Align2::LEFT_CENTER, &label, regular(l.tab_label_size), colour);
+        } else if lines.len() == 1 {
             text(p, pos2(mid_x, y + 39.75), Align2::CENTER_CENTER, &lines.join(""), regular(s.tab_label_size), colour);
         } else {
             for (k, line) in lines.iter().enumerate() {
@@ -718,11 +726,11 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
             && let Some(secondary) = view.dual
         {
             for second in [false, true] {
-                let row = Rect::from_min_size(pos2(screen.left(), y), vec2(s.tab_rail, s.tab_row));
+                let row = Rect::from_min_size(pos2(screen.left(), y), vec2(l.tab_rail, s.tab_row));
                 if second == secondary {
                     p.rect_filled(chip(y), 9, c(theme().accent2));
                 }
-                p.circle_filled(row.center(), 14.0, Color32::WHITE);
+                p.circle_filled(pos2(screen.left() + l.tab_icon_x, row.center().y), 14.0, Color32::WHITE);
                 if ui.interact(row, ui.scope_id().with(("dual", second)), Sense::click()).clicked() {
                     session.select_dual_brush(second);
                 }
@@ -734,13 +742,14 @@ fn tab_rail(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEdito
 
 fn options(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorView, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
+    let shift = tooncraft_core::brush_editor_layout(screen.width()).shift;
     if st.scroll_tab != Some(view.tab) {
         st.scroll = 0.0;
         st.scroll_tab = Some(view.tab);
     }
     let column = Rect::from_min_max(
-        pos2(screen.left() + s.options_x, screen.top() + s.editor_header),
-        pos2(screen.left() + s.options_x + s.options_width, screen.bottom()),
+        pos2(screen.left() + s.options_x + shift, screen.top() + s.editor_header),
+        pos2(screen.left() + s.options_x + shift + s.options_width, screen.bottom()),
     );
     let cards = session.brush_editor_cards();
     let total: f32 = s.content_top + cards.iter().map(|c| c.height + s.card_gap).sum::<f32>();
@@ -752,7 +761,7 @@ fn options(ui: &mut Ui, session: &Session, st: &mut BrushUi, view: &BrushEditorV
     let p = ui.painter().with_clip_rect(column);
     let mut y = column.top() + s.content_top - st.scroll;
     for (k, card) in cards.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(screen.left() + s.card_x, y), vec2(s.card_width, card.height));
+        let r = Rect::from_min_size(pos2(screen.left() + s.card_x + shift, y), vec2(s.card_width, card.height));
         if r.bottom() > column.top() && r.top() < column.bottom() {
             draw_card(ui, session, st, &p, card, r, column, k);
         }
@@ -1045,7 +1054,8 @@ fn picture(ui: &Ui, session: &Session, st: &mut BrushUi, id: &str, px: u32) -> O
 /// A pushed picker's list in place of the options column, with its back button.
 fn picker(ui: &mut Ui, session: &Session, p: &egui::Painter, view: &BrushEditorView, control: Control, screen: Rect) {
     let s = tooncraft_core::brush_sizes();
-    let (x0, x1) = (screen.left() + s.options_x, screen.left() + s.options_x + s.options_width);
+    let shift = tooncraft_core::brush_editor_layout(screen.width()).shift;
+    let (x0, x1) = (screen.left() + s.options_x + shift, screen.left() + s.options_x + shift + s.options_width);
     let column = Rect::from_min_max(pos2(x0, screen.top()), pos2(x1, screen.bottom()));
     p.rect_filled(column, 0, c(theme().background2));
     let head = Rect::from_min_max(column.min, pos2(x1, screen.top() + s.editor_header));

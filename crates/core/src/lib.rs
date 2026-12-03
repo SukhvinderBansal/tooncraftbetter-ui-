@@ -109,10 +109,11 @@ pub use backup::BackupCard;
 pub use backup_api::BackupNotice;
 pub use blend_api::BlendPicker;
 pub use brush_api::{
-    BrushAction, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView, CollectionAction,
-    CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon, brush_action_label,
-    brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon, collection_action_label,
-    library_add_actions, library_add_icon, library_add_label, texture_add_menu, texture_import_endings,
+    BrushAction, BrushEditorLayout, BrushEditorView, BrushImportError, BrushLibraryView, BrushSizes, BrushView,
+    CollectionAction, CollectionView, Confirm, LibraryAdd, SharedFile, TextureImport, TextureInfo, brush_action_icon,
+    brush_action_label, brush_editor_layout, brush_list_reveal, brush_list_scroll, brush_sizes, collection_action_icon,
+    collection_action_label, library_add_actions, library_add_icon, library_add_label, texture_add_menu,
+    texture_import_endings,
 };
 pub use brush_editor::{
     ChoiceGroup, Control, EditorCard, EditorRow, EditorTab, RowKind, TextureKind, editor_tab_icon, editor_tab_label,

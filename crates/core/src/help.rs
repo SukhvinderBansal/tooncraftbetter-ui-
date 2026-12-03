@@ -7,8 +7,8 @@
 use crate::projects::HELP_ROWS;
 
 /// The project's page and where its issues are reported.
-pub const PROJECT_URL: &str = "https://github.com/artcraft-android/tooncraft";
-pub const ISSUES_URL: &str = "https://github.com/artcraft-android/tooncraft/issues/new";
+pub const PROJECT_URL: &str = "https://github.com/bearcraft-studios/tooncraft";
+pub const ISSUES_URL: &str = "https://github.com/bearcraft-studios/tooncraft/issues/new";
 
 /// A button on a page that opens a web address.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -270,7 +270,7 @@ mod tests {
             // plain words: no line breaks or doubled spaces inside a paragraph
             assert!(p.paragraphs.iter().all(|t| !t.contains('\n') && !t.contains("  ")), "{label}");
             if let Some(l) = &p.link {
-                assert!(l.url.starts_with("https://github.com/artcraft-android/tooncraft"), "{label}");
+                assert!(l.url.starts_with("https://github.com/bearcraft-studios/tooncraft"), "{label}");
             }
         }
         assert!(help_page(HELP_ROWS.len() as u32).is_none());

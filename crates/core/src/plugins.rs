@@ -22,6 +22,7 @@ mod bundled;
 pub(crate) mod caps;
 mod card;
 pub(crate) mod commands;
+mod documents;
 pub(crate) mod engines;
 mod folders;
 mod host;
@@ -288,6 +289,10 @@ const RESTRICTED_OFFER: &str = " Restricted mode is on: turn it off on the Plugi
 /// on, and the app's own added.
 const ON_FILE: &str = "on.json";
 const ADDED_FILE: &str = "added";
+/// Where each plugin listening is handed a copy of what was exported, in its own folder.
+const EXPORTS: &str = "exports";
+/// How long the projects screen waits for the plugins told it opened, at most.
+const GALLERY_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One plugin kept, as the list has it.
 #[derive(Clone, Debug)]
@@ -350,6 +355,10 @@ pub struct Plugins {
     pub(crate) engines: Arc<engines::EngineDoors>,
     /// The app's way into folders outside it (granted to plugins), if the platform gave one.
     folder_access: Mutex<Option<Arc<dyn folders::FolderAccess>>>,
+    /// The projects screen's library, which plugins reach the projects through.
+    projects: Mutex<Option<Arc<crate::library::ProjectLibrary>>>,
+    /// Plugins brought projects in (or changed them) since the projects screen last looked.
+    gallery_changed: Arc<AtomicBool>,
     restricted: AtomicBool,
     safe: Mutex<craft_plugin_host::trust::SafeMode>,
     watched: Mutex<Watched>,
@@ -446,6 +455,8 @@ impl Plugins {
                 panel: Mutex::new(None),
                 engines,
                 folder_access: Mutex::new(None),
+                projects: Mutex::new(None),
+                gallery_changed: Arc::new(AtomicBool::new(false)),
                 restricted: AtomicBool::new(restricted.unwrap_or(true)),
                 safe: Mutex::new(craft_plugin_host::trust::SafeMode::default()),
                 watched: Mutex::new(Watched::default()),
@@ -625,6 +636,10 @@ impl Plugins {
         };
         p.problem = None;
         drop(list);
+        // the exports handed to it last time, never taken: gone
+        if let Some(store) = &self.store {
+            let _ = std::fs::remove_dir_all(store.join(id).join(package::DATA).join(EXPORTS));
+        }
         let shared =
             HostShared::new(id.to_owned(), name, version, self.store.clone(), self.me.clone(), self.side.clone());
         lock(&self.hosts).push(Arc::clone(&shared));
@@ -888,25 +903,56 @@ impl Plugins {
         }
     }
 
-    /// The project was saved (as the file named `name`): plugins listening are told.
-    pub(crate) fn saved(&self, name: &str) {
-        self.tell(PluginEvent::DocumentSave, || json!({ "name": name }));
+    /// Project `document` (its own id), called `name`, was saved: plugins listening are told.
+    pub(crate) fn saved(&self, document: &str, name: &str) {
+        self.tell(PluginEvent::DocumentSave, || json!({ "document": document, "name": name }));
     }
 
-    /// Something was exported: a file named `file_name` of media type `mime` (a folder of them with
-    /// `folder`). Plugins listening are told (`kind`: `video`, `image`, `images`, `audio`,
-    /// `document`).
-    pub(crate) fn exported(&self, file_name: &str, mime: &str, folder: bool) {
-        self.tell(PluginEvent::ExportDone, || {
-            let kind = match mime.split('/').next().unwrap_or_default() {
-                _ if folder => "images",
-                "video" => "video",
-                "image" => "image",
-                "audio" => "audio",
-                _ => "document",
-            };
-            json!({ "kind": kind, "name": file_name, "mime": mime })
-        });
+    /// Project `document` was left (closed, saved): plugins listening are told.
+    pub(crate) fn closed(&self, document: &str) {
+        self.tell(PluginEvent::DocumentClose, || json!({ "document": document }));
+    }
+
+    /// Something was exported from project `name`: the file at `path`, named `file_name`, of media
+    /// type `mime` (a folder of them with `folder`). Each plugin listening is told, a copy of the
+    /// file in its own folder (`exports/…`, `file`) for it to take; `kind` is `video`, `image`,
+    /// `images` (a folder of pictures), `audio` or `document`.
+    pub(crate) fn exported(&self, name: &str, path: &Path, file_name: &str, mime: &str, folder: bool) {
+        if self.listening.load(Ordering::Relaxed) & PluginEvent::ExportDone.bit() == 0 {
+            return;
+        }
+        let kind = match mime.split('/').next().unwrap_or_default() {
+            _ if folder => "images",
+            "video" => "video",
+            "image" => "image",
+            "audio" => "audio",
+            _ => "document",
+        };
+        let (stem, extension) = match file_name.rsplit_once('.') {
+            Some((stem, ext)) if !folder => (stem.to_owned(), ext.to_ascii_lowercase()),
+            _ => (file_name.to_owned(), String::new()),
+        };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        for host in self.hosts().into_iter().filter(|h| h.events() & PluginEvent::ExportDone.bit() != 0) {
+            let mut fields = json!({
+                "kind": kind, "name": name, "file_name": stem, "extension": extension, "mime": mime,
+            });
+            if let (false, Some(store)) = (folder, self.store.as_deref()) {
+                let n = NEXT.fetch_add(1, Ordering::Relaxed);
+                let at = format!(
+                    "{EXPORTS}/{}-{n}.{}",
+                    crate::unix_now_ms(),
+                    if extension.is_empty() { "bin" } else { &extension }
+                );
+                let to = store.join(&host.id).join(package::DATA).join(&at);
+                let copied =
+                    to.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::copy(path, &to).is_ok();
+                if copied && let Some(f) = fields.as_object_mut() {
+                    f.insert("file".into(), json!(at));
+                }
+            }
+            host.post_event(PluginEvent::ExportDone, &fields);
+        }
     }
 
     /// Keys pressed that the app's own keys don't use, offered to the plugins' bindings: the
@@ -1069,7 +1115,7 @@ impl Plugins {
             // off: its settings as it last gave them (or as its manifest does), at the values kept
             info.settings = api::Kept::read(self.store.as_deref(), &m.id).settings_of(&m.id, &m.settings);
         }
-        // its card's folders, on or off
+        // its card's folders and switches, on or off
         if !p.card.folders.is_empty() {
             let grants = self.store.as_deref().map(|s| folders::grants(s, &m.id)).unwrap_or_default();
             info.settings.extend(p.card.folders.iter().map(|f| PluginSetting::Folder {
@@ -1078,7 +1124,51 @@ impl Plugins {
                 chosen: grants.get(&f.key).map(|g| g.label.clone()),
             }));
         }
+        if !p.card.switches.is_empty() {
+            let kept = self.kept_settings(&m.id);
+            info.settings.extend(p.card.switches.iter().map(|c| PluginSetting::Switch {
+                key: format!("{}.{}", m.id, c.key),
+                label: c.label.clone(),
+                on: kept.get(&c.key).and_then(Value::as_bool).unwrap_or(c.on),
+            }));
+        }
         info
+    }
+
+    /// Plugin `id`'s settings' values as kept: as it runs, or as kept for it.
+    fn kept_settings(&self, id: &str) -> serde_json::Map<String, Value> {
+        match self.host(id) {
+            Some(host) => host.kept.lock().map(|k| k.settings.clone()).unwrap_or_default(),
+            None => api::Kept::read(self.store.as_deref(), id).settings,
+        }
+    }
+
+    /// The values of plugin `id`'s card's controls, by their keys: each folder whether one is
+    /// picked, each switch on or off (`settings.get` answers them beside its own settings).
+    pub(crate) fn card_values(&self, id: &str) -> serde_json::Map<String, Value> {
+        let card = self.listed().files.iter().find(|p| p.manifest.id == id).map(|p| p.card.clone());
+        let Some(card) = card else { return serde_json::Map::new() };
+        let mut values = serde_json::Map::new();
+        if !card.folders.is_empty() {
+            let grants = self.folder_grants(id);
+            for f in &card.folders {
+                values.insert(f.key.clone(), Value::Bool(grants.get(&f.key).is_some()));
+            }
+        }
+        if !card.switches.is_empty() {
+            let kept = self.kept_settings(id);
+            for c in &card.switches {
+                values.insert(c.key.clone(), Value::Bool(kept.get(&c.key).and_then(Value::as_bool).unwrap_or(c.on)));
+            }
+        }
+        values
+    }
+
+    /// The projects as plugins reach them, if the app gave its library.
+    pub(crate) fn projects(&self) -> Option<documents::Projects> {
+        let library = lock(&self.projects).clone()?;
+        let session = self.app.session().map(|s| Arc::downgrade(&s));
+        Some(documents::Projects { library, session })
     }
 
     /// The folders granted to plugin `id` (its card's folder controls with a folder picked, by their
@@ -1203,9 +1293,51 @@ impl Plugins {
         Plugins::kept_in(Some(dir), bundled::BUNDLED)
     }
 
-    /// The projects screen opened: plugins listening are told (`gallery.open`).
+    /// The projects screen opened: plugins listening are told (`gallery.open`); once each is done
+    /// (five minutes at most), if they brought projects in or changed them, the screen is told to
+    /// look again ([`Plugins::take_gallery_changed`], the app woken).
     pub fn gallery_opened(&self) {
-        self.tell(PluginEvent::GalleryOpen, || json!({}));
+        let listening: Vec<Arc<HostShared>> =
+            self.hosts().into_iter().filter(|h| h.events() & PluginEvent::GalleryOpen.bit() != 0).collect();
+        if listening.is_empty() {
+            return;
+        }
+        let library = lock(&self.projects).clone();
+        let looked = |l: &Option<Arc<crate::library::ProjectLibrary>>| {
+            l.as_ref().map(|l| l.documents().into_iter().map(|d| (d.document, d.revision)).collect::<Vec<_>>())
+        };
+        let before = looked(&library);
+        for host in &listening {
+            host.post_event(PluginEvent::GalleryOpen, &json!({}));
+        }
+        let (me, changed) = (self.me.clone(), Arc::clone(&self.gallery_changed));
+        let waited = std::thread::Builder::new().name("gallery open".into()).spawn(move || {
+            let until = std::time::Instant::now() + GALLERY_WAIT;
+            while listening.iter().any(|h| !h.idle() && !h.has_ended()) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if looked(&library) != before {
+                changed.store(true, Ordering::Relaxed);
+                if let Some(plugins) = me.upgrade() {
+                    plugins.wake();
+                }
+            }
+        });
+        if waited.is_err() {
+            log::warn!("the plugins' gallery.open couldn't be waited for");
+        }
+    }
+
+    /// Whether plugins brought projects in or changed them since this was last asked: the projects
+    /// screen looks again.
+    pub fn take_gallery_changed(&self) -> bool {
+        self.gallery_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// The projects screen's library, which plugins reach the projects through (`gallery.list`,
+    /// `document.export`, `gallery.import`).
+    pub fn use_project_library(&self, library: Arc<crate::library::ProjectLibrary>) {
+        *lock(&self.projects) = Some(library);
     }
 
     /// Every plugin's card, by id.
@@ -1607,11 +1739,11 @@ impl Plugins {
     pub fn folder_picked(&self, key: String, location: Option<String>, label: String) -> bool {
         let Some((id, short)) = self.folder_control(&key) else { return false };
         let (Some(location), Some(store)) = (location, self.store.as_deref()) else { return false };
-        if location.is_empty() || !folders::choose(store, &id, &short, Some((location, label.clone()))) {
+        if location.is_empty() || !folders::choose(store, &id, &short, Some((location, label))) {
             return false;
         }
         if let Some(host) = self.host(&id) {
-            host.post(json!({ "type": "folder", "key": short, "label": label }));
+            host.post(json!({ "type": "setting", "key": short, "value": true }));
         }
         self.bump();
         true
@@ -1623,7 +1755,7 @@ impl Plugins {
         let Some(store) = self.store.as_deref() else { return false };
         let done = folders::choose(store, &id, &short, None);
         if let Some(host) = self.host(&id) {
-            host.post(json!({ "type": "folder", "key": short, "label": Value::Null }));
+            host.post(json!({ "type": "setting", "key": short, "value": false }));
         }
         self.bump();
         done
@@ -1773,7 +1905,33 @@ fn plain_file_name(name: &str) -> String {
 impl Plugins {
     /// A setting kept under `key` set to `value`, kept and its plugin told.
     fn set_setting(&self, key: &str, value: &Value) -> Option<Value> {
-        let id = key.rsplit_once('.').map(|(id, _)| id)?;
+        let (id, short) = key.rsplit_once('.')?;
+        // a switch on its card: kept for it, and told it as it runs
+        let card_switch = self
+            .listed()
+            .files
+            .iter()
+            .find(|p| p.manifest.id == id)
+            .is_some_and(|p| p.card.switches.iter().any(|c| c.key == short));
+        if card_switch {
+            let on = value.as_bool()?;
+            match self.host(id) {
+                Some(host) => {
+                    if let Ok(mut kept) = host.kept.lock() {
+                        kept.settings.insert(short.to_owned(), Value::Bool(on));
+                        kept.write(self.store.as_deref(), id);
+                    }
+                    host.post(json!({ "type": "setting", "key": short, "value": on }));
+                }
+                None => {
+                    let mut kept = api::Kept::read(self.store.as_deref(), id);
+                    kept.settings.insert(short.to_owned(), Value::Bool(on));
+                    kept.write(self.store.as_deref(), id);
+                }
+            }
+            self.bump();
+            return Some(Value::Bool(on));
+        }
         let set = match self.host(id) {
             Some(host) => {
                 let set = api::set_setting(&host, key, value);

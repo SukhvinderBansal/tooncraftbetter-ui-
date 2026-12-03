@@ -72,6 +72,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** A plugin changed something: the commands only the interface can do done, as their keys do them. */
     private fun pluginsWoke() {
         for (shortcut in plugins.takeCommands()) interfaceShortcut(shortcut)
+        // plugins brought projects in or changed them: the projects screen looks again
+        if (plugins.takeGalleryChanged()) changed()
         pluginsChanged()
     }
 
@@ -92,7 +94,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The projects screen's library (the project file kept before it joins it). */
-    val library: ProjectLibrary = ProjectLibrary(File(app.filesDir, "projects").absolutePath)
+    val library: ProjectLibrary = ProjectLibrary(File(app.filesDir, "projects").absolutePath).also { plugins.useProjectLibrary(it) }
 
     /** The projects screen shows (else the editor). */
     var showingProjects by mutableStateOf(false)

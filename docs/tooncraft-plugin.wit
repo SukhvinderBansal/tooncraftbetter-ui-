@@ -101,6 +101,24 @@ interface document {
     }
 
     info: func() -> result<info, error>;
+    /// A project (by its id; none: the one open) written whole as Share hands it out (`format`
+    /// `document`, the project file), to a file of its own folder or a granted one (`to`, as
+    /// `files.copy` names a place), else answered in base64: what it held as it was written (its
+    /// revision) and the file's extension. `busy` while it is being saved.
+    %export: func(document: option<string>, format: option<string>, to: option<string>) -> result<string, error>;
+}
+
+/// The projects screen's projects: each by the project's own id (its file keeps it through renames
+/// and moves), its name, Share's file name and extension, a revision that changes only when what it
+/// holds does, whether it is open, the folder it is in.
+interface gallery {
+    use types.{error};
+
+    %list: func(document: option<string>) -> result<string, error>;
+    /// A project file (in its own folder or a granted one, or in base64 with `file` naming it)
+    /// brought in new at the top, beside another or in another's place (`busy` while that one is
+    /// open), named as it came, `name`d, or with a `suffix` after its name.
+    %import: func(path: option<string>, folder: option<string>, data: option<string>, file: option<string>, beside: option<string>, replace: option<string>, name: option<string>, suffix: option<string>) -> result<string, error>;
 }
 
 interface rows {
@@ -266,7 +284,7 @@ interface events {
     use types.{error};
 
     /// stroke.end, layer.add, layer.change, document.open, document.save, colour.change,
-    /// tool.change, frame.change, export.done, gallery.open.
+    /// tool.change, frame.change, export.done, gallery.open, document.close.
     subscribe: func(events: list<string>) -> result<_, error>;
     unsubscribe: func(events: list<string>) -> result<_, error>;
 }
@@ -300,6 +318,12 @@ interface files {
     rename: func(folder: string, path: string, to: string) -> result<_, error>;
     /// The folders granted to it: each its key (as `folder`) and what it is called.
     folders: func() -> result<list<tuple<string, string>>, error>;
+    /// A file copied whole between its own folder and its granted ones (each `{ path }` or
+    /// `{ folder, path }`), never through its memory.
+    copy: func(%from: string, to: string) -> result<string, error>;
+    /// What it keeps of a granted folder (any JSON; gone when another folder is picked there).
+    note: func(folder: string) -> result<string, error>;
+    set-note: func(folder: string, note: string) -> result<_, error>;
     /// A file the person picks, copied into `data/picked/` and told as a `picked` message.
     pick: func(accept: option<list<string>>) -> result<u64, error>;
 }
@@ -417,6 +441,7 @@ world plugin {
     import filters;
     import brushes;
     import doors;
+    import gallery;
     import keys;
     import log;
     export guest;

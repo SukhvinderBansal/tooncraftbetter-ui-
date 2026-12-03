@@ -101,8 +101,15 @@ pub(crate) fn grants(store: &Path, id: &str) -> Grants {
 }
 
 /// Folder control `key` of plugin `id` (kept in `store`) given the folder at `location`, called
-/// `label` (none: taken back); whether it was kept.
+/// `label` (none: taken back); whether it was kept. What the plugin noted of the folder before
+/// (`files.note`) goes either way: it was of another folder.
 pub(crate) fn choose(store: &Path, id: &str, key: &str, chosen: Option<(String, String)>) -> bool {
+    let notes = store.join(id).join(shared::NOTES_FOLDER).join(format!("{key}.json"));
+    if let Err(e) = std::fs::remove_file(&notes)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("a plugin's notes of its folder couldn't be let go of: {id}: {e}");
+    }
     let mut grants = Grants::read(store, id);
     match chosen {
         Some((location, label)) => grants.insert(key, Grant { location, label }),

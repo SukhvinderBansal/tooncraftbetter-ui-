@@ -1682,6 +1682,131 @@ impl ProjectLibrary {
     }
 }
 
+/// A project as plugins reach it (`gallery.list`): its file's path and what it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DocumentFile {
+    pub path: PathBuf,
+    /// The project's own id (its file keeps it, through renames and moves).
+    pub document: String,
+    pub name: String,
+    /// What it holds, as text: its file's size and when it was last written, which only a save
+    /// that changed it moves (opened and left as it was, it isn't written).
+    pub revision: String,
+    /// The folder it is in, by its id; none at the top.
+    pub stack: Option<String>,
+    pub modified_ms: i64,
+}
+
+/// Where a project file brought in by a plugin goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Placing {
+    /// At the library's top.
+    New,
+    /// Beside project `document`, in its folder.
+    Beside(String),
+    /// In project `document`'s place, which goes.
+    Replace(String),
+}
+
+impl Inner {
+    /// The projects of folder `dir` (`dir_id` its names) and of the folders in it, in the order
+    /// the projects screen lists them (a folder's after it), into `out`.
+    fn documents_in(&mut self, dir: &Path, dir_id: &[String], out: &mut Vec<DocumentFile>) {
+        if dir_id.len() > MOST_DEPTH {
+            return;
+        }
+        let entries = self.entries(dir, dir_id);
+        let mut items: Vec<(LibraryItem, PathBuf)> = entries.iter().map(|e| (self.item(e), e.path.clone())).collect();
+        let mut order: Vec<LibraryItem> = items.iter().map(|(i, _)| i.clone()).collect();
+        sort(&mut order, self.settings.sort);
+        let stack = (!dir_id.is_empty()).then(|| dir_id.join("/"));
+        for item in order {
+            let Some(at) = items.iter().position(|(i, _)| i.id == item.id) else { continue };
+            let (item, path) = items.swap_remove(at);
+            match item.kind {
+                ItemKind::Folder => {
+                    let inside: Vec<String> = item.id.split('/').map(str::to_owned).collect();
+                    self.documents_in(&path, &inside, out);
+                }
+                ItemKind::Project => {
+                    let Ok(meta) = std::fs::metadata(&path) else { continue };
+                    let Some(summary) = self.summary(&path, &meta) else { continue };
+                    out.push(DocumentFile {
+                        path,
+                        document: summary.id.clone(),
+                        name: summary.name.clone(),
+                        revision: format!("{}-{}", nanos(meta.modified()), meta.len()),
+                        stack: stack.clone(),
+                        modified_ms: millis(meta.modified()).unwrap_or(0),
+                    });
+                }
+                ItemKind::Damaged => {}
+            }
+        }
+    }
+}
+
+impl ProjectLibrary {
+    /// Every project, those in folders too, in the order the projects screen lists them.
+    pub(crate) fn documents(&self) -> Vec<DocumentFile> {
+        let mut st = self.inner.lock();
+        let root = st.root.clone();
+        let mut out = Vec::new();
+        st.documents_in(&root, &[], &mut out);
+        out
+    }
+
+    /// The project file `bytes` (a plugin's) brought in as a project, placed and named so: a
+    /// second copy of a project the library holds (but the one it replaces) given an id of its own.
+    /// Its file's path. Not a project: refused.
+    pub(crate) fn bring_in(&self, bytes: &[u8], placing: &Placing, name: Option<String>) -> Result<PathBuf, FileError> {
+        let summary = projfile::peek(bytes)?;
+        let documents = self.documents();
+        let find = |id: &str| documents.iter().find(|d| d.document == id).cloned();
+        let (dir, replaced) = match placing {
+            Placing::New => (self.inner.lock().root.clone(), None),
+            Placing::Beside(id) | Placing::Replace(id) => {
+                let other = find(id).ok_or_else(|| FileError::Io { reason: format!("no project {id}") })?;
+                let dir = other.path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.inner.lock().root.clone());
+                (dir, matches!(placing, Placing::Replace(_)).then_some(other))
+            }
+        };
+        let taken =
+            documents.iter().any(|d| d.document == summary.id && replaced.as_ref().is_none_or(|r| r.path != d.path));
+        let renamed = name.as_ref().is_some_and(|n| *n != summary.name);
+        let mut st = self.inner.lock();
+        let bytes = if taken || renamed {
+            let mut opened = projfile::read(bytes)?;
+            if taken {
+                opened.project.file.project = projfile::random_uuid();
+            }
+            if let Some(name) = &name {
+                opened.project.name.clone_from(name);
+            }
+            std::borrow::Cow::Owned(projfile::write(&opened.project, &opened.state, st.stamp().div_euclid(1000))?)
+        } else {
+            std::borrow::Cow::Borrowed(bytes)
+        };
+        let named = name.unwrap_or(summary.name);
+        std::fs::create_dir_all(&dir).map_err(|e| io(e, &dir))?;
+        let to = match &replaced {
+            // in its place, under its file's name
+            Some(old) => old.path.clone(),
+            None => unused(&dir, &safe_stem(&named), Some(projfile::EXTENSION), None)
+                .ok_or_else(|| FileError::Io { reason: "no free file name".into() })?,
+        };
+        write_whole(&to, &bytes).map_err(|e| io(e, &to))?;
+        if let Some(id) = st.id_of(&to) {
+            let now = st.stamp();
+            st.settings.opened.insert(id.clone(), now);
+            let parent = Inner::parent_of(&id);
+            st.touch_folder(&parent);
+            st.save_settings();
+        }
+        Ok(to)
+    }
+}
+
 #[uniffi::export]
 impl ProjectLibrary {
     /// The project open in the editor when the app last closed, if it is still there: the app

@@ -211,6 +211,9 @@ struct Queue {
     /// Each message's text, and the event it is if only the latest of it matters.
     waiting: VecDeque<(Option<PluginEvent>, String)>,
     timers: Vec<Timer>,
+    /// A message taken from the queue is being handled (set as it is taken, under the same lock,
+    /// so a message is never neither waiting nor at work).
+    busy: bool,
 }
 
 /// What a running plugin and the app share: who it is, what it has put in the app, its queue.
@@ -233,6 +236,8 @@ pub(crate) struct HostShared {
     stopping: AtomicBool,
     /// Its thread has ended: nothing of it runs any more (what it wrote is all written).
     ended: AtomicBool,
+    /// Its start is done: what it does as it starts (its subscriptions, say) is all done.
+    started: AtomicBool,
     /// It changed something the interface reads, since the interface was last woken.
     dirty: AtomicBool,
     /// Numbers for its timers and requests.
@@ -277,6 +282,7 @@ impl HostShared {
             ready: Condvar::new(),
             stopping: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             next: AtomicU64::new(1),
             kept: Mutex::new(kept),
@@ -405,9 +411,11 @@ impl HostShared {
                     queue.timers.push(Timer { due: now + every, ..timer });
                 }
                 let text = json!({ "type": "timer", "timer": timer.id }).to_string();
+                queue.busy = true;
                 return Some(Work { text, budget: Budget::MESSAGE });
             }
             if let Some((_, text)) = queue.waiting.pop_front() {
+                queue.busy = true;
                 return Some(Work { text, budget: Budget::MESSAGE });
             }
             let wait = queue.timers.iter().map(|t| t.due.saturating_duration_since(now)).min();
@@ -416,6 +424,20 @@ impl HostShared {
                 None => self.ready.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner),
             };
         }
+    }
+
+    /// The message taken last is done.
+    fn done(&self) {
+        locked(&self.queue).busy = false;
+    }
+
+    /// Whether it has started and nothing waits for it and nothing is at work (its timers aside):
+    /// what was posted to it is done. (What is at work and what waits are read together, under the
+    /// queue's lock, under which its thread takes a message and says it is at work on it: a message
+    /// taken between the two reads can't read as neither.)
+    pub(crate) fn idle(&self) -> bool {
+        let queue = locked(&self.queue);
+        self.started.load(Ordering::Acquire) && !queue.busy && queue.waiting.is_empty()
     }
 
     /// The interface woken to read what it changed, if it changed anything.
@@ -736,9 +758,12 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
             let started = Instant::now();
             let mut running = guarded(|| Running::start(&bytes, Arc::clone(&shared)))?;
             log::info!("plugin {} started in {} ms", shared.id, started.elapsed().as_millis());
+            shared.started.store(true, Ordering::Release);
             shared.wake_if_dirty();
             while let Some(work) = shared.next_message() {
-                let used = guarded(|| running.deliver(&work))?;
+                let used = guarded(|| running.deliver(&work));
+                shared.done();
+                let used = used?;
                 shared.handled.fetch_add(1, Ordering::Relaxed);
                 shared.fuel_used.fetch_add(used, Ordering::Relaxed);
                 shared.wake_if_dirty();
@@ -763,6 +788,64 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
 pub(crate) mod tests {
     use super::super::artwork::ToonApp;
     use super::*;
+
+    /// Idle means what was posted is done, however the threads fall: its thread taking a message
+    /// as idle is asked (busy threads beside them, as a build's load) never reads as idle with the
+    /// message not yet done.
+    #[test]
+    fn a_plugin_is_never_idle_while_a_message_posted_to_it_is_still_to_be_done() {
+        let shared = HostShared::new(
+            "jane.test".into(),
+            "Test".into(),
+            "1.0.0".into(),
+            None,
+            Weak::new(),
+            ToonApp::new(Weak::new()).side(),
+        );
+        assert!(!shared.idle(), "not before it has started");
+        shared.started.store(true, Ordering::Release);
+        let done = Arc::new(AtomicU64::new(0));
+        let plugin = {
+            let (shared, done) = (Arc::clone(&shared), Arc::clone(&done));
+            std::thread::spawn(move || {
+                while shared.next_message().is_some() {
+                    done.fetch_add(1, Ordering::Relaxed);
+                    shared.done();
+                }
+            })
+        };
+        let spinning = Arc::new(AtomicBool::new(true));
+        let load: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get()))
+            .map(|_| {
+                let spinning = Arc::clone(&spinning);
+                std::thread::spawn(move || {
+                    while spinning.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        let mut early = 0;
+        for posted in 1..=20_000_u64 {
+            shared.post(json!({ "type": "setting", "key": "n", "value": posted }));
+            while !shared.idle() {
+                std::hint::spin_loop();
+            }
+            if done.load(Ordering::Relaxed) != posted {
+                early += 1;
+                while done.load(Ordering::Relaxed) != posted {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        spinning.store(false, Ordering::Relaxed);
+        shared.stop();
+        plugin.join().unwrap();
+        for spinner in load {
+            spinner.join().unwrap();
+        }
+        assert_eq!(early, 0, "idle with the message posted not yet done, {early} times in 20000");
+    }
 
     /// A module of `tooncraft@1` in the text format: `body` inside it, after what every plugin
     /// needs (its memory, a bump allocator).

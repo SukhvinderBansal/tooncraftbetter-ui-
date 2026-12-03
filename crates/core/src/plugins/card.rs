@@ -21,6 +21,16 @@ pub(crate) struct CardFolder {
     pub label: String,
 }
 
+/// A switch on a plugin's card (its manifest's `feature` or `switch` control): on or off, kept
+/// for it, told to it as its settings are (`settings.get`, `setting` messages).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CardSwitch {
+    pub key: String,
+    pub label: String,
+    /// As it starts.
+    pub on: bool,
+}
+
 /// What a manifest carries for its card.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Card {
@@ -28,6 +38,7 @@ pub(crate) struct Card {
     /// Its engines as it lists them, keys its own (checked against its actions as its door opens).
     pub engines: Vec<Engine>,
     pub folders: Vec<CardFolder>,
+    pub switches: Vec<CardSwitch>,
 }
 
 /// The most actions and controls a card has.
@@ -94,12 +105,26 @@ pub(crate) fn read(text: &[u8]) -> Option<Card> {
         }
         for c in controls {
             let kind = c.get("type").or_else(|| c.get("kind")).and_then(Value::as_str);
-            if kind == Some("folder") {
-                let folder = CardFolder { key: key_of(c)?, label: words(c, "label", 40)? };
-                if card.folders.iter().any(|f| f.key == folder.key) {
-                    return None;
+            let taken = |card: &Card, key: &str| {
+                card.folders.iter().any(|f| f.key == key) || card.switches.iter().any(|f| f.key == key)
+            };
+            match kind {
+                Some("folder") => {
+                    let folder = CardFolder { key: key_of(c)?, label: words(c, "label", 40)? };
+                    if taken(&card, &folder.key) {
+                        return None;
+                    }
+                    card.folders.push(folder);
                 }
-                card.folders.push(folder);
+                Some("feature" | "switch") => {
+                    let on = c.get("on").or_else(|| c.get("value")).and_then(Value::as_bool).unwrap_or(false);
+                    let switch = CardSwitch { key: key_of(c)?, label: words(c, "label", 40)?, on };
+                    if taken(&card, &switch.key) {
+                        return None;
+                    }
+                    card.switches.push(switch);
+                }
+                _ => {}
             }
         }
     }
@@ -129,6 +154,7 @@ mod tests {
         assert_eq!(card.engines[0].accepts, ["pens", "pen"]);
         assert_eq!(card.engines[0].studio.as_deref(), Some("studio"));
         assert_eq!(card.folders, [CardFolder { key: "folder".into(), label: "Folder".into() }]);
+        assert_eq!(card.switches, [CardSwitch { key: "keep".into(), label: "Keep things".into(), on: false }]);
         // nothing of it: an empty card
         assert_eq!(read(br#"{"id": "jane.x"}"#), Some(Card::default()));
         // a studio that isn't one of its actions, an ending that isn't plain, two of one key

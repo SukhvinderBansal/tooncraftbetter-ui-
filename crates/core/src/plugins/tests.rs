@@ -1192,26 +1192,52 @@ fn one_format_for_every_craft_app_runs_here_where_its_apps_say() {
 
 #[test]
 fn saves_exports_and_the_projects_screen_reach_the_plugins_listening() {
-    let start = [Do::Call("events.subscribe", json!({ "events": ["document.save", "export.done", "gallery.open"] }))];
+    let events = json!({ "events": ["document.save", "document.close", "export.done", "gallery.open"] });
+    let start = [Do::Call("events.subscribe", events)];
     let (plugins, _session, dir) = running("told", "jane.told", &scripted(&start, &[]));
     assert!(wait_for(Duration::from_secs(5), || plugins.plugins()[0]
         .adds
         .iter()
-        .any(|a| a == "listens for document.save, export.done, gallery.open")));
+        .any(|a| a == "listens for document.save, export.done, gallery.open, document.close")));
     let last = |event: &str| last_message(&plugins, "jane.told").filter(|m| m["event"] == event);
-    plugins.saved("Cat");
+    plugins.saved("PROJ-1", "Cat");
     assert!(wait_for(Duration::from_secs(5), || last("document.save").is_some()));
-    assert_eq!(last("document.save").unwrap(), json!({ "type": "event", "event": "document.save", "name": "Cat" }));
-    plugins.exported("Cat.mp4", "video/mp4", false);
-    assert!(wait_for(Duration::from_secs(5), || last("export.done").is_some()));
     assert_eq!(
-        last("export.done").unwrap(),
-        json!({ "type": "event", "event": "export.done", "kind": "video", "name": "Cat.mp4", "mime": "video/mp4" })
+        last("document.save").unwrap(),
+        json!({ "type": "event", "event": "document.save", "document": "PROJ-1", "name": "Cat" })
     );
-    plugins.exported("Cat", "image/png", true);
+    plugins.closed("PROJ-1");
+    assert!(wait_for(Duration::from_secs(5), || last("document.close").is_some()));
+    assert_eq!(
+        last("document.close").unwrap(),
+        json!({ "type": "event", "event": "document.close", "document": "PROJ-1" })
+    );
+    // an export: a copy handed to it in its own folder, under a name of its own
+    let made = dir.join("Cat walk.mp4");
+    std::fs::write(&made, b"a movie").unwrap();
+    plugins.exported("Cat", &made, "Cat walk.mp4", "video/mp4", false);
+    assert!(wait_for(Duration::from_secs(5), || last("export.done").is_some()));
+    let told = last("export.done").unwrap();
+    let file = told["file"].as_str().unwrap().to_owned();
+    assert!(file.starts_with("exports/") && file.ends_with(".mp4"), "{file}");
+    assert_eq!(
+        told,
+        json!({ "type": "event", "event": "export.done", "kind": "video", "name": "Cat", "file_name": "Cat walk",
+                "extension": "mp4", "mime": "video/mp4", "file": file })
+    );
+    let copy = dir.join("jane.told").join(package::DATA).join(&file);
+    assert_eq!(std::fs::read(&copy).unwrap(), b"a movie");
+    // a folder of pictures: told, nothing handed over
+    plugins.exported("Cat", &dir, "Cat", "image/png", true);
     assert!(wait_for(Duration::from_secs(5), || last("export.done").is_some_and(|m| m["kind"] == "images")));
+    assert!(last("export.done").unwrap().get("file").is_none());
     plugins.gallery_opened();
     assert!(wait_for(Duration::from_secs(5), || last("gallery.open").is_some()));
+    // the copies it never took: gone as it starts again
+    assert_eq!(plugins.set_on("jane.told".into(), false), None);
+    assert_eq!(plugins.set_on("jane.told".into(), true), None);
+    assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.told").is_some()));
+    assert!(!copy.exists());
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1237,8 +1263,12 @@ fn a_folder_picked_on_its_card_is_reached_by_its_plugin_alone() {
         label: "Folder".into(),
         chosen: chosen.map(str::to_owned),
     };
-    // off, before it first ran: its folder control, none picked (another app's controls passed over)
-    assert_eq!(card(&plugins).settings, [folder(None)]);
+    let keep = |on: bool| PluginSetting::Switch { key: "jane.sync.keep".into(), label: "Keep things there".into(), on };
+    // off, before it first ran: its folder control, none picked, and its switch
+    assert_eq!(card(&plugins).settings, [folder(None), keep(false)]);
+    // a switch set while it is off: kept for it
+    assert!(plugins.set_switch("jane.sync.keep".into(), true));
+    assert_eq!(card(&plugins).settings, [folder(None), keep(true)]);
     assert_eq!(plugins.set_on("jane.sync".into(), true), None);
     assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.sync").is_some()));
     // picked: on its card, the plugin told
@@ -1246,11 +1276,24 @@ fn a_folder_picked_on_its_card_is_reached_by_its_plugin_alone() {
     assert!(plugins.folder_picked("jane.sync.folder".into(), Some(location.clone()), "Sync".into()));
     assert!(!plugins.folder_picked("jane.sync.nothing".into(), Some(location.clone()), "Sync".into()));
     assert!(!plugins.folder_picked("jane.sync.folder".into(), None, String::new()), "cancelled");
-    assert_eq!(card(&plugins).settings, [folder(Some("Sync"))]);
+    assert_eq!(card(&plugins).settings, [folder(Some("Sync")), keep(true)]);
     assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.sync")
-        == Some(json!({ "type": "folder", "key": "folder", "label": "Sync" }))));
-    // its files, through the methods with a `folder`
+        == Some(json!({ "type": "setting", "key": "folder", "value": true }))));
+    // its card's controls among its settings: the folder picked, the switch as set
     let mut state = host::HostState::bare(plugins.host("jane.sync").unwrap());
+    let got = api::call(&mut state, "settings.get", Value::Null).unwrap();
+    assert_eq!(got, json!({ "folder": true, "keep": true }));
+    assert!(plugins.set_switch("jane.sync.keep".into(), false));
+    assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.sync")
+        == Some(json!({ "type": "setting", "key": "keep", "value": false }))));
+    assert_eq!(api::call(&mut state, "settings.get", Value::Null).unwrap()["keep"], false);
+    // what it notes of the folder: kept, until another is picked there
+    let note = json!({ "files": { "a.tsproj": 1 } });
+    assert!(api::call(&mut state, "files.set_note", json!({ "folder": "folder", "note": note })).is_ok());
+    assert_eq!(api::call(&mut state, "files.note", json!({ "folder": "folder" })).unwrap()["note"], note);
+    assert!(plugins.folder_picked("jane.sync.folder".into(), Some(location.clone()), "Sync".into()));
+    assert_eq!(api::call(&mut state, "files.note", json!({ "folder": "folder" })).unwrap()["note"], Value::Null);
+    // its files, through the methods with a `folder`
     let mut call = |method: &str, args: Value| api::call(&mut state, method, args);
     assert_eq!(call("files.folders", Value::Null).unwrap(), json!([{ "folder": "folder", "label": "Sync" }]));
     let written = call("files.write", json!({ "folder": "folder", "path": "a.txt", "data": api::base64(b"hello") }));
@@ -1277,10 +1320,12 @@ fn a_folder_picked_on_its_card_is_reached_by_its_plugin_alone() {
     assert!(!outside.join("mine.txt").exists());
     // a newer copy imported keeps the folder it was given
     assert_eq!(plugins.install(package_of(&manifest_versioned(&m, "1.0.1"), &code, &[])), None);
-    assert_eq!(card(&plugins).settings, [folder(Some("Sync"))]);
-    // taken back: no longer reached
+    assert_eq!(card(&plugins).settings, [folder(Some("Sync")), keep(false)]);
+    // taken back: no longer reached, the plugin told
     assert!(plugins.forget_folder("jane.sync.folder".into()));
-    assert_eq!(card(&plugins).settings, [folder(None)]);
+    assert_eq!(card(&plugins).settings, [folder(None), keep(false)]);
+    assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.sync")
+        == Some(json!({ "type": "setting", "key": "folder", "value": false }))));
     let mut state = host::HostState::bare(plugins.host("jane.sync").unwrap());
     assert_eq!(api::call(&mut state, "files.list", json!({ "folder": "folder" })).unwrap_err().code, "not_found");
     plugins.stop_all();

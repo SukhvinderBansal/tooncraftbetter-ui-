@@ -1438,13 +1438,14 @@ impl Session {
             };
             let gpu = self.export_gpu_told();
             crate::applog::work::told("export", false, &format!("export made {took}: {}, {size}{gpu}", made.mime));
-            self.with(|st| {
+            let (plugins, name) = self.with(|st| {
                 st.export.started = None;
-                // plugins listening told
-                if let Some(plugins) = &st.plugins {
-                    plugins.exported(&made.file_name, &made.mime, made.folder);
-                }
+                (st.plugins.clone(), st.editor.project.name.clone())
             });
+            // plugins listening told, each handed a copy (made with the session let go of)
+            if let Some(plugins) = plugins {
+                plugins.exported(&name, std::path::Path::new(&made.path), &made.file_name, &made.mime, made.folder);
+            }
         }
         made
     }

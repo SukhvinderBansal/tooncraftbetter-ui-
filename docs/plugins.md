@@ -89,7 +89,7 @@ A `.craft-plugin` file is a zip holding:
 | `settings` | optional | Its settings as `ui.settings` takes them: what its card shows before it first runs. |
 | `actions` | optional | Rows on its card (`{ "key", "label" }`, at most 32): tapping one sends it the command `<id>:<key>`. |
 | `brush_engines` | optional | The brush engines behind its `brush_engine` door (see [Brush engines](#brush-engines)). |
-| `controls` | optional | Its card's controls; ToonCraft shows those of type `folder` (`{ "key", "type": "folder", "label" }`): a folder outside the app someone picks for it (see [Folders](#folders)). Other kinds are another app's and are passed over. |
+| `controls` | optional | Its card's controls; ToonCraft shows those of type `folder` (`{ "key", "type": "folder", "label" }`): a folder outside the app someone picks for it (see [Folders](#folders)), and of type `feature` or `switch` (`{ "key", "type", "label", "on"? }`): a switch, off unless `on`, kept for it and told as its settings are (`settings.get`, `setting` messages). Other kinds are another app's and are passed over. |
 
 A field the app doesn't know is passed over. Text is checked to show plainly: no control or
 invisible characters, nothing that reorders the words around it.
@@ -238,12 +238,13 @@ none cost anything while no plugin listens.
 | `layer.add` | |
 | `layer.change` | `revision`: rows or layers changed (also by undo) |
 | `document.open` | `width`, `height` |
-| `document.save` | `name`: the project's file's name |
+| `document.save` | `document` (the project's own id, as `gallery.list` gives it), `name` |
+| `document.close` | `document`: the project was left (saved) for the projects screen |
 | `colour.change` | `rgb` |
 | `tool.change` | `tool` |
 | `frame.change` | `frame` |
-| `export.done` | `kind` (`video`, `image`, `images` for a folder of them, `audio`, `document`), `name` (the file's), `mime` |
-| `gallery.open` | the projects screen opened |
+| `export.done` | `kind` (`video`, `image`, `images` for a folder of them, `audio`, `document`), `name` (the project's), `file_name` and `extension` (the file's), `mime`, and `file`: a copy of the file in its own folder (`exports/…`) for it to take, gone when it next starts (none for a folder of pictures) |
+| `gallery.open` | the projects screen opened; once every plugin told is done with it (five minutes at most), the screen shows what they brought in |
 
 A plugin's own changes send no events, so plugins can't set each other off in a loop.
 
@@ -258,6 +259,22 @@ A plugin's own changes send no events, so plugins can't set each other off in a 
 | `timers.after { ms }`, `timers.every { ms }`, `timers.cancel { timer }` | A `timer` message after `ms` (at least 10). |
 | `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Android makes the request; the desktop answers status 0 and why. |
 | `files.list { folder }`, `files.read { folder, path }`, `files.write { folder, path, data }`, `files.rename { folder, path, to }`, `files.folders` | A folder granted to it (see [Folders](#folders)): `path` one file's name there, at most 256 MiB a file. Nothing there is ever deleted. |
+| `files.copy { from, to }` | A file copied whole between its own folder and its granted ones (each `{ path }` or `{ folder, path }`), never through its memory. |
+| `files.note { folder }`, `files.set_note { folder, note }` | What it keeps of a granted folder (any JSON), let go of when another folder is picked there. |
+
+### Projects
+
+The projects screen's projects, each by the project's own id (its file keeps it through renames and
+moves). The time these take isn't counted against the message.
+
+| Method | |
+|---|---|
+| `gallery.list { document? }` | Every project, those in folders too, in the screen's order: `document`, `name`, `file_name` and `extension` (as Share names its file), `revision` (another only when what it holds changes: opened and left as it was, it keeps it), `open`, `stack` (its folder), `modified`. |
+| `document.export { document?, format?, to? }` | A project (none: the one open) written as Share hands it out (`document`, the `.tsproj` file) into its own folder or a granted one (`to`), else in base64; with its `revision` as it was read. `busy` while it is being saved: try again before long. |
+| `gallery.import { path, folder? \| data, file, replace? \| beside?, name? \| suffix? }` | A project file brought in new at the top, beside another (in its folder) or in another's place (`busy` while that one is open), named as it came, `name`d or with `(suffix)` after its name; a second copy of a project the library has gets an id of its own. Anything but a project file is `unsupported`. |
+
+`app.info` says `documents: "projects"` and the endings of the files `gallery.import` takes
+(`document_extensions`).
 
 ### Folders
 
@@ -265,8 +282,11 @@ A folder control on its card (its manifest's `controls`) lets the person pick a 
 app for it, such as one a sync app keeps the same on their other devices: Android's folder picker
 (the app keeps its permission to that folder), the system's on the desktop. The folder is the
 plugin's alone, kept with it (`folders.json` beside its versions: an update keeps it, Remove takes it
-away), named by the control's key in `files.* { folder }`; the plugin is told `{ "type": "folder",
-"key", "label" }` as it is picked (`label` `null` once it is taken back with Forget on its card).
+away), named by the control's key in `files.* { folder }`; the plugin is told `{ "type": "setting",
+"key", "value": true }` as it is picked and `false` once it is taken back with Forget on its card, and
+`settings.get` answers whether one is picked under the control's key. What it noted of the folder
+(`files.note`) is let go of whenever another is picked or it is taken back. A folder that can't be
+reached any more answers `unreachable`.
 
 ## Commands
 
@@ -556,6 +576,7 @@ them.
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 | `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
 | `brush-engine` | Brushes from `.brush` and `.brushset` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |
+| `storage-folder` | Keeps the projects in a folder you pick (one a sync app keeps the same on your other devices, say), puts exported videos there too, and brings in what changed there as the projects screen opens: each a switch on its card. Universal, taken in as it is (`storage-folder.made`). | folders, projects, events, timers |
 
 ## Add only
 

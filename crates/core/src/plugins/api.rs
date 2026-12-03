@@ -206,9 +206,12 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
     match method {
         "app.info" => Ok(json!({
             "app": package::APP_ID,
+            "id": package::APP_ID,
             "version": package::APP_VERSION,
             "api": [package::API],
             "platform": std::env::consts::OS,
+            "documents": "projects",
+            "document_extensions": super::documents::extensions(),
         })),
         "app.values" => app_values(state),
         "app.hold" => app_hold(state, &args),
@@ -258,8 +261,10 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         "ui.settings" => ui_settings(state, &args),
         "ui.look" => ui_look(state, &args),
         "settings.get" => {
+            // its card's controls (folders picked or not, switches), then the settings it gave
+            let mut values =
+                state.shared.plugins.upgrade().map(|p| p.card_values(&state.shared.id)).unwrap_or_default();
             let registry = state.shared.registry();
-            let mut values = Map::new();
             for setting in &registry.settings {
                 let short = setting.key().rsplit('.').next().unwrap_or_default().to_owned();
                 values.insert(short, setting.value());
@@ -290,7 +295,8 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         "files.read" | "files.write" | "files.list" | "files.rename" if arg(&args, "folder").is_some() => {
             folder_call(state, method, &args)
         }
-        "files.folders" => folder_call(state, method, &args),
+        "files.folders" | "files.copy" | "files.note" | "files.set_note" => folder_call(state, method, &args),
+        "gallery.list" | "document.export" | "gallery.import" => documents_call(state, method, &args),
         "files.rename" => {
             Err(ApiError::bad("`folder` names a folder granted to the plugin (its own files aren't renamed)"))
         }
@@ -419,6 +425,12 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "doors.list",
     "files.folders",
     "files.rename",
+    "files.copy",
+    "files.note",
+    "files.set_note",
+    "gallery.list",
+    "document.export",
+    "gallery.import",
     "storage.get",
     "storage.set",
     "storage.delete",
@@ -467,15 +479,52 @@ fn doors_change(state: &HostState, method: &str, args: &Value) -> Answer {
 }
 
 /// `method` on a folder granted to the plugin (a folder control on its card, by its key): through
-/// the shared host and the app's way into folders. `files.folders` lists them.
-fn folder_call(state: &HostState, method: &str, args: &Value) -> Answer {
+/// the shared host, and the app's way into folders. `files.folders` lists them; `files.copy`
+/// copies between them and its own folder; `files.note` / `files.set_note` keep what it notes of
+/// one. The time a folder takes isn't counted against the message.
+fn folder_call(state: &mut HostState, method: &str, args: &Value) -> Answer {
+    let started = std::time::Instant::now();
     let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
-    let store = state.shared.store.as_deref().ok_or_else(|| ApiError::unsupported("no plugin folder"))?;
+    let store = state.shared.store.clone().ok_or_else(|| ApiError::unsupported("no plugin folder"))?;
     let grants = plugins.folder_grants(&state.shared.id);
     let access = plugins.folder_access();
-    let scratch = data_folder(store, &state.shared.id).join(".passing");
-    let at = craft_plugin_host::folders::FolderCall { grants: &grants, access: access.as_deref(), scratch: &scratch };
-    craft_plugin_host::folders::call(method, args, &at)
+    let data = data_folder(&store, &state.shared.id);
+    let scratch = data.join(".passing");
+    let at = craft_plugin_host::folders::FolderCall {
+        grants: &grants,
+        access: access.as_deref(),
+        scratch: &scratch,
+        data: Some(&data),
+        storage: &package::ToonStorage,
+    };
+    let answer = craft_plugin_host::folders::call(method, args, &at);
+    state.parts().1.waited += started.elapsed();
+    answer
+}
+
+/// `gallery.list`, `document.export` and `gallery.import`: the projects, through the shared host
+/// and the app's library, files coming and going through the plugin's folders. Their time (a
+/// project read or written) isn't counted against the message.
+fn documents_call(state: &mut HostState, method: &str, args: &Value) -> Answer {
+    let started = std::time::Instant::now();
+    let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+    let store = state.shared.store.clone().ok_or_else(|| ApiError::unsupported("no plugin folder"))?;
+    let grants = plugins.folder_grants(&state.shared.id);
+    let access = plugins.folder_access();
+    let data = data_folder(&store, &state.shared.id);
+    let scratch = data.join(".passing");
+    let at = craft_plugin_host::folders::FolderCall {
+        grants: &grants,
+        access: access.as_deref(),
+        scratch: &scratch,
+        data: Some(&data),
+        storage: &package::ToonStorage,
+    };
+    let projects = plugins.projects();
+    let access = projects.as_ref().map(|p| p as &dyn craft_plugin_host::documents::DocumentAccess);
+    let answer = craft_plugin_host::documents::call(method, args, access, &at);
+    state.parts().1.waited += started.elapsed();
+    answer
 }
 
 /// Something the interface shows changed: it is woken once the message is done.

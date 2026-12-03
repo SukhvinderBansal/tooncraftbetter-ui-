@@ -134,12 +134,11 @@ pub(crate) fn keep(store: &Path, package: &Package) -> bool {
         return false;
     }
     // the other versions go (and the looks its brush engines gave); what it keeps beside them
-    // stays, and the folders granted to it
+    // stays (its files, settings, the folders granted to it and their notes)
     if let Ok(entries) = std::fs::read_dir(&home) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let kept = KEPT_BESIDE.contains(&name.as_str()) || name == craft_plugin_host::folders::GRANTS_FILE;
-            if name != m.version && !kept && !name.starts_with('.') {
+            if name != m.version && !KEPT_BESIDE.contains(&name.as_str()) && !name.starts_with('.') {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }

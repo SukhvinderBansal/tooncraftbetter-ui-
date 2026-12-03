@@ -1494,8 +1494,8 @@ impl Session {
                 st.saved = Some((project, state));
             }
             if let Some(plugins) = &st.plugins {
-                let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                plugins.saved(&name);
+                let p = &st.editor.project;
+                plugins.saved(&p.file.project, &p.name);
             }
         });
         let times = SaveTimes { whole: started.elapsed(), held, bytes: bytes.len(), packed: fresh };
@@ -3242,6 +3242,12 @@ impl Session {
         self.edit(Editor::liquify_finish);
         self.save()?;
         self.with(|st| {
+            // plugins listening told it was left (saved)
+            if st.file.is_some()
+                && let Some(plugins) = &st.plugins
+            {
+                plugins.closed(&st.editor.project.file.project);
+            }
             st.file = None;
             st.saved = None;
             st.backup.close();

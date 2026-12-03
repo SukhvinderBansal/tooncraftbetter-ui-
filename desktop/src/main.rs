@@ -554,6 +554,8 @@ impl ApplicationHandler for App {
         // the plugins, kept beside the settings, woken through the event loop
         let plugins = tooncraft_core::plugins::Plugins::new(plugins_folder().to_string_lossy().into_owned());
         plugins.use_platform(Arc::new(plugins_ui::DesktopPlatform { wake: self.wake.clone() }));
+        // the projects, as plugins reach them (a storage folder's say)
+        plugins.use_project_library(Arc::clone(&library));
         plugins.set_foreground(true);
         session.use_plugins(plugins);
         // the fonts text layers can name: those imported, then the system's (only their names

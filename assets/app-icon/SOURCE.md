@@ -1,16 +1,17 @@
 # App icon
 
-The app icon is the narwhal: a white narwhal with a rainbow tusk on a #161616 tile. Its two
+The app icon is the narwhal: a white narwhal with a glowing rainbow tusk on a #141414 tile,
+drawn for ToonCraft by an artist from its community and given to the project as its icon. Its two
 pictures, `source/narwhal-tile.png` (the whole icon, square) and `source/narwhal-clear.png` (the
-narwhal alone on a clear ground, placed as on the tile), both 1024 px, are our own drawings, made
-by our own icon scripts; original work by the ToonCraft contributors, MIT OR Apache-2.0, like the
-code. Every other file here and the Android launcher's layers (`android/app/src/main/res/drawable-*dpi/
-ic_launcher_{background,foreground,monochrome}.png`) are written from them by
+narwhal alone on a clear ground, placed as on the tile), both 1024 px, were made from the artist's
+picture by taking out its flat ground. Every other file here and the Android launcher's layers
+(`android/app/src/main/res/drawable-*dpi/ic_launcher_{background,foreground,monochrome}.png`) are
+written from them by
 [`tools/app-icon/make_icon.py`](../../tools/app-icon/make_icon.py) (Pillow):
 
 ```
 python tools/app-icon/make_icon.py --tile assets/app-icon/source/narwhal-tile.png \
-    --foreground assets/app-icon/source/narwhal-clear.png --background '#161616'
+    --foreground assets/app-icon/source/narwhal-clear.png --background '#141414'
 ```
 
 Its inputs, all square, 1024 px:
@@ -23,7 +24,7 @@ Its inputs, all square, 1024 px:
 - `--monochrome` (optional): the mark's silhouette for themed launchers, placed as the foreground;
   without it (as for the narwhal), the foreground's own shape. Either way it is made solid white.
 - `--background` (optional): the launcher's background, a square picture to every edge or one
-  colour (the narwhal's: the tile's #161616); without it, a fall from the tile's colour near its
+  colour (the narwhal's: the tile's #141414); without it, a fall from the tile's colour near its
   top to its colour near its bottom.
 
 The script checks every layer before it writes anything (the background opaque to every edge, the

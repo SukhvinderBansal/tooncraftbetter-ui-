@@ -923,9 +923,8 @@ impl StrokeBuilder {
         }
         let random = self.random.clone();
         let shape = self.shape_at(to);
-        // (grown by less, or not a number: none)
-        let grown = (shape.size - last).partial_cmp(&(GROWING_SHARE * self.size));
-        if !matches!(grown, Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) {
+        let grown = shape.size - last;
+        if grown.is_nan() || grown < GROWING_SHARE * self.size {
             self.random = random;
             return Vec::new();
         }

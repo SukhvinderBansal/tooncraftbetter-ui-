@@ -5,13 +5,15 @@ use super::{Editor, Painter, open_clip};
 impl Editor {
     /// With a brush that auto-fills, the outline the stroke's pen drew (through its smoothed
     /// places, closed back to the start) is filled into the stroke as it ends, at the stroke's
-    /// strength; a pixel layer's stroke (a vector stroke fills its own shape), not a wet one.
+    /// strength; not a wet one. On a vector or path layer a shape's stroke takes in what it goes
+    /// round (see [`super::vector::VectorStroke::fill_round`]).
     pub(super) fn auto_fill_stroke(&mut self) {
         if !self.brush().auto_fill {
             return;
         }
         let Some(stroke) = self.stroke.as_mut() else { return };
-        if stroke.vector.is_some() {
+        if let Some(v) = stroke.vector.as_mut() {
+            v.fill_round(stroke.builder.path());
             return;
         }
         let Painter::Paint(paint) = &mut stroke.paint else { return };

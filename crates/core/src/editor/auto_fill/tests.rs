@@ -1,4 +1,4 @@
-use tooncraft_engine::brush::BrushSettings;
+use tooncraft_engine::brush::{BrushMode, BrushSettings};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::project::Project;
@@ -72,4 +72,55 @@ fn an_auto_filling_brush_fills_the_loop_its_pen_drew() {
     assert!(e.stroke_begin(Vec2::new(10.0, 10.0), 1.0));
     e.stroke_end();
     assert_eq!(pixel(&e, 10, 30), [0; 4]);
+}
+
+/// A vector shape brush that auto-fills (the stock Vector Lasso Fill) on a vector layer: the shape
+/// its stroke makes takes in all the loop goes round, in the stroke's colour, as the reference's
+/// fill of the pen's outline does (a tester's lasso fill on a vector layer gave the line alone).
+#[test]
+fn a_vector_shape_brush_that_auto_fills_makes_the_loop_one_filled_shape() {
+    let mut p = Project::new("t", 200, 100, 24);
+    let v = p.new_vector_layer("Vector");
+    p.scenes[0].layers[0].drawings[0].layers = vec![v];
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    e.view = tooncraft_engine::view::View::from_affine(Affine::IDENTITY);
+    e.tap_tool(Tool::Brush);
+    let size = e.brush().slider_for_px(4.0);
+    e.set_brush_size(size);
+    with_brush(&mut e, |b| {
+        b.mode = BrushMode::VectorShape;
+        b.auto_fill = true;
+        b.smoothing = 0.0;
+    });
+    let steps = e.history.len();
+    loop_round(&mut e);
+    let art = e.current_drawing().and_then(|d| d.layers[0].vector.clone()).unwrap_or_default();
+    assert_eq!(art.shapes.len(), 1, "one shape: the stroke and what it goes round");
+    // the middle filled in the stroke's colour, the line too, outside left clear; one undo step
+    let [r, g, b, a] = pixel(&e, 80, 50);
+    assert!(r < 8 && g < 8 && b > 247 && a > 247, "the loop's middle: {:?}", [r, g, b, a]);
+    assert!(pixel(&e, 80, 20)[3] > 247);
+    assert_eq!(pixel(&e, 160, 50), [0; 4]);
+    assert_eq!(e.history.len(), steps + 1);
+    assert!(e.undo());
+    assert_eq!(pixel(&e, 80, 50), [0; 4]);
+    // without Auto Fill: the line's shape alone
+    let mut p = Project::new("t", 200, 100, 24);
+    let v = p.new_vector_layer("Vector");
+    p.scenes[0].layers[0].drawings[0].layers = vec![v];
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+    e.view = tooncraft_engine::view::View::from_affine(Affine::IDENTITY);
+    e.tap_tool(Tool::Brush);
+    let size = e.brush().slider_for_px(4.0);
+    e.set_brush_size(size);
+    with_brush(&mut e, |b| {
+        b.mode = BrushMode::VectorShape;
+        b.auto_fill = false;
+        b.smoothing = 0.0;
+    });
+    loop_round(&mut e);
+    assert_eq!(pixel(&e, 80, 50), [0; 4]);
+    assert!(pixel(&e, 80, 20)[3] > 247);
 }

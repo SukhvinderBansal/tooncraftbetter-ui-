@@ -25,8 +25,8 @@
     <!-- an advertised shortcut to an .exe takes an icon whose id ends in .exe (ICE50) -->
     <Icon Id="ToonCraftIcon.exe" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="ToonCraftIcon.exe" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/artcraft-android/tooncraft" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/artcraft-android/tooncraft/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/bearcraft-studios/tooncraft" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/bearcraft-studios/tooncraft/issues" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="ToonCraft" />

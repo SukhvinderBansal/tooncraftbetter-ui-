@@ -1,7 +1,8 @@
 # App icon
 
 The app icon is the narwhal: a white narwhal with a glowing rainbow tusk on a #141414 tile,
-drawn for ToonCraft by an artist from its community and given to the project as its icon. Its two
+drawn for ToonCraft by **drones14s** ([Instagram](https://www.instagram.com/drones14s/),
+[TikTok](https://www.tiktok.com/@drones.14s)) and given to the project as its icon. Its two
 pictures, `source/narwhal-tile.png` (the whole icon, square) and `source/narwhal-clear.png` (the
 narwhal alone on a clear ground, placed as on the tile), both 1024 px, were made from the artist's
 picture by taking out its flat ground. Every other file here and the Android launcher's layers
@@ -11,7 +12,7 @@ written from them by
 
 ```
 python tools/app-icon/make_icon.py --tile assets/app-icon/source/narwhal-tile.png \
-    --foreground assets/app-icon/source/narwhal-clear.png --background '#141414'
+    --foreground assets/app-icon/source/narwhal-clear.png \n    --monochrome assets/app-icon/source/narwhal-mono.png --background '#141414'
 ```
 
 Its inputs, all square, 1024 px:
@@ -22,7 +23,8 @@ Its inputs, all square, 1024 px:
   onto the middle 66 of the adaptive icon's 108 units (every launcher's shape keeps that whole), so
   the mark keeps its place, for the launcher's foreground (and `tooncraft-mark.png`).
 - `--monochrome` (optional): the mark's silhouette for themed launchers, placed as the foreground;
-  without it (as for the narwhal), the foreground's own shape. Either way it is made solid white.
+  without it, the foreground's own shape. The narwhal's is `source/narwhal-mono.png`: every pixel
+  with any ink, the tusk's glow included, grown by 3 px so it stays whole at every launcher size. Either way it is made solid white.
 - `--background` (optional): the launcher's background, a square picture to every edge or one
   colour (the narwhal's: the tile's #141414); without it, a fall from the tile's colour near its
   top to its colour near its bottom.

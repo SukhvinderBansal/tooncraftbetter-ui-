@@ -116,7 +116,13 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         }
         let (size, total) = {
             let mut st = shared.state.lock();
-            while !st.stop && !st.reconfigure && !reconfigure && st.drawn == st.editor.revision() {
+            // (pointer moves waiting to be taken in: a frame takes them)
+            while !st.stop
+                && !st.reconfigure
+                && !reconfigure
+                && st.drawn == st.editor.revision()
+                && !crate::moves_waiting(shared)
+            {
                 // pictures being unpacked: drawn again as they come (a clear one in each's place
                 // until then)
                 let unpacked = tooncraft_engine::raster::unpacked_count();
@@ -140,8 +146,10 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;
                 }
-                // (woken now and then to look at the device)
-                shared.wake.wait_for(&mut st, Duration::from_millis(500));
+                // (woken now and then to look at the device; every 4 ms while a stroke is laid,
+                // should a move have come as it began to wait)
+                let painting = crate::moves_wait_for_frames(shared);
+                shared.wake.wait_for(&mut st, Duration::from_millis(if painting { 4 } else { 500 }));
                 if gpu.watch.is_lost() {
                     break;
                 }

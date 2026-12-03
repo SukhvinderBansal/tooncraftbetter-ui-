@@ -554,6 +554,11 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
         ((vd * dx - vc * dy) / det, (va * dy - vb * dx) / det)
     };
     let Some(shown) = bounds_of([(0.0, 0.0), (tw, 0.0), (tw, th), (0.0, th)].map(back)) else { return page };
+    // a view showing none of the page (a camera gone far off it while playing, or the plane panned
+    // away): the part of it the layers reach, as large at most as round the page
+    if shown[2] <= 0.0 || shown[0] >= pw || shown[3] <= 0.0 || shown[1] >= ph {
+        return far_area(reach, shown, (pw, ph), max_side).unwrap_or(page);
+    }
     let down = |v: f64| (v / AREA_STEP).floor() * AREA_STEP;
     let up = |v: f64| (v / AREA_STEP).ceil() * AREA_STEP;
     let x0 = reach[0].max(down(shown[0])).max(-pw).min(0.0).floor();
@@ -572,6 +577,32 @@ pub fn composite_area(frame: &Frame<'_>, view: ViewMap, target: (u32, u32), max_
     let (left, right) = fit(-x0, x1 - pw, pw);
     let (top, bottom) = fit(-y0, y1 - ph, ph);
     Area { x: -(left as i32), y: -(top as i32), width: (pw + left + right) as u32, height: (ph + top + bottom) as u32 }
+}
+
+/// [`composite_area`] for a view showing none of the page (`shown`, the part of the plane it
+/// shows; `reach`, where the layers reach): what the layers reach there, in steps of
+/// [`AREA_STEP`], at most three pages across and down (as much as round the page) and `max_side`,
+/// round the middle of what shows; none when they reach nothing there.
+fn far_area(reach: [f64; 4], shown: [f64; 4], (pw, ph): (f64, f64), max_side: u32) -> Option<Area> {
+    let down = |v: f64| (v / AREA_STEP).floor() * AREA_STEP;
+    let up = |v: f64| (v / AREA_STEP).ceil() * AREA_STEP;
+    // (cut to what an i32 holds with room: a picture laid everywhere reaches very far)
+    let room = f64::from(i32::MAX / 4);
+    let span = |lo: f64, hi: f64, s0: f64, s1: f64, page: f64| -> Option<(i32, u32)> {
+        let (a, b) = (lo.max(down(s0)).max(-room).floor(), hi.min(up(s1)).min(room).ceil());
+        if a.is_nan() || b.is_nan() || a >= b {
+            return None;
+        }
+        let most = (3.0 * page).min(f64::from(max_side.max(1))).floor().max(1.0);
+        if b - a <= most {
+            return Some((a as i32, (b - a) as u32));
+        }
+        let start = ((s0 + s1) / 2.0 - most / 2.0).floor().clamp(a, b - most);
+        Some((start as i32, most as u32))
+    };
+    let (x, width) = span(reach[0], reach[2], shown[0], shown[2], pw)?;
+    let (y, height) = span(reach[1], reach[3], shown[1], shown[3], ph)?;
+    Some(Area { x, y, width, height })
 }
 
 #[repr(C)]
@@ -2666,6 +2697,10 @@ impl Renderer {
     /// The page's pixels in the composite (premultiplied, row by row), as the last render made it.
     pub fn read_canvas(&self, gpu: &Gpu) -> Result<Vec<u8>, String> {
         let canvas = self.canvas.as_ref().ok_or("nothing rendered yet")?;
+        let page = Area { x: 0, y: 0, width: canvas.page.0, height: canvas.page.1 };
+        if !canvas.area.holds(page) {
+            return Err("the last composite was made off the page".into());
+        }
         let origin = (canvas.area.x.unsigned_abs(), canvas.area.y.unsigned_abs());
         read_texture_rect(gpu, &canvas.texture, origin, canvas.page)
     }
@@ -3089,6 +3124,44 @@ mod tests {
         let f = frame((1000, 600), &[(&ink, [3.0, 0.0, 0.0, 3.0, -1000.0, -600.0])]);
         assert_eq!(composite_area(&f, FAR, (1000, 1000), 8192), Area { x: -1000, y: -600, width: 3000, height: 1800 });
         assert_eq!(composite_area(&f, FAR, (1000, 1000), 2000), Area { x: -500, y: -600, width: 2000, height: 1800 });
+    }
+
+    /// A view showing none of the page (a camera flown far off it, followed while playing): the
+    /// area is where the view shows what the layers reach there, so they show; at most three pages
+    /// each way (as round the page) round the middle of what shows, and the largest texture;
+    /// nothing reaching there, the page.
+    #[test]
+    fn a_view_far_off_the_page_has_the_area_where_it_shows_the_layers() {
+        // a dot in the tile at (0..64, 0..64), moved 6000 left and 1500 down; one on the page
+        let ink = painted(1000, 600, 0, 0);
+        let f = frame((1000, 600), &[(&ink, [1.0, 0.0, 0.0, 1.0, -6000.0, 1500.0]), (&ink, UNMOVED)]);
+        // 1:1 on a 1000 × 1000 target, showing (-6400..-5400, 1200..2200)
+        let camera = [1.0, 0.0, 0.0, 1.0, 6400.0, -1200.0];
+        let a = composite_area(&f, camera, (1000, 1000), 8192);
+        assert!(a.holds(Area { x: -6000, y: 1500, width: 64, height: 64 }), "{a:?}");
+        // (where the two reach together, -6000..64 by 0..1564, within the view's steps)
+        assert_eq!(a, Area { x: -6000, y: 1024, width: 624, height: 540 });
+        // the view a little off: only what it shows of them
+        let off = [1.0, 0.0, 0.0, 1.0, 8000.0, -1200.0];
+        assert_eq!(composite_area(&f, off, (1000, 1000), 8192), Area { x: 0, y: 0, width: 1000, height: 600 });
+        // a picture scaled ten times far off, a view a tenth of the size showing (-25000..-5000,
+        // -10000..10000): three pages round the middle of what shows, cut to the largest texture
+        let mut big = Raster::new(1000, 600);
+        for (x, y) in [(0, 0), (999, 599)] {
+            if let Some(t) = big.tile_mut(x / TILE, y / TILE) {
+                t.px[0..4].copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let f = frame((1000, 600), &[(&big, [10.0, 0.0, 0.0, 10.0, -20000.0, -3000.0])]);
+        let wide = [0.05, 0.0, 0.0, 0.05, 1250.0, 500.0];
+        assert_eq!(
+            composite_area(&f, wide, (1000, 1000), 8192),
+            Area { x: -16500, y: -900, width: 3000, height: 1800 }
+        );
+        assert_eq!(
+            composite_area(&f, wide, (1000, 1000), 2000),
+            Area { x: -16000, y: -900, width: 2000, height: 1800 }
+        );
     }
 
     /// As a tablet's log had it: a configure refused for the GPU not coming idle is tried again at

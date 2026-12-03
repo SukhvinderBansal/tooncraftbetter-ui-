@@ -447,6 +447,65 @@ fn a_layer_moved_past_the_page_shows_over_the_surround_with_the_paper_on_the_pag
     assert!(close(at(&px, tw, 70, 150), [0, 0, 255, 255]));
 }
 
+/// A camera far off the page (a scene's camera flown thousands of pixels away, which the canvas
+/// follows while playing): the layers there show on the screen over the paper that fills
+/// everything, not the paper alone (the composite was kept within a page of the page, so nothing
+/// that far ever showed); back over the page, the page shows as before.
+#[test]
+fn layers_far_off_the_page_show_where_the_view_follows_a_camera_there() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (100, 80);
+    let mut car = Raster::new(w, h);
+    fill(&mut car, 10, 10, 50, 40, [0, 0, 255, 255]);
+    let mut home = Raster::new(w, h);
+    fill(&mut home, 40, 30, 60, 50, [0, 255, 0, 255]);
+    // the car moved 6000 left and 1500 down; another layer on the page
+    let layer = |id, pixels, transform| {
+        Layered::One(FrameLayer {
+            nested: None,
+            id,
+            pixels,
+            opacity: 1.0,
+            tint: None,
+            transform,
+            nearest: false,
+            blend: BlendMode::Normal,
+        })
+    };
+    let frame = Frame {
+        canvas: (w, h),
+        paper: Some([1.0, 0.5, 0.0]),
+        paper_infinite: true,
+        layers: vec![layer(1, &car, [1.0, 0.0, 0.0, 1.0, -6000.0, 1500.0]), layer(2, &home, UNMOVED)],
+        selection: None,
+        revision: 1,
+    };
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let (tw, th) = (200, 200);
+    let out = target(&gpu, tw, th);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let surround = [20.0 / 255.0, 20.0 / 255.0, 20.0 / 255.0, 1.0];
+    // the view showing (-6050..-5850, 1450..1650) at 1:1: the car's (−5990..−5950, 1510..1540)
+    let camera = [1.0, 0.0, 0.0, 1.0, 6050.0, -1450.0];
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), camera, surround)]);
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    // the car at (60..100, 60..90) of the screen; the paper round it
+    assert!(close(at(&px, tw, 80, 75), [0, 0, 255, 255]), "the car: {:?}", at(&px, tw, 80, 75));
+    assert!(close(at(&px, tw, 150, 150), [255, 128, 0, 255]), "the paper: {:?}", at(&px, tw, 150, 150));
+    let (area, _) = r.read_composite(&gpu).unwrap();
+    assert!(area.x <= -5990 && area.x + area.width as i32 >= -5950, "{area:?}");
+    assert!(area.width <= 3 * w && area.height <= 3 * h, "at most three pages: {area:?}");
+    // back over the page: the layer there, and the page reads back
+    let map = [1.0, 0.0, 0.0, 1.0, 50.0, 50.0];
+    let frame = Frame { revision: 2, ..frame };
+    gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (tw, th), map, surround)]);
+    let px = read_texture(&gpu, &out, tw, th).unwrap();
+    assert!(close(at(&px, tw, 100, 90), [0, 255, 0, 255]), "{:?}", at(&px, tw, 100, 90));
+    assert!(close(at(&px, tw, 60, 60), [255, 128, 0, 255]), "{:?}", at(&px, tw, 60, 60));
+    let page = r.read_canvas(&gpu).unwrap();
+    assert!(close(at(&page, w, 50, 40), [0, 255, 0, 255]));
+}
+
 #[test]
 fn the_screen_round_a_selection_is_hatched_and_a_layer_can_take_whole_pixels() {
     let Some(gpu) = gpu() else { return };

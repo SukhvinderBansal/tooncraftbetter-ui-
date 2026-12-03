@@ -3263,3 +3263,31 @@ fn on_a_short_window_the_row_menu_opens_beside_its_row_and_rename_takes_a_click(
     assert_eq!(state.popover, None);
     assert!(state.renaming_row.is_some(), "Rename took the click");
 }
+
+/// The fill tool's More, clicked with a mouse on a wide screen: Settings opens on its Tools tab as
+/// the card in the middle and stays open (the click that opened it, on the button beside the card,
+/// was taken for a tap beside it and closed it at once); a click beside the card then closes it.
+#[test]
+fn the_fill_tools_more_opens_settings_and_it_stays_until_a_click_beside_it() {
+    let ctx = context();
+    let session = Session::new();
+    session.tap_tool(tooncraft_core::editor::Tool::Fill);
+    let mut state = UiState::default();
+    let screen = (1440.0, 900.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // More sits where the bar lays the second slider
+    let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, tooncraft_core::chrome::TOP_BAR));
+    let (_, more) = ui::option_rects(bar, tooncraft_core::editor::Tool::Fill);
+    feed(&ctx, click_at(more.center()), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Settings), "Settings stays open after the click that opened it");
+    let place = tooncraft_core::settings_sheet_place(screen.0, screen.1);
+    assert!(place.card, "a wide screen's Settings is the card in the middle");
+    // a click on the card leaves it; one beside it closes it
+    feed(&ctx, click_at(egui::pos2(place.x + 20.0, place.y + 20.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Settings));
+    feed(&ctx, click_at(egui::pos2(place.x - 60.0, place.y + 200.0)), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+}

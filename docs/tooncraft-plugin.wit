@@ -1,7 +1,7 @@
 // The ToonCraft plugin interface, version 1, described once for every language (docs/plugins.md,
 // "Other languages").
 //
-// This is the source of truth for `tooncraft@1`. Plugins don't use the component model's canonical
+// This is the source of truth for ToonCraft's methods of `craft@1` (also named `tooncraft@1`). Plugins don't use the component model's canonical
 // ABI: the app lowers this world to a small core-WebAssembly ABI that every engine runs:
 //
 // - each function `f(a: A, b: B) -> result<R, error>` of interface `i` is called as
@@ -10,8 +10,8 @@
 //   left out is `none`;
 // - the functions of `pixels`, `masks` and `log` are core functions of their own (bulk bytes, no
 //   JSON);
-// - the guest's exports are `tooncraft_alloc`, `tooncraft_start`, `tooncraft_message` (a `message`
-//   as JSON) and `tooncraft_stop`.
+// - the guest's exports are `craft_alloc`, `craft_start`, `craft_message` (a `message` as JSON) and
+//   `craft_stop` (`tooncraft_…` for a module importing `tooncraft@1`).
 //
 // Only ever add to it: a new function, a new optional field, a new case at the end of a variant or
 // enum. Never remove or change one. A change that can't be made that way goes into `@2`, and the app

@@ -227,7 +227,7 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, content: Rect,
             });
             if list.is_empty() {
                 ui.label(words(
-                    "No plugins yet. Import a .tooncraft-plugin file to add one.",
+                    "No plugins yet. Import a .craft-plugin file to add one.",
                     14.0,
                     theme().secondary_label,
                 ));
@@ -243,7 +243,9 @@ pub fn page(ui: &mut Ui, session: &Session, st: &mut PluginsPage, content: Rect,
 
 /// The system's file picker for a plugin file; what it says of itself, to ask about.
 fn pick_and_offer(plugins: &Plugins, st: &mut PluginsPage) {
-    let Some(path) = rfd::FileDialog::new().add_filter("ToonCraft plugins", &["tooncraft-plugin", "zip"]).pick_file()
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Plugins", &["craft-plugin", "tooncraft-plugin", "procraft-plugin", "zip"])
+        .pick_file()
     else {
         return;
     };

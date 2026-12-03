@@ -1,4 +1,5 @@
-//! A plugin running (`docs/plugins.md`): its WebAssembly module, built against `tooncraft@1`, on a
+//! A plugin running (`docs/plugins.md`): its WebAssembly module, built against `craft@1` (or its
+//! older names, `tooncraft@1` and `procraft@1`), run by the shared plugin host's engines, on a
 //! thread of its own with a queue of messages. Everything that reaches it is a message (a command
 //! it registered being run, an event, a touch on its panel, a filter applied, a timer, an answer
 //! from the network), taken one at a time, so no plugin ever holds up the interface, the pen or
@@ -9,10 +10,11 @@
 //! message runs for at most [`MOST_MESSAGE_TIME`] of the interpreter's steps, its memory is capped
 //! at [`MOST_MEMORY`]. One that traps or runs over is switched off and says why.
 //!
-//! The module exports `memory`, `tooncraft_alloc(len: i32) -> i32` (where the app may write `len`
-//! bytes), `tooncraft_start() -> i32` (once, as it's turned on: 0 for started) and
-//! `tooncraft_message(at: i32, len: i32) -> i32` (a message, JSON text), and may export
-//! `tooncraft_stop()`. It imports only from `tooncraft@1` ([`IMPORTS_1`]).
+//! The module exports `memory`, `craft_alloc(len: i32) -> i32` (where the app may write `len`
+//! bytes), `craft_start() -> i32` (once, as it's turned on: 0 for started) and
+//! `craft_message(at: i32, len: i32) -> i32` (a message, JSON text), and may export `craft_stop()`
+//! (or the same under its interface's older prefix). It imports only the interface's functions
+//! (`craft_plugin_host::abi::IMPORTS_1`).
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,43 +23,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
-use wasmi::errors::ErrorKind;
-use wasmi::{
-    Caller, Config, EnforcedLimits, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
-    TrapCode, TypedFunc, TypedResumableCall, ValType, WasmParams, WasmResults,
+use craft_plugin_host::abi::Names;
+use craft_plugin_host::app::{PluginRef, Step};
+use craft_plugin_host::runtime::{
+    self, Caller, Engine, ErrorKind, Extern, Linker, Memory, Module, Store, StoreLimitsBuilder, TypedFunc, WasmParams,
+    WasmResults,
 };
+use serde_json::{Value, json};
 
-use super::caps::{AppSide, Area, Step};
+use super::caps::{AppSide, Area};
 use super::{PluginAction, PluginLook, PluginSetting, Plugins};
 use crate::keys::KeyCombo;
 
-/// The first plugin interface: the module its functions are imported from.
-pub(crate) const INTERFACE_1: &str = "tooncraft@1";
-
-const ALLOC: &str = "tooncraft_alloc";
-const START: &str = "tooncraft_start";
-const MESSAGE: &str = "tooncraft_message";
-const STOP: &str = "tooncraft_stop";
-const MEMORY: &str = "memory";
-
-use ValType::{I32, I64};
-
-/// Each function of `tooncraft@1`: its name, parameters and results. Never change one: add.
-pub(crate) const IMPORTS_1: &[(&str, &[ValType], &[ValType])] = &[
-    ("call", &[I32, I32, I32, I32], &[I32]),
-    ("reply", &[I32], &[I32]),
-    ("read_pixels", &[I64, I32, I32, I32, I32, I32], &[I32]),
-    ("write_pixels", &[I64, I32, I32, I32, I32, I32], &[I32]),
-    ("read_mask", &[I32, I32, I32, I32, I32], &[I32]),
-    ("write_mask", &[I32, I32, I32, I32, I32], &[I32]),
-    ("log", &[I32, I32, I32], &[]),
-];
+const MEMORY: &str = craft_plugin_host::abi::MEMORY;
 
 /// The most memory a plugin may have.
 pub(crate) const MOST_MEMORY: usize = 512 << 20;
 const MOST_TABLE: usize = 100_000;
-const MOST_CALLS_DEEP: usize = 1024;
 /// What starting may spend, and a message: the interpreter's steps, in slices, for at most so long.
 pub(crate) const START_FUEL: u64 = 4_000_000_000;
 pub(crate) const MESSAGE_FUEL: u64 = 4_000_000_000;
@@ -118,56 +100,11 @@ impl Stop {
     }
 }
 
-/// What a module is, checked without running it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModuleCheck {
-    /// It imports only `tooncraft@1`'s functions with their types, and exports what it must.
-    Fits,
-    /// It imports another app's plugin interface.
-    OtherApp,
-    /// Anything else: not a module, or one that can't run here.
-    Unfit,
-}
-
-/// What `bytes` is as a plugin's module. Nothing in it runs.
-pub(crate) fn check_module(bytes: &[u8]) -> ModuleCheck {
-    let checked = guarded(|| {
-        let module = Module::new(&engine(), bytes).map_err(|_| Stop::Damaged)?;
-        // another app's interface: a module named like ours but not ours
-        let other = module.imports().any(|i| {
-            let m = i.module();
-            (m.contains('@') && !m.starts_with("tooncraft@")) || m == "procraft"
-        });
-        if other {
-            return Ok(ModuleCheck::OtherApp);
-        }
-        let imports = module.imports().all(|import| {
-            let found = (import.module() == INTERFACE_1)
-                .then(|| IMPORTS_1.iter().find(|(name, ..)| *name == import.name()))
-                .flatten();
-            found.is_some_and(|(_, params, results)| {
-                import.ty().func().is_some_and(|f| f.params() == *params && f.results() == *results)
-            })
-        });
-        let exports = |name: &str, params: &[ValType], results: &[ValType]| {
-            module.exports().any(|e| {
-                e.name() == name && e.ty().func().is_some_and(|f| f.params() == params && f.results() == results)
-            })
-        };
-        let memory = module.exports().any(|e| e.name() == MEMORY && e.ty().memory().is_some());
-        let stop_fits = module
-            .exports()
-            .filter(|e| e.name() == STOP)
-            .all(|e| e.ty().func().is_some_and(|f| f.params().is_empty() && f.results().is_empty()));
-        let fits = imports
-            && memory
-            && exports(ALLOC, &[I32], &[I32])
-            && exports(START, &[], &[I32])
-            && exports(MESSAGE, &[I32, I32], &[I32])
-            && stop_fits;
-        Ok(if fits { ModuleCheck::Fits } else { ModuleCheck::Unfit })
-    });
-    checked.unwrap_or(ModuleCheck::Unfit)
+/// The names `bytes` uses as a plugin's module (the interface it imports, the prefix its exports
+/// carry), if it can be one: valid, importing only the interface's functions with their types, and
+/// exporting what it must. Nothing in it runs.
+pub(crate) fn can_load(bytes: &[u8]) -> Option<Names> {
+    catch_unwind(AssertUnwindSafe(|| craft_plugin_host::abi::can_load(bytes))).ok().flatten()
 }
 
 /// `run`, a panic in the interpreter or in our code counting as a crash of the plugin.
@@ -176,15 +113,15 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
 }
 
 fn engine() -> Engine {
-    let mut config = Config::default();
-    config.consume_fuel(true).enforced_limits(EnforcedLimits::strict()).set_max_recursion_depth(MOST_CALLS_DEEP);
-    Engine::new(&config)
+    craft_plugin_host::abi::engine()
 }
 
-fn stop_of(error: &wasmi::Error) -> Stop {
-    match (error.as_trap_code(), error.kind()) {
-        (Some(TrapCode::OutOfFuel), _) => Stop::TooSlow,
-        (Some(TrapCode::GrowthOperationLimited), _) | (_, ErrorKind::Instantiation(_)) => Stop::Memory,
+fn stop_of(error: &runtime::Error) -> Stop {
+    match error.kind() {
+        ErrorKind::OutOfFuel | ErrorKind::OutOfTime => Stop::TooSlow,
+        ErrorKind::Cancelled => Stop::Cancelled,
+        // its imports checked before, all that can keep one from starting is the caps
+        ErrorKind::Memory | ErrorKind::Instantiation => Stop::Memory,
         _ => Stop::Crashed,
     }
 }
@@ -328,6 +265,8 @@ struct Queue {
 /// What a running plugin and the app share: who it is, what it has put in the app, its queue.
 pub(crate) struct HostShared {
     pub id: String,
+    /// What it is called (its manifest's `name`).
+    pub name: String,
     pub version: String,
     /// The plugin folder it is kept in.
     pub store: Option<PathBuf>,
@@ -365,6 +304,7 @@ pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl HostShared {
     pub(crate) fn new(
         id: String,
+        name: String,
         version: String,
         store: Option<PathBuf>,
         plugins: Weak<Plugins>,
@@ -373,6 +313,7 @@ impl HostShared {
         let kept = super::api::Kept::read(store.as_deref(), &id);
         Arc::new(HostShared {
             id,
+            name,
             version,
             store,
             plugins,
@@ -529,7 +470,6 @@ impl HostShared {
 
 /// What a plugin's module reaches while it runs.
 pub(crate) struct HostState {
-    limits: StoreLimits,
     pub(crate) shared: Arc<HostShared>,
     /// The reply to its last call, until it takes it.
     reply: Vec<u8>,
@@ -541,18 +481,19 @@ impl HostState {
     /// A state for calling the API with no module around it.
     #[cfg(test)]
     pub(crate) fn bare(shared: Arc<HostShared>) -> HostState {
-        HostState { limits: StoreLimitsBuilder::new().build(), shared, reply: Vec::new(), step: Step::default() }
+        HostState { shared, reply: Vec::new(), step: Step::default() }
     }
 
     /// Who it is, and the step what it changes goes into.
-    pub(crate) fn parts(&mut self) -> (&HostShared, &mut Step) {
-        (&self.shared, &mut self.step)
+    pub(crate) fn parts(&mut self) -> (PluginRef<'_>, &mut Step) {
+        (PluginRef { id: &self.shared.id, name: &self.shared.name }, &mut self.step)
     }
 
     /// The message's changes, if it made any, one undo step; the screen drawn again.
     pub(crate) fn end_step(&mut self) {
         let artwork = Arc::clone(&self.shared.app.artwork);
-        artwork.end_step(&self.shared, &mut self.step);
+        let by = PluginRef { id: &self.shared.id, name: &self.shared.name };
+        artwork.end_step(by, &mut self.step);
     }
 }
 
@@ -570,8 +511,8 @@ pub(crate) struct Running {
     calls: Calls,
 }
 
-/// `func` called with `params` on `left` steps, in slices, until `until`; cut short once the plugin
-/// is asked to stop.
+/// `func` called with `params` on `left` steps, in slices, until `until` (put off by the time it
+/// waited for the pen); cut short once the plugin is asked to stop.
 fn long_call<P: WasmParams, R: WasmResults>(
     store: &mut Store<HostState>,
     func: &TypedFunc<P, R>,
@@ -579,32 +520,14 @@ fn long_call<P: WasmParams, R: WasmResults>(
     left: &mut u64,
     until: Instant,
 ) -> Result<R, Stop> {
-    let give = (*left).min(FUEL_SLICE);
-    *left -= give;
-    store.set_fuel(give).map_err(|_| Stop::Damaged)?;
-    let mut call = func.call_resumable(&mut *store, params).map_err(|e| stop_of(&e))?;
-    loop {
-        match call {
-            TypedResumableCall::Finished(result) => {
-                *left += store.get_fuel().unwrap_or(0);
-                return Ok(result);
-            }
-            TypedResumableCall::HostTrap(_) => return Err(Stop::Crashed),
-            TypedResumableCall::OutOfFuel(paused) => {
-                if store.data().shared.stopping() {
-                    return Err(Stop::Cancelled);
-                }
-                let need = paused.required_fuel();
-                if need > *left || *left == 0 || Instant::now() >= until + store.data().step.waited {
-                    return Err(Stop::TooSlow);
-                }
-                let give = (*left).min(FUEL_SLICE.max(need));
-                *left -= give;
-                store.set_fuel(give).map_err(|_| Stop::Damaged)?;
-                call = paused.resume(&mut *store).map_err(|e| stop_of(&e))?;
-            }
-        }
-    }
+    let budget = runtime::Budget {
+        left,
+        slice: FUEL_SLICE,
+        until,
+        later: |state: &HostState| state.step.waited,
+        cancelled: |state: &HostState| state.shared.stopping(),
+    };
+    func.call_sliced(store, params, budget).map_err(|e| stop_of(&e))
 }
 
 fn memory_of(caller: &Caller<'_, HostState>) -> Option<Memory> {
@@ -634,9 +557,17 @@ fn rect_count(w: i32, h: i32) -> Option<usize> {
 }
 
 /// `tooncraft@1`'s functions, put in `linker`.
-fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
+fn link_1(linker: &mut Linker<HostState>) -> Result<(), runtime::Error> {
+    for family in craft_plugin_host::format::FAMILIES {
+        link_1_as(linker, &craft_plugin_host::format::interface(family, craft_plugin_host::abi::API))?;
+    }
+    Ok(())
+}
+
+/// The first interface's functions, put in `linker` as `interface`'s.
+fn link_1_as(linker: &mut Linker<HostState>, interface: &str) -> Result<(), runtime::Error> {
     linker.func_wrap(
-        INTERFACE_1,
+        interface,
         "call",
         |mut caller: Caller<'_, HostState>, method: i32, method_len: i32, args: i32, args_len: i32| -> i32 {
             let name = read_bytes(&caller, method, method_len, MOST_METHOD).and_then(|b| String::from_utf8(b).ok());
@@ -654,7 +585,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             let mut bytes = serde_json::to_vec(&value).unwrap_or_default();
             let mut ok = ok;
             if bytes.len() > MOST_REPLY {
-                bytes = serde_json::to_vec(&super::api::ApiError::too_big().to_json()).unwrap_or_default();
+                bytes = serde_json::to_vec(&super::api::too_big().to_json()).unwrap_or_default();
                 ok = false;
             }
             let len = i32::try_from(bytes.len()).unwrap_or(0);
@@ -662,12 +593,12 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             if ok { len } else { -len - 1 }
         },
     )?;
-    linker.func_wrap(INTERFACE_1, "reply", |mut caller: Caller<'_, HostState>, to: i32| -> i32 {
+    linker.func_wrap(interface, "reply", |mut caller: Caller<'_, HostState>, to: i32| -> i32 {
         let reply = std::mem::take(&mut caller.data_mut().reply);
         i32::from(write_bytes(&mut caller, to, &reply))
     })?;
     linker.func_wrap(
-        INTERFACE_1,
+        interface,
         "read_pixels",
         |mut caller: Caller<'_, HostState>, layer: i64, x: i32, y: i32, w: i32, h: i32, to: i32| -> i32 {
             if rect_count(w, h).is_none() {
@@ -682,7 +613,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
         },
     )?;
     linker.func_wrap(
-        INTERFACE_1,
+        interface,
         "write_pixels",
         |mut caller: Caller<'_, HostState>, layer: i64, x: i32, y: i32, w: i32, h: i32, from: i32| -> i32 {
             let Some(count) = rect_count(w, h) else { return 0 };
@@ -701,7 +632,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
         },
     )?;
     linker.func_wrap(
-        INTERFACE_1,
+        interface,
         "read_mask",
         |mut caller: Caller<'_, HostState>, x: i32, y: i32, w: i32, h: i32, to: i32| -> i32 {
             if rect_count(w, h).is_none() {
@@ -715,7 +646,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
         },
     )?;
     linker.func_wrap(
-        INTERFACE_1,
+        interface,
         "write_mask",
         |mut caller: Caller<'_, HostState>, x: i32, y: i32, w: i32, h: i32, from: i32| -> i32 {
             let Some(count) = rect_count(w, h) else { return 0 };
@@ -728,7 +659,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             i32::from(artwork.write_mask(shared, step, Area { x, y, w: w as u32, h: h as u32 }, &part))
         },
     )?;
-    linker.func_wrap(INTERFACE_1, "log", |caller: Caller<'_, HostState>, level: i32, at: i32, len: i32| {
+    linker.func_wrap(interface, "log", |caller: Caller<'_, HostState>, level: i32, at: i32, len: i32| {
         let Some(text) = read_bytes(&caller, at, len, 4096).map(|b| String::from_utf8_lossy(&b).into_owned()) else {
             return;
         };
@@ -745,8 +676,11 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
 impl Running {
     /// `bytes` started for `shared`: instantiated, then `tooncraft_start` called.
     pub(crate) fn start(bytes: &[u8], shared: Arc<HostShared>) -> Result<Running, Stop> {
-        let engine = engine();
-        let module = Module::new(&engine, bytes).map_err(|_| Stop::Damaged)?;
+        use craft_plugin_host::abi::{ALLOC, MESSAGE, START, STOP};
+        // the names its exports carry
+        let names = can_load(bytes).ok_or(Stop::Damaged)?;
+        let module = Module::new(&engine(), bytes).map_err(|_| Stop::Damaged)?;
+        let engine = module.engine();
         let limits = StoreLimitsBuilder::new()
             .memory_size(MOST_MEMORY)
             .table_elements(MOST_TABLE)
@@ -755,19 +689,19 @@ impl Running {
             .tables(1)
             .trap_on_grow_failure(true)
             .build();
-        let mut store = Store::new(&engine, HostState { limits, shared, reply: Vec::new(), step: Step::default() });
-        store.limiter(|state| &mut state.limits);
+        let mut store = Store::new(engine, HostState { shared, reply: Vec::new(), step: Step::default() }, limits);
         store.set_fuel(START_FUEL).map_err(|_| Stop::Damaged)?;
-        let mut linker = Linker::new(&engine);
+        let mut linker = Linker::new(engine);
         link_1(&mut linker).map_err(|_| Stop::Damaged)?;
         let instance = linker.instantiate_and_start(&mut store, &module).map_err(|e| stop_of(&e))?;
         let calls = Calls {
-            alloc: instance.get_typed_func(&store, ALLOC).map_err(|_| Stop::Damaged)?,
-            message: instance.get_typed_func(&store, MESSAGE).map_err(|_| Stop::Damaged)?,
-            stop: instance.get_typed_func(&store, STOP).ok(),
-            memory: instance.get_memory(&store, MEMORY).ok_or(Stop::Damaged)?,
+            alloc: instance.get_typed_func(&mut store, &names.export(ALLOC)).map_err(|_| Stop::Damaged)?,
+            message: instance.get_typed_func(&mut store, &names.export(MESSAGE)).map_err(|_| Stop::Damaged)?,
+            stop: instance.get_typed_func(&mut store, &names.export(STOP)).ok(),
+            memory: instance.get_memory(&mut store, MEMORY).ok_or(Stop::Damaged)?,
         };
-        let start: TypedFunc<(), i32> = instance.get_typed_func(&store, START).map_err(|_| Stop::Damaged)?;
+        let start: TypedFunc<(), i32> =
+            instance.get_typed_func(&mut store, &names.export(START)).map_err(|_| Stop::Damaged)?;
         let mut running = Running { store, calls };
         let mut left = START_FUEL;
         let started = long_call(&mut running.store, &start, (), &mut left, Instant::now() + MOST_MESSAGE_TIME);
@@ -870,17 +804,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_module_must_import_only_the_interface_and_export_what_it_is_called_by() {
+        let family = |bytes: &[u8]| can_load(bytes).map(|names| names.family);
         let start = START_AND_MESSAGE;
-        assert_eq!(check_module(&module(start)), ModuleCheck::Fits);
+        assert_eq!(family(&module(start)), Some("tooncraft"));
         // with a stop of the right type, and not of the wrong one
-        assert_eq!(check_module(&module(&format!(r#"{start} (func (export "tooncraft_stop"))"#))), ModuleCheck::Fits);
+        assert_eq!(family(&module(&format!(r#"{start} (func (export "tooncraft_stop"))"#))), Some("tooncraft"));
         let wrong_stop = format!(r#"{start} (func (export "tooncraft_stop") (param i32))"#);
-        assert_eq!(check_module(&module(&wrong_stop)), ModuleCheck::Unfit);
+        assert_eq!(family(&module(&wrong_stop)), None);
         // missing what it is called by
-        assert_eq!(
-            check_module(&module(r#"(func (export "tooncraft_start") (result i32) i32.const 0)"#)),
-            ModuleCheck::Unfit
-        );
+        assert_eq!(family(&module(r#"(func (export "tooncraft_start") (result i32) i32.const 0)"#)), None);
         // anything else from outside
         let other = wat::parse_str(format!(
             r#"(module (import "env" "notice" (func (param i32 i32)))
@@ -888,30 +820,43 @@ pub(crate) mod tests {
                 (func (export "tooncraft_alloc") (param i32) (result i32) i32.const 0) {start})"#
         ))
         .unwrap();
-        assert_eq!(check_module(&other), ModuleCheck::Unfit);
+        assert_eq!(family(&other), None);
         let wrong_type = wat::parse_str(format!(
             r#"(module (import "tooncraft@1" "call" (func (param i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "tooncraft_alloc") (param i32) (result i32) i32.const 0) {start})"#
         ))
         .unwrap();
-        assert_eq!(check_module(&wrong_type), ModuleCheck::Unfit);
+        assert_eq!(family(&wrong_type), None);
         let newer = wat::parse_str(format!(
             r#"(module (import "tooncraft@2" "call" (func (param i32 i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
                 (func (export "tooncraft_alloc") (param i32) (result i32) i32.const 0) {start})"#
         ))
         .unwrap();
-        assert_eq!(check_module(&newer), ModuleCheck::Unfit);
-        // another app's interface
-        let theirs = wat::parse_str(
-            r#"(module (import "procraft@1" "call" (func (param i32 i32 i32 i32) (result i32)))
+        assert_eq!(family(&newer), None);
+        // the interface under its other names: the neutral one, and another app's (whether it runs
+        // here is its manifest's `apps`, asked as its file is read)
+        for name in ["craft", "procraft"] {
+            let named = wat::parse_str(format!(
+                r#"(module (import "{name}@1" "call" (func (param i32 i32 i32 i32) (result i32)))
+                    (memory (export "memory") 1)
+                    (func (export "{name}_alloc") (param i32) (result i32) i32.const 0)
+                    (func (export "{name}_start") (result i32) i32.const 0)
+                    (func (export "{name}_message") (param i32 i32) (result i32) i32.const 0))"#
+            ))
+            .unwrap();
+            assert_eq!(family(&named), Some(name));
+        }
+        // one name for its imports and its exports
+        let mixed = wat::parse_str(format!(
+            r#"(module (import "craft@1" "call" (func (param i32 i32 i32 i32) (result i32)))
                 (memory (export "memory") 1)
-                (func (export "procraft_alloc") (param i32) (result i32) i32.const 0))"#,
-        )
+                (func (export "tooncraft_alloc") (param i32) (result i32) i32.const 0) {start})"#
+        ))
         .unwrap();
-        assert_eq!(check_module(&theirs), ModuleCheck::OtherApp);
-        assert_eq!(check_module(b"\0asm not a module"), ModuleCheck::Unfit);
+        assert_eq!(family(&mixed), None);
+        assert_eq!(family(b"\0asm not a module"), None);
     }
 
     #[test]
@@ -927,8 +872,14 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_latest_of_a_coalescing_event_waits_and_the_queue_has_an_end() {
-        let shared =
-            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
+        let shared = HostShared::new(
+            "jane.test".into(),
+            "Test".into(),
+            "1.0.0".into(),
+            None,
+            Weak::new(),
+            ToonApp::new(Weak::new()).side(),
+        );
         shared.set_events(PluginEvent::ColourChange.bit() | PluginEvent::StrokeEnd.bit());
         shared.post_event(PluginEvent::ColourChange, &json!({ "rgb": 1 }));
         shared.post_event(PluginEvent::ColourChange, &json!({ "rgb": 2 }));
@@ -952,8 +903,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_timer_comes_when_it_is_due_and_again_if_it_repeats() {
-        let shared =
-            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
+        let shared = HostShared::new(
+            "jane.test".into(),
+            "Test".into(),
+            "1.0.0".into(),
+            None,
+            Weak::new(),
+            ToonApp::new(Weak::new()).side(),
+        );
         let once = shared.set_timer(Duration::from_millis(30), None);
         let every = shared.set_timer(Duration::from_millis(10), Some(Duration::from_millis(15)));
         let started = Instant::now();
@@ -972,8 +929,14 @@ pub(crate) mod tests {
     fn a_piece_of_work_is_held_to_its_own_budget() {
         let spins = r#"(func (export "tooncraft_start") (result i32) i32.const 0)
             (func (export "tooncraft_message") (param i32 i32) (result i32) (loop $l (br $l)) i32.const 0)"#;
-        let shared =
-            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
+        let shared = HostShared::new(
+            "jane.test".into(),
+            "Test".into(),
+            "1.0.0".into(),
+            None,
+            Weak::new(),
+            ToonApp::new(Weak::new()).side(),
+        );
         let mut running = Running::start(&module(spins), shared).unwrap();
         // a budget of its own: a tenth of a message's time, a tenth of a slice of steps
         let budget = Budget { fuel: FUEL_SLICE / 10, time: MOST_MESSAGE_TIME / 10 };

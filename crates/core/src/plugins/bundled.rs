@@ -6,10 +6,10 @@
 
 /// Each by its folder's name under `plugins/`, and the file packed from it.
 pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
-    ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.tooncraft-plugin")),
-    ("interface-look", include_bytes!("../../bundled-plugins/interface-look.tooncraft-plugin")),
-    ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.tooncraft-plugin")),
-    ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.tooncraft-plugin")),
+    ("colour-tools", include_bytes!("../../bundled-plugins/colour-tools.craft-plugin")),
+    ("interface-look", include_bytes!("../../bundled-plugins/interface-look.craft-plugin")),
+    ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.craft-plugin")),
+    ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.craft-plugin")),
 ];
 
 #[cfg(test)]
@@ -185,17 +185,29 @@ mod tests {
             let code = &package.files.iter().find(|(p, _)| p == "plugin.wasm").unwrap().1;
             let shared = host::HostShared::new(
                 package.manifest.id.clone(),
+                package.manifest.name.clone(),
                 package.manifest.version.clone(),
                 None,
                 std::sync::Weak::new(),
                 crate::plugins::artwork::ToonApp::new(std::sync::Weak::new()).side(),
             );
-            let started = Instant::now();
-            let running = host::Running::start(code, Arc::clone(&shared));
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            assert!(running.is_ok(), "{name}");
-            println!("{name}: {} KB module, checked, readied and started in {ms:.1} ms", code.len() / 1024);
-            assert!(ms < 1000.0, "{name} took {ms} ms to start");
+            // the first start compiles it (the compiler, where it runs; the interpreter only readies
+            // it); a second finds it compiled, as a restart does from the cache beside the plugins
+            let start = || {
+                let started = Instant::now();
+                let running = host::Running::start(code, Arc::clone(&shared));
+                assert!(running.is_ok(), "{name}");
+                started.elapsed().as_secs_f64() * 1000.0
+            };
+            let (first, again) = (start(), start());
+            let engine = craft_plugin_host::runtime::preferred();
+            println!(
+                "{name}: {} KB module on the {engine:?}: checked, readied and started in {first:.1} ms, again in {again:.1} ms",
+                code.len() / 1024
+            );
+            let most_first = if engine == craft_plugin_host::runtime::EngineKind::Compiler { 5000.0 } else { 1000.0 };
+            assert!(first < most_first, "{name} took {first} ms to start");
+            assert!(again < 1000.0, "{name} took {again} ms to start again");
         }
     }
 }

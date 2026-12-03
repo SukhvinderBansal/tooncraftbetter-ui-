@@ -2,7 +2,9 @@
   "id": "io.github.artcraftandroid.colour-tools",
   "name": "Colour Tools",
   "version": "1.0.0",
-  "minAppVersion": "0.0.1",
+  "apps": {
+    "tooncraft": "0.0.1"
+  },
   "api": 1,
   "author": "ToonCraft",
   "repo": "artcraft-android/tooncraft",

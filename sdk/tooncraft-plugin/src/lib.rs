@@ -1,6 +1,7 @@
 //! Write ToonCraft plugins in Rust.
 //!
-//! A plugin is a WebAssembly module built against the `tooncraft@1` interface. This crate is the
+//! A plugin is a WebAssembly module built against the Craft apps' `craft@1` interface (the one
+//! plugin format every Craft app reads; its manifest's `apps` names ToonCraft). This crate is the
 //! safe side of it: every API method as a Rust function, the messages the app sends as an enum, and
 //! one macro that exports what the app calls. See `docs/plugins.md` in the ToonCraft repository.
 //!
@@ -28,7 +29,7 @@
 //! ```
 //!
 //! **Updates don't break plugins.** A plugin built with this crate keeps working on every later
-//! ToonCraft: the interface it imports (`tooncraft@1`) is kept for good, its methods, events and
+//! ToonCraft: the interface it imports (`craft@1`) is kept for good, its methods, events and
 //! command names are only ever added to, renamed ones keep their old names, and deprecated ones go
 //! on working. A newer app's replies may carry fields this crate doesn't know; they are passed over.
 
@@ -37,7 +38,7 @@ use serde_json::{Value, json};
 
 pub use serde_json;
 
-/// The interface this crate is built against: the app's `tooncraft@1`.
+/// The interface this crate is built against: `craft@1`.
 pub const API: u32 = 1;
 
 /// What went wrong with a call: a code to act on (`unknown_method`, `bad_arguments`,
@@ -64,10 +65,10 @@ impl Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// The functions the app gives, from `tooncraft@1`.
+/// The functions the app gives, from `craft@1`.
 #[cfg(target_arch = "wasm32")]
 mod sys {
-    #[link(wasm_import_module = "tooncraft@1")]
+    #[link(wasm_import_module = "craft@1")]
     unsafe extern "C" {
         pub fn call(method: *const u8, method_len: i32, args: *const u8, args_len: i32) -> i32;
         pub fn reply(to: *mut u8) -> i32;
@@ -1109,12 +1110,12 @@ macro_rules! export {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn tooncraft_alloc(len: i32) -> i32 {
+        pub extern "C" fn craft_alloc(len: i32) -> i32 {
             $crate::exported::alloc(len)
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn tooncraft_start() -> i32 {
+        pub extern "C" fn craft_start() -> i32 {
             TOONCRAFT_PLUGIN.with(|p| {
                 let mut plugin = <$plugin as ::core::default::Default>::default();
                 let started = $crate::Plugin::start(&mut plugin);
@@ -1130,7 +1131,7 @@ macro_rules! export {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn tooncraft_message(at: i32, len: i32) -> i32 {
+        pub extern "C" fn craft_message(at: i32, len: i32) -> i32 {
             let Some(text) = $crate::exported::take(at, len) else { return 1 };
             let message = $crate::Message::parse(&text);
             TOONCRAFT_PLUGIN.with(|p| {
@@ -1142,7 +1143,7 @@ macro_rules! export {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn tooncraft_stop() {
+        pub extern "C" fn craft_stop() {
             TOONCRAFT_PLUGIN.with(|p| {
                 if let Some(plugin) = p.borrow_mut().as_mut() {
                     $crate::Plugin::stop(plugin);

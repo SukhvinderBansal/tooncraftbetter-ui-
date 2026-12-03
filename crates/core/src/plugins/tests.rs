@@ -247,7 +247,8 @@ fn good_files_go_in_and_bad_ones_are_refused_with_why() {
         why(package_of(&manifest("jane.bad", "1.0.0"), b"\0asm junk", &[])),
         "This plugin's code can't run in ToonCraft."
     );
-    let theirs = wat::parse_str(r#"(module (import "procraft@1" "call" (func (param i32 i32 i32 i32) (result i32))) (memory (export "memory") 1))"#).unwrap();
+    // a module under another app's names, naming no apps: that app's alone
+    let theirs = named_module("procraft");
     assert_eq!(
         why(package_of(&manifest("jane.bad", "1.0.0"), &theirs, &[])),
         "This plugin is made for another app, not ToonCraft."
@@ -1092,6 +1093,54 @@ fn a_plugin_holds_the_apps_own_values_while_it_runs() {
     assert_eq!(plugins.set_on("jane.hold".into(), false), None);
     assert!(wait_for(Duration::from_secs(10), || !held(&session).on(KEEP_TURN)));
     assert!(!held(&session).on(UNDO_HIDDEN));
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A module built against the interface under `family`'s names (`craft`, `procraft`, `tooncraft`).
+fn named_module(family: &str) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module (import "{family}@1" "call" (func (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "{family}_alloc") (param i32) (result i32) i32.const 1024)
+            (func (export "{family}_start") (result i32) i32.const 0)
+            (func (export "{family}_message") (param i32 i32) (result i32) i32.const 0))"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn one_format_for_every_craft_app_runs_here_where_its_apps_say() {
+    let (plugins, dir) = open("apps");
+    let why = |bytes: Vec<u8>| plugins.install(bytes);
+    let with_apps = |id: &str, apps: Value| {
+        let mut m = manifest(id, "1.0.0");
+        m.as_object_mut().unwrap().remove("minAppVersion");
+        m["apps"] = apps;
+        m
+    };
+    // the neutral names and no apps: any app's; this app's own older names: its own
+    assert_eq!(why(package_of(&manifest("jane.neutral", "1.0.0"), &named_module("craft"), &[])), None);
+    assert_eq!(why(package_of(&manifest("jane.older", "1.0.0"), &named_module("tooncraft"), &[])), None);
+    // another app's names, naming this app among its apps: it runs here too
+    let both = with_apps("jane.both", json!({ "procraft": "0.0.8", "tooncraft": "0.0.1" }));
+    assert_eq!(why(package_of(&both, &named_module("procraft"), &[])), None);
+    // naming other apps only, or a newer ToonCraft than this one
+    let other = with_apps("jane.other", json!({ "procraft": "0.0.8" }));
+    assert_eq!(
+        why(package_of(&other, &named_module("craft"), &[])).as_deref(),
+        Some("This plugin is made for another app, not ToonCraft.")
+    );
+    let newer = with_apps("jane.later", json!({ "tooncraft": "99.0.0" }));
+    assert_eq!(
+        why(package_of(&newer, &named_module("craft"), &[])).as_deref(),
+        Some("This plugin needs a newer ToonCraft.")
+    );
+    // and each runs, linked under its own names
+    for id in ["jane.neutral", "jane.older", "jane.both"] {
+        assert_eq!(plugins.set_on(id.into(), true), None);
+        assert!(wait_for(Duration::from_secs(10), || plugins.host(id).is_some()), "{id}");
+    }
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,113 +1,29 @@
-//! What the plugin host reaches the app through: traits the app implements ([`super::artwork`] is
-//! ToonCraft's side), so the host's own parts (the list, the runtime, the API's methods that touch
-//! no project, panels, files, timers, requests) hold nothing of the project's. Each capability is
-//! its own trait, handed to every plugin's host as an [`AppSide`]: a capability added later (a
-//! panel drawn by a plugin, a job in the background, a GPU filter) comes as one more trait here
-//! and one more field there.
+//! What the plugin host reaches the app through: the shared host's traits
+//! (`craft_plugin_host::app`), which the app implements ([`super::artwork`] is ToonCraft's side), so
+//! the host's own parts (the list, the runtime, the API's methods that touch no project, panels,
+//! files, timers, requests) hold nothing of the project's. Each capability is its own trait, handed
+//! to every plugin's host as an [`AppSide`]. Two are ToonCraft's own until the shared host has keys
+//! and filters ([`AppKeys`], [`FilterTargets`]).
 
 use std::sync::Arc;
-use std::time::Duration;
 
+pub(crate) use craft_plugin_host::app::{
+    Answer, ApiError, AppCommands, AppValue, Area, ArtworkAccess, PluginRef, Step, ValueKind,
+};
 use serde_json::Value;
 
-use super::api::Answer;
-use super::commands::CommandInfo;
-use super::host::HostShared;
 use crate::keys::KeyCombo;
 
-/// One message's changes to the project: from its first change, one undo step, ended with the
-/// message ([`ArtworkAccess::end_step`]).
-#[derive(Debug, Default)]
-pub(crate) struct Step {
-    /// The step is open: the message's changes so far are in it.
-    pub(crate) begun: bool,
-    /// How long the message waited for a stroke being drawn to end: not counted against its time.
-    pub(crate) waited: Duration,
-}
-
-/// An area of pixels: its top left corner and its size.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Area {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-    pub(crate) w: u32,
-    pub(crate) h: u32,
-}
-
-/// The project open, as plugins reach it (`docs/plugins.md`, The API): the methods it answers,
-/// pixels and the selection's mask for the interface's functions, the undo step a message's
-/// changes make. With no project open, a method answers `no_document` and pixels read as none.
-pub(crate) trait ArtworkAccess: Send + Sync {
-    /// The API methods it answers (`document.info`, `rows.list`, …).
-    fn methods(&self) -> &'static [&'static str];
-
-    /// Method `method` called by plugin `by` with `args`; what it changes goes into `step`.
-    fn call(&self, by: &HostShared, step: &mut Step, method: &str, args: &Value) -> Answer;
-
-    /// The pixels of `area` of layer `layer` (in its own picture's coordinates), RGBA, 4 bytes
-    /// each; none if there is no such layer.
-    fn read_pixels(&self, layer: u64, area: Area) -> Option<Vec<u8>>;
-
-    /// Whether layer `layer` takes pixels (asked before a write waits for the pen).
-    fn can_write(&self, layer: u64) -> bool;
-
-    /// `rgba` written into `area` of layer `layer` by plugin `by`, in `step`; whether it was.
-    fn write_pixels(&self, by: &HostShared, step: &mut Step, layer: u64, area: Area, rgba: &[u8]) -> bool;
-
-    /// How selected each pixel of `area` is, a byte each; none with no project open.
-    fn read_mask(&self, area: Area) -> Option<Vec<u8>>;
-
-    /// `mask` made the selection over `area` by plugin `by`, in `step`; whether it was.
-    fn write_mask(&self, by: &HostShared, step: &mut Step, area: Area, mask: &[u8]) -> bool;
-
-    /// What is selected, told to a command a plugin's row runs (here the row, drawing, layer and
-    /// frame); null with no project open.
-    fn context(&self) -> Value;
-
-    /// The layers a filter applies to: the selected one, or every one of the frame.
-    fn filter_layers(&self, whole_frame: bool) -> Vec<u64>;
-
-    /// A short notice over the canvas, as the app's own.
-    fn notice(&self, words: &str);
-
-    /// The message's changes, if it made any, one undo step named for plugin `by`.
-    fn end_step(&self, by: &HostShared, step: &mut Step);
-}
-
-/// The app's commands by name (`docs/plugin-commands-1.txt`): only ever added to.
-pub(crate) trait AppCommands: Send + Sync {
-    /// Every command, with what it takes.
-    fn list(&self) -> Vec<CommandInfo>;
-
-    /// Whether `name` is one of its commands.
-    fn has(&self, name: &str) -> bool;
-
+/// The app's own keys, as plugins' key bindings ask of them (`keys.bind`).
+pub(crate) trait AppKeys: Send + Sync {
     /// What the app's own key `keys` runs, in words; none if the app leaves it free for plugins.
     fn key_used(&self, keys: &KeyCombo) -> Option<String>;
-
-    /// Command `name` run with `args`: by a plugin (`by`, its changes in its message's step) or by
-    /// the app itself (none). One only the interface can do is queued for it (`{"queued": true}`);
-    /// one the core does answers `{"done": …}`.
-    fn run(&self, by: Option<(&HostShared, &mut Step)>, name: &str, args: &Value) -> Answer;
 }
 
-/// What kind of value one of the app's features takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ValueKind {
-    /// On (1) or off (0).
-    Switch,
-    /// A whole number from the first to the second.
-    Whole(i64, i64),
-}
-
-/// A value of one of the app's own features a plugin may hold while it runs (`app.hold`): its key,
-/// its kind, the app's usual value, and what it is, in words.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct AppValue {
-    pub(crate) key: &'static str,
-    pub(crate) kind: ValueKind,
-    pub(crate) usual: i64,
-    pub(crate) words: &'static str,
+/// What a plugin's filter applies to.
+pub(crate) trait FilterTargets: Send + Sync {
+    /// The layers a filter applies to: the selected one, or every one of the frame.
+    fn filter_layers(&self, whole_frame: bool) -> Vec<u64>;
 }
 
 /// The app's capabilities a plugin's host is handed.
@@ -117,6 +33,8 @@ pub(crate) struct AppSide {
     pub(crate) commands: Arc<dyn AppCommands>,
     /// The values of its own features plugins may hold.
     pub(crate) values: &'static [AppValue],
+    pub(crate) keys: Arc<dyn AppKeys>,
+    pub(crate) filters: Arc<dyn FilterTargets>,
 }
 
 impl std::fmt::Debug for AppSide {
@@ -127,7 +45,7 @@ impl std::fmt::Debug for AppSide {
 
 impl AppSide {
     /// Method `method` answered by the capability that has it; none if no capability has it.
-    pub(crate) fn call(&self, by: &HostShared, step: &mut Step, method: &str, args: &Value) -> Option<Answer> {
+    pub(crate) fn call(&self, by: PluginRef<'_>, step: &mut Step, method: &str, args: &Value) -> Option<Answer> {
         if self.artwork.methods().contains(&method) {
             return Some(self.artwork.call(by, step, method, args));
         }
@@ -141,8 +59,10 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::api::{self, ApiError};
-    use super::super::host::HostState;
+    use craft_plugin_host::app::CommandInfo;
+
+    use super::super::api;
+    use super::super::host::{HostShared, HostState};
     use super::*;
 
     /// An app of nothing but a counter: what the host reaches, it reaches through these traits.
@@ -157,7 +77,7 @@ mod tests {
             &["count.add"]
         }
 
-        fn call(&self, _: &HostShared, step: &mut Step, _: &str, _: &Value) -> Answer {
+        fn call(&self, _: PluginRef<'_>, step: &mut Step, _: &str, _: &Value) -> Answer {
             step.begun = true;
             let mut count = self.count.lock().unwrap();
             *count += 1;
@@ -172,7 +92,7 @@ mod tests {
             false
         }
 
-        fn write_pixels(&self, _: &HostShared, _: &mut Step, _: u64, _: Area, _: &[u8]) -> bool {
+        fn write_pixels(&self, _: PluginRef<'_>, _: &mut Step, _: u64, _: Area, _: &[u8]) -> bool {
             false
         }
 
@@ -180,7 +100,7 @@ mod tests {
             None
         }
 
-        fn write_mask(&self, _: &HostShared, _: &mut Step, _: Area, _: &[u8]) -> bool {
+        fn write_mask(&self, _: PluginRef<'_>, _: &mut Step, _: Area, _: &[u8]) -> bool {
             false
         }
 
@@ -188,13 +108,9 @@ mod tests {
             Value::Null
         }
 
-        fn filter_layers(&self, _: bool) -> Vec<u64> {
-            Vec::new()
-        }
-
         fn notice(&self, _: &str) {}
 
-        fn end_step(&self, _: &HostShared, step: &mut Step) {
+        fn end_step(&self, _: PluginRef<'_>, step: &mut Step) {
             if std::mem::take(&mut step.begun) {
                 *self.steps.lock().unwrap() += 1;
             }
@@ -206,16 +122,20 @@ mod tests {
             Vec::new()
         }
 
-        fn has(&self, _: &str) -> bool {
-            false
+        fn run(&self, _: Option<(PluginRef<'_>, &mut Step)>, name: &str, _: &Value) -> Answer {
+            Err(ApiError::not_found(format!("no command `{name}`")))
         }
+    }
 
+    impl AppKeys for Counter {
         fn key_used(&self, _: &KeyCombo) -> Option<String> {
             None
         }
+    }
 
-        fn run(&self, _: Option<(&HostShared, &mut Step)>, name: &str, _: &Value) -> Answer {
-            Err(ApiError::not_found(format!("no command `{name}`")))
+    impl FilterTargets for Counter {
+        fn filter_layers(&self, _: bool) -> Vec<u64> {
+            Vec::new()
         }
     }
 
@@ -224,8 +144,14 @@ mod tests {
         let app = Arc::new(Counter::default());
         const MOST: AppValue =
             AppValue { key: "count.most", kind: ValueKind::Whole(1, 8), usual: 4, words: "The most." };
-        let side = AppSide { artwork: app.clone(), commands: app.clone(), values: &[MOST] };
-        let shared = HostShared::new("jane.count".into(), "1.0.0".into(), None, Weak::new(), side);
+        let side = AppSide {
+            artwork: app.clone(),
+            commands: app.clone(),
+            values: &[MOST],
+            keys: app.clone(),
+            filters: app.clone(),
+        };
+        let shared = HostShared::new("jane.count".into(), "Count".into(), "1.0.0".into(), None, Weak::new(), side);
         let mut state = HostState::bare(shared);
         assert_eq!(api::call(&mut state, "count.add", Value::Null).unwrap()["count"], 1);
         assert_eq!(api::call(&mut state, "count.add", Value::Null).unwrap()["count"], 2);

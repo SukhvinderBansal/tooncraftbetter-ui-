@@ -2,7 +2,7 @@
 
 Each folder under plugins/ is a plugin: manifest.json, a Rust crate built against sdk/tooncraft-plugin
 (to plugin.wasm), and optionally assets/, README.md, LICENSE and CHANGELOG.md. This builds each one
-for wasm32-unknown-unknown and writes its .tooncraft-plugin file, the same bytes from the same sources
+for wasm32-unknown-unknown and writes its .craft-plugin file, the same bytes from the same sources
 (entries in name order, one fixed date).
 
     python tools/pack_plugin.py [NAME...]           # into dist/
@@ -102,7 +102,7 @@ def main(args):
     os.makedirs(to, exist_ok=True)
     for name in names:
         data = pack(name, build(name))
-        with open(os.path.join(to, name + '.tooncraft-plugin'), 'wb') as f:
+        with open(os.path.join(to, name + '.craft-plugin'), 'wb') as f:
             f.write(data)
         if bundle:
             with open(os.path.join(to, name + '.sources'), 'w', newline='') as f:

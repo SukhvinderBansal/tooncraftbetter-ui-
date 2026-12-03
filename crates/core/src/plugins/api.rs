@@ -20,52 +20,13 @@ use super::package::{self, safe_path, shows_plainly, valid_key};
 use super::{PluginAction, PluginPlace, PluginSetting};
 use crate::keys::KeyCombo;
 
-/// What went wrong with a call: a code a plugin can act on, and words for a person.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ApiError {
-    pub(crate) code: &'static str,
-    message: String,
+/// What went wrong with a call, and what a method answers: the shared host's.
+pub(crate) use super::caps::{Answer, ApiError};
+
+/// A reply too big to hand back.
+pub(crate) fn too_big() -> ApiError {
+    ApiError::new("too_big", "the reply is too big")
 }
-
-impl ApiError {
-    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> ApiError {
-        ApiError { code, message: message.into() }
-    }
-
-    pub(crate) fn bad(message: impl Into<String>) -> ApiError {
-        ApiError::new("bad_arguments", message)
-    }
-
-    pub(crate) fn too_big() -> ApiError {
-        ApiError::new("too_big", "the reply is too big")
-    }
-
-    pub(crate) fn no_document() -> ApiError {
-        ApiError::new("no_document", "no project is open")
-    }
-
-    pub(crate) fn not_found(what: impl Into<String>) -> ApiError {
-        ApiError::new("not_found", what)
-    }
-
-    pub(crate) fn refused(what: impl Into<String>) -> ApiError {
-        ApiError::new("refused", what)
-    }
-
-    fn unsupported(what: impl Into<String>) -> ApiError {
-        ApiError::new("unsupported", what)
-    }
-
-    pub(crate) fn unknown_method(method: &str) -> ApiError {
-        ApiError::new("unknown_method", format!("this app has no method `{method}`"))
-    }
-
-    pub(crate) fn to_json(&self) -> Value {
-        json!({ "error": self.code, "message": self.message })
-    }
-}
-
-pub(crate) type Answer = Result<Value, ApiError>;
 
 /// What a plugin stores and its settings' values, kept whole in `storage.json` beside its versions.
 #[derive(Debug, Default)]
@@ -527,12 +488,21 @@ fn app_hold(state: &HostState, args: &Value) -> Answer {
 }
 
 fn commands_list(state: &HostState) -> Answer {
-    let listed =
-        state.shared.plugins.upgrade().map(|p| p.commands()).unwrap_or_else(|| state.shared.app.commands.list());
-    let listed: Vec<Value> = listed
-        .into_iter()
-        .map(|c| json!({ "name": c.name, "label": c.label, "group": c.group, "args": c.args }))
-        .collect();
+    let listed: Vec<Value> = match state.shared.plugins.upgrade() {
+        Some(plugins) => plugins
+            .commands()
+            .into_iter()
+            .map(|c| json!({ "name": c.name, "label": c.label, "group": c.group, "args": c.args }))
+            .collect(),
+        None => state
+            .shared
+            .app
+            .commands
+            .list()
+            .into_iter()
+            .map(|c| json!({ "name": c.name, "label": c.label, "group": c.group, "args": c.args }))
+            .collect(),
+    };
     Ok(Value::Array(listed))
 }
 
@@ -838,7 +808,7 @@ fn keys_bind(state: &HostState, args: &Value) -> Answer {
         return Err(ApiError::bad("`command` names a command"));
     };
     // the app's own keys come first: keys it uses are refused
-    if let Some(runs) = state.shared.app.commands.key_used(&keys) {
+    if let Some(runs) = state.shared.app.keys.key_used(&keys) {
         return Err(ApiError::refused(format!("{} already runs {runs}", keys.text())));
     }
     {
@@ -1052,7 +1022,8 @@ mod tests {
         listed.sort();
         assert_eq!(listed, answered, "the WIT and the app's methods differ");
         let app = super::super::artwork::ToonApp::new(std::sync::Weak::new()).side();
-        let shared = HostShared::new("jane.test".into(), "1.0.0".into(), None, std::sync::Weak::new(), app);
+        let shared =
+            HostShared::new("jane.test".into(), "Test".into(), "1.0.0".into(), None, std::sync::Weak::new(), app);
         let mut state = HostState::bare(shared);
         for method in &methods {
             if let Err(e) = call(&mut state, method, Value::Null) {

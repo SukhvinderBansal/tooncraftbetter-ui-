@@ -70,8 +70,8 @@ done
 
 # ---- signing -------------------------------------------------------------------------------------
 if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then
-  # the hardened runtime and a timestamp, as notarization wants; the microphone (sound recording)
-  # is the one thing it asks to reach
+  # the hardened runtime and a timestamp, as notarization wants; it asks to reach the microphone
+  # (sound recording) and to compile plugins' code as it runs
   codesign --force --options runtime --timestamp --entitlements "$HERE/entitlements.plist" \
     --sign "$APPLE_SIGN_IDENTITY" "$APP"
 else

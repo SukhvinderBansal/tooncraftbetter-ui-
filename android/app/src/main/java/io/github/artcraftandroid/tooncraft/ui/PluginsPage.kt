@@ -209,7 +209,7 @@ fun PluginsPage(vm: CanvasViewModel, x: Float, top: Float, w: Float, h: Float, s
                 ButtonRow("Import Plugin…") { importer.launch(arrayOf("*/*")) }
             }
             if (list.isEmpty()) {
-                Words("No plugins yet. Import a .tooncraft-plugin file to add one.", 14f, rgb(t.secondaryLabel), modifier = Modifier.padding(11.25.dp))
+                Words("No plugins yet. Import a .craft-plugin file to add one.", 14f, rgb(t.secondaryLabel), modifier = Modifier.padding(11.25.dp))
             }
             for (plugin in list) PluginCard(vm, plugin) { removing = plugin }
             Box(Modifier.height(20.dp))

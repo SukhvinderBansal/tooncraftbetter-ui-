@@ -27,7 +27,7 @@ mod panel;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -35,6 +35,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use serde_json::{Value, json};
 
 pub use commands::CommandInfo;
+use craft_plugin_host::runtime;
+use craft_plugin_host::trust::Shipped;
 use host::{HostShared, PluginEvent, Stop};
 pub use panel::{PanelBody, PanelRow, PluginPanel};
 
@@ -234,14 +236,12 @@ const FULL_ACCESS_SENTENCE: &str = "This plugin can do anything ToonCraft can do
 const BUNDLED_ACCESS: &str = "Comes with ToonCraft. Full access: it can do anything ToonCraft can do.";
 const OUTSIDE_ACCESS: &str = "From outside ToonCraft. Full access: it can do anything ToonCraft can do, including reading and changing your projects and using the internet.";
 /// What a plugin from outside the app shows on its card while Restricted mode is on.
-pub(crate) const RESTRICTED_NOTE: &str = "Restricted mode is on, so plugins from outside ToonCraft don't run. Turn it off at the top of this page to use this one.";
+pub(crate) use craft_plugin_host::trust::RESTRICTED_NOTE;
 /// What the import screen adds while Restricted mode is on.
 const RESTRICTED_OFFER: &str = " Restricted mode is on: turn it off on the Plugins page to use this plugin.";
 
-/// Files in the plugin folder: Restricted mode (`on`/`off`), the plugins running in the
-/// foreground, those on, the app's own added, and those someone imported another file over.
-const RESTRICTED_FILE: &str = "restricted";
-const LIVE_FILE: &str = "live";
+/// Files in the plugin folder besides Restricted mode's and safe mode's (the shared host's): those
+/// on, and the app's own added.
 const ON_FILE: &str = "on.json";
 const ADDED_FILE: &str = "added";
 
@@ -260,14 +260,6 @@ struct Listed {
     added: HashSet<String>,
     /// The plugins from outside the app someone has on, held off while Restricted mode is on.
     restricted_on: HashSet<String>,
-}
-
-/// Safe mode's state.
-#[derive(Debug, Default)]
-struct SafeMode {
-    offer: Option<Vec<String>>,
-    foreground: bool,
-    noted: Vec<String>,
 }
 
 /// What the plugins were last told of the project, to tell what changed.
@@ -290,9 +282,9 @@ pub struct Plugins {
     store: Option<PathBuf>,
     /// The plugin files the app comes with, by name, and their ids.
     bundled: Vec<(String, Vec<u8>)>,
-    /// The app's own file of each plugin it comes with, by id: what it holds ([`package::content_digest`]).
-    /// Restricted mode trusts a plugin by this alone.
-    shipped: HashMap<String, String>,
+    /// The app's own file of each plugin it comes with, by id: what it holds
+    /// ([`craft_plugin_host::digest::content_digest`]). Restricted mode trusts a plugin by this alone.
+    shipped: Shipped,
     /// The plugins running.
     hosts: Mutex<Vec<Arc<HostShared>>>,
     /// Those that stopped by themselves since the list was last read, and why.
@@ -309,7 +301,7 @@ pub struct Plugins {
     /// The plugin whose panel shows, if one does.
     panel: Mutex<Option<Arc<HostShared>>>,
     restricted: AtomicBool,
-    safe: Mutex<SafeMode>,
+    safe: Mutex<craft_plugin_host::trust::SafeMode>,
     watched: Mutex<Watched>,
     /// Moves on with every change the interfaces show (the list, a card, the look).
     generation: AtomicU64,
@@ -353,18 +345,9 @@ fn write_lines(path: &Path, ids: &HashSet<String>) -> bool {
         .is_ok()
 }
 
-/// Restricted mode as written down in `store`; none if it never was.
-fn read_restricted(store: &Path) -> Option<bool> {
-    let text = package::read_capped(&store.join(RESTRICTED_FILE), 16)?;
-    match String::from_utf8_lossy(&text).trim() {
-        "on" => Some(true),
-        "off" => Some(false),
-        _ => None,
-    }
-}
-
+/// Restricted mode written down in `store`; false if it couldn't be.
 fn write_restricted(store: &Path, on: bool) -> bool {
-    package::write_whole(&store.join(RESTRICTED_FILE), if on { b"on" } else { b"off" })
+    craft_plugin_host::trust::write_restricted(&package::ToonStorage, store, on)
         .map_err(|e| log::warn!("Restricted mode couldn't be kept: {e}"))
         .is_ok()
 }
@@ -384,12 +367,14 @@ impl Plugins {
         {
             log::warn!("the plugin folder couldn't be made: {e}");
         }
-        let restricted = store.as_deref().and_then(read_restricted);
-        let live = store.as_deref().map(|s| read_lines(&s.join(LIVE_FILE))).unwrap_or_default();
-        let shipped = bundled
-            .iter()
-            .filter_map(|(_, b)| package::read_package(b).ok().map(|p| (p.manifest.id, p.manifest.digest)))
-            .collect();
+        let restricted = store.as_deref().and_then(craft_plugin_host::trust::read_restricted);
+        let live = store.as_deref().map(craft_plugin_host::trust::read_live).unwrap_or_default();
+        let shipped = Shipped(
+            bundled
+                .iter()
+                .filter_map(|(_, b)| package::read_package(b).ok().map(|p| (p.manifest.id, p.manifest.digest)))
+                .collect(),
+        );
         let plugins = Arc::new_cyclic(|me| {
             let app = artwork::ToonApp::new(me.clone());
             let side = app.side();
@@ -407,7 +392,7 @@ impl Plugins {
                 platform: Mutex::new(None),
                 panel: Mutex::new(None),
                 restricted: AtomicBool::new(restricted.unwrap_or(true)),
-                safe: Mutex::new(SafeMode::default()),
+                safe: Mutex::new(craft_plugin_host::trust::SafeMode::default()),
                 watched: Mutex::new(Watched::default()),
                 generation: AtomicU64::new(1),
                 look_cache: Mutex::new((0, PluginLook::default())),
@@ -432,11 +417,8 @@ impl Plugins {
         // the plugins running in the foreground when the app last ended, held until it asks
         {
             let list = plugins.listed();
-            let held: Vec<String> =
-                live.iter().filter(|id| list.files.iter().any(|p| p.manifest.id == **id)).cloned().collect();
-            let mut safe = lock(&plugins.safe);
-            safe.offer = (!held.is_empty()).then_some(held);
-            safe.noted = live;
+            let on = |id: &str| list.files.iter().any(|p| p.manifest.id == id && p.on);
+            *lock(&plugins.safe) = craft_plugin_host::trust::SafeMode::at_start(live, on);
         }
         plugins.start_those_on();
         plugins
@@ -542,16 +524,11 @@ impl Plugins {
     }
 
     /// Whether plugin `id` is from outside the app: kept from any file but the app's own file of it,
-    /// known by what the file holds ([`package::content_digest`]) and nothing else, whatever its id
+    /// known by what the file holds ([`craft_plugin_host::digest::content_digest`]) and nothing else, whatever its id
     /// or where it came from.
     fn community(&self, list: &Listed, id: &str) -> bool {
         let kept = list.files.iter().find(|p| p.manifest.id == id).map(|p| p.manifest.digest.as_str());
-        !self.apps_own(id, kept)
-    }
-
-    /// Whether a file of plugin `id` holding `digest` is the app's own file of it.
-    fn apps_own(&self, id: &str, digest: Option<&str>) -> bool {
-        matches!((self.shipped.get(id), digest), (Some(own), Some(digest)) if own == digest)
+        self.shipped.community(id, kept)
     }
 
     /// Starts every plugin on that may run now.
@@ -582,7 +559,7 @@ impl Plugins {
         if self.held_by_safe_mode(id) {
             return;
         }
-        let version = p.manifest.version.clone();
+        let (version, name) = (p.manifest.version.clone(), p.manifest.name.clone());
         let code = self.store.as_deref().and_then(|s| package::read_code(s, id, &version));
         let Some(bytes) = code else {
             p.on = false;
@@ -592,7 +569,8 @@ impl Plugins {
         };
         p.problem = None;
         drop(list);
-        let shared = HostShared::new(id.to_owned(), version, self.store.clone(), self.me.clone(), self.side.clone());
+        let shared =
+            HostShared::new(id.to_owned(), name, version, self.store.clone(), self.me.clone(), self.side.clone());
         lock(&self.hosts).push(Arc::clone(&shared));
         let (me, host) = (self.me.clone(), Arc::clone(&shared));
         let ended = Box::new(move |stop: Option<Stop>| {
@@ -703,7 +681,7 @@ impl Plugins {
     }
 
     fn held_by_safe_mode(&self, id: &str) -> bool {
-        lock(&self.safe).offer.as_ref().is_some_and(|ids| ids.iter().any(|held| held == id))
+        lock(&self.safe).holds(id)
     }
 
     /// The note of the plugins running in the foreground, written again if it changed: none while
@@ -712,24 +690,8 @@ impl Plugins {
         let Some(store) = self.store.as_deref() else { return };
         let mut running: Vec<String> = self.hosts().iter().map(|h| h.id.clone()).collect();
         running.sort();
-        let mut safe = lock(&self.safe);
-        if safe.offer.is_some() {
-            return;
-        }
-        let noted = if safe.foreground { running } else { Vec::new() };
-        if noted == safe.noted {
-            return;
-        }
-        let path = store.join(LIVE_FILE);
-        let written = if noted.is_empty() {
-            std::fs::remove_file(&path)
-                .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
-        } else {
-            package::write_whole(&path, noted.join("\n").as_bytes())
-        };
-        match written {
-            Ok(()) => safe.noted = noted,
-            Err(e) => log::warn!("the running plugins couldn't be noted: {e}"),
+        if let Err(e) = lock(&self.safe).note(&package::ToonStorage, store, running) {
+            log::warn!("the running plugins couldn't be noted: {e}");
         }
     }
 
@@ -1056,7 +1018,16 @@ impl Plugins {
     /// The plugins kept in folder `dir`, with those the app comes with.
     #[uniffi::constructor]
     pub fn new(dir: String) -> Arc<Plugins> {
-        Plugins::kept_in(Some(PathBuf::from(dir)), bundled::BUNDLED)
+        let dir = PathBuf::from(dir);
+        // the engine plugins run on: the interpreter, unless the compiler is asked for
+        // (CRAFT_PLUGIN_ENGINE=compiler) where it is built in (64-bit Android and the desktop)
+        let compiler = std::env::var("CRAFT_PLUGIN_ENGINE").is_ok_and(|e| e.trim() == "compiler");
+        runtime::prefer(if compiler { runtime::EngineKind::Compiler } else { runtime::EngineKind::Interpreter });
+        // plugins' compiled code, kept beside them (made once, not at every start)
+        if let Some(parent) = dir.parent() {
+            runtime::set_cache_dir(parent.join("plugin-code"));
+        }
+        Plugins::kept_in(Some(dir), bundled::BUNDLED)
     }
 
     /// Every plugin's card, by id.
@@ -1079,15 +1050,17 @@ impl Plugins {
                     "Version {} by {} (as the plugin says; not checked). {FULL_ACCESS_SENTENCE}",
                     m.version, m.author
                 );
-                let outside = !self.apps_own(&m.id, Some(&m.digest));
+                let outside = !self.shipped.apps_own(&m.id, Some(&m.digest));
                 if outside && self.is_restricted() {
                     message.push_str(RESTRICTED_OFFER);
                 }
                 PluginOffer { name: m.name.clone(), message, refused: None }
             }
-            Err(refusal) => {
-                PluginOffer { name: String::new(), message: String::new(), refused: Some(refusal.text().to_owned()) }
-            }
+            Err(refusal) => PluginOffer {
+                name: String::new(),
+                message: String::new(),
+                refused: Some(package::refusal_text(refusal)),
+            },
         }
     }
 
@@ -1103,7 +1076,7 @@ impl Plugins {
             }
             Err(refusal) => {
                 log::info!("a plugin file was refused: {refusal:?}");
-                Some(refusal.text().to_owned())
+                Some(package::refusal_text(refusal))
             }
         }
     }
@@ -1113,7 +1086,7 @@ impl Plugins {
     pub fn install_path(&self, path: String) -> Option<String> {
         match package::read_plugin_file(std::path::Path::new(&path)) {
             Some(bytes) => self.install(bytes),
-            None => Some(package::Refusal::NotAPlugin.text().to_owned()),
+            None => Some(package::refusal_text(package::Refusal::NotAPlugin)),
         }
     }
 
@@ -1124,7 +1097,7 @@ impl Plugins {
             None => PluginOffer {
                 name: String::new(),
                 message: String::new(),
-                refused: Some(package::Refusal::NotAPlugin.text().to_owned()),
+                refused: Some(package::refusal_text(package::Refusal::NotAPlugin)),
             },
         }
     }
@@ -1341,7 +1314,13 @@ impl Plugins {
 
     /// Every command there is to run: the app's, then those of the plugins running.
     pub fn commands(&self) -> Vec<CommandInfo> {
-        let mut listed = self.side.commands.list();
+        let mut listed: Vec<CommandInfo> = self
+            .side
+            .commands
+            .list()
+            .into_iter()
+            .map(|c| CommandInfo { name: c.name, label: c.label, group: c.group, args: c.args })
+            .collect();
         for host in self.hosts() {
             let registry = host.registry();
             listed.extend(registry.commands.iter().map(|c| CommandInfo {
@@ -1486,14 +1465,7 @@ impl Plugins {
                 .filter_map(|id| list.files.iter().find(|p| p.manifest.id == *id).map(|p| p.manifest.name.clone()))
                 .collect()
         };
-        let named = match names.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            Some((last, _)) => last.clone(),
-            None => "some plugins".to_owned(),
-        };
-        let message = format!(
-            "ToonCraft closed unexpectedly while these plugins were on: {named}. Start with them turned off? You can turn each on again on the Plugins page."
-        );
+        let message = craft_plugin_host::trust::safe_mode_question(&package::app(), &names);
         Some(SafeModeOffer { ids, names, message })
     }
 
@@ -1590,7 +1562,7 @@ impl Plugins {
                 values.insert(key.clone(), v);
             }
         }
-        let layers = self.side.artwork.filter_layers(frame);
+        let layers = self.side.filters.filter_layers(frame);
         let id = filter.rsplit('.').next().unwrap_or_default();
         host.post(json!({ "type": "filter", "filter": id, "values": values, "layers": layers, "frame": frame }));
         // applied, its panel closes

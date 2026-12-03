@@ -3239,6 +3239,8 @@ mod frame_tests;
 mod playback_tests;
 #[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod vendored_tests;
 
 #[cfg(test)]
 mod tests {

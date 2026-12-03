@@ -14,8 +14,8 @@ use super::Plugins;
 use super::api::{
     Answer, ApiError, MOST_FILE, flag, labelled, number, opt_number, opt_text, opt_whole, plain, text, unbase64, whole,
 };
-use super::caps::{AppCommands, AppSide, Area, ArtworkAccess, Step};
-use super::commands::{self, AppCommand, CommandInfo, CommandRefused};
+use super::caps::{AppCommands, AppKeys, AppSide, Area, ArtworkAccess, FilterTargets, PluginRef, Step};
+use super::commands::{self, AppCommand, CommandRefused};
 use super::host::HostShared;
 use crate::keys::KeyCombo;
 
@@ -70,6 +70,8 @@ impl ToonApp {
             artwork: Arc::clone(self) as Arc<dyn ArtworkAccess>,
             commands: Arc::clone(self) as Arc<dyn AppCommands>,
             values: crate::app_values::VALUES,
+            keys: Arc::clone(self) as Arc<dyn AppKeys>,
+            filters: Arc::clone(self) as Arc<dyn FilterTargets>,
         }
     }
 
@@ -80,6 +82,23 @@ impl ToonApp {
 
     pub(crate) fn session(&self) -> Option<Arc<crate::Shared>> {
         super::lock(&self.session).upgrade()
+    }
+
+    /// Plugin `by`'s host, if it runs.
+    fn host_of(&self, by: PluginRef<'_>) -> Option<Arc<HostShared>> {
+        self.plugins.upgrade()?.host(by.id)
+    }
+
+    /// Whether plugin `by` is asked to stop.
+    fn stopping(&self, by: PluginRef<'_>) -> bool {
+        self.host_of(by).is_some_and(|h| h.stopping())
+    }
+
+    /// Something the interface shows changed by plugin `by`: it is woken once its message is done.
+    fn mark(&self, by: PluginRef<'_>) {
+        if let Some(host) = self.host_of(by) {
+            host.mark_dirty();
+        }
     }
 
     /// The plugins told the project as it is now, so their own change sets off no event.
@@ -94,7 +113,7 @@ impl ToonApp {
     /// cut short by a plugin: the first change waits for the pen (and that wait isn't counted
     /// against its time), and the pen is looked at under the same hold of the session as the
     /// change. None with no project open.
-    fn change<T>(&self, by: &HostShared, step: &mut Step, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
+    fn change<T>(&self, by: PluginRef<'_>, step: &mut Step, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
         let session = self.session()?;
         if step.begun {
             let mut st = session.state.lock();
@@ -104,7 +123,7 @@ impl ToonApp {
         loop {
             {
                 let mut st = session.state.lock();
-                let waited_out = started.elapsed() >= MOST_PEN_WAIT || by.stopping();
+                let waited_out = started.elapsed() >= MOST_PEN_WAIT || self.stopping(by);
                 if !st.editor.stroking() || waited_out {
                     st.editor.begin_plugin_step();
                     let out = f(&mut st);
@@ -120,7 +139,7 @@ impl ToonApp {
 
     /// `f` run on the session's state by plugin `by` for what is no undo step (the colour, the
     /// tool, the brush's size): no wait for the pen. None with no project open.
-    fn touch<T>(&self, by: &HostShared, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
+    fn touch<T>(&self, by: PluginRef<'_>, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
         let session = self.session()?;
         let mut st = session.state.lock();
         let out = f(&mut st);
@@ -128,7 +147,7 @@ impl ToonApp {
         self.seen(&st);
         drop(st);
         session.wake.notify_all();
-        by.mark_dirty();
+        self.mark(by);
         Some(out)
     }
 
@@ -143,17 +162,17 @@ impl ToonApp {
 /// A method being answered: for whom, and the step its changes go into.
 struct Call<'a> {
     app: &'a ToonApp,
-    shared: &'a HostShared,
+    by: PluginRef<'a>,
     step: &'a mut Step,
 }
 
 impl Call<'_> {
     fn change<T>(&mut self, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
-        self.app.change(self.shared, self.step, f)
+        self.app.change(self.by, self.step, f)
     }
 
     fn touch<T>(&mut self, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
-        self.app.touch(self.shared, f)
+        self.app.touch(self.by, f)
     }
 
     fn read<T>(&self, f: impl FnOnce(&crate::State) -> T) -> Option<T> {
@@ -163,7 +182,7 @@ impl Call<'_> {
 
 /// Something the interface shows changed: it is woken once the message is done.
 fn mark(state: &Call<'_>) {
-    state.shared.mark_dirty();
+    state.app.mark(state.by);
 }
 
 impl ArtworkAccess for ToonApp {
@@ -171,8 +190,8 @@ impl ArtworkAccess for ToonApp {
         METHODS
     }
 
-    fn call(&self, by: &HostShared, step: &mut Step, method: &str, args: &Value) -> Answer {
-        let state = &mut Call { app: self, shared: by, step };
+    fn call(&self, by: PluginRef<'_>, step: &mut Step, method: &str, args: &Value) -> Answer {
+        let state = &mut Call { app: self, by, step };
         match method {
             "document.info" => document_info(state),
             "rows.list" => rows_list(state),
@@ -315,7 +334,7 @@ impl ArtworkAccess for ToonApp {
         self.read(|st| st.editor.plugin_can_write(layer)).unwrap_or(false)
     }
 
-    fn write_pixels(&self, by: &HostShared, step: &mut Step, layer: u64, a: Area, rgba: &[u8]) -> bool {
+    fn write_pixels(&self, by: PluginRef<'_>, step: &mut Step, layer: u64, a: Area, rgba: &[u8]) -> bool {
         self.change(by, step, |st| st.editor.plugin_write_pixels(layer, a.x, a.y, a.w, a.h, rgba)).unwrap_or(false)
     }
 
@@ -323,7 +342,7 @@ impl ArtworkAccess for ToonApp {
         self.read(|st| st.editor.plugin_read_mask(a.x, a.y, a.w, a.h)).flatten()
     }
 
-    fn write_mask(&self, by: &HostShared, step: &mut Step, a: Area, mask: &[u8]) -> bool {
+    fn write_mask(&self, by: PluginRef<'_>, step: &mut Step, a: Area, mask: &[u8]) -> bool {
         self.change(by, step, |st| st.editor.plugin_write_mask(a.x, a.y, a.w, a.h, mask)).unwrap_or(false)
     }
 
@@ -338,10 +357,6 @@ impl ArtworkAccess for ToonApp {
         .unwrap_or(Value::Null)
     }
 
-    fn filter_layers(&self, whole_frame: bool) -> Vec<u64> {
-        self.read(|st| st.editor.plugin_filter_layers(whole_frame)).unwrap_or_default()
-    }
-
     fn notice(&self, words: &str) {
         if let Some(session) = self.session() {
             session.state.lock().editor.plugin_notice(words.to_owned());
@@ -349,38 +364,41 @@ impl ArtworkAccess for ToonApp {
         }
     }
 
-    fn end_step(&self, by: &HostShared, step: &mut Step) {
+    fn end_step(&self, by: PluginRef<'_>, step: &mut Step) {
         if !std::mem::take(&mut step.begun) {
             return;
         }
         let Some(session) = self.session() else { return };
         let mut st = session.state.lock();
-        st.editor.end_plugin_step(&by.id);
+        st.editor.end_plugin_step(by.id);
         // its own change sets off no event
         self.seen(&st);
         drop(st);
         session.wake.notify_all();
-        by.mark_dirty();
+        self.mark(by);
+    }
+}
+
+impl FilterTargets for ToonApp {
+    fn filter_layers(&self, whole_frame: bool) -> Vec<u64> {
+        self.read(|st| st.editor.plugin_filter_layers(whole_frame)).unwrap_or_default()
     }
 }
 
 impl AppCommands for ToonApp {
-    fn list(&self) -> Vec<CommandInfo> {
-        commands::app_commands()
+    fn list(&self) -> Vec<craft_plugin_host::app::CommandInfo> {
+        let all = commands::app_commands().into_iter();
+        all.map(|c| craft_plugin_host::app::CommandInfo { name: c.name, label: c.label, group: c.group, args: c.args })
+            .collect()
     }
 
     fn has(&self, name: &str) -> bool {
         commands::is_app_command(name)
     }
 
-    fn key_used(&self, keys: &KeyCombo) -> Option<String> {
-        let runs = self.read(|st| st.keymap.shortcut(keys)).flatten()?;
-        Some(crate::keys::label(runs).to_owned())
-    }
-
     /// Done now when the core does it (by a plugin, one step with the rest of its message), queued
     /// for the interface when only it can.
-    fn run(&self, by: Option<(&HostShared, &mut Step)>, name: &str, args: &Value) -> Answer {
+    fn run(&self, by: Option<(PluginRef<'_>, &mut Step)>, name: &str, args: &Value) -> Answer {
         let command = commands::resolve(name, args).map_err(|why| match why {
             CommandRefused::Unknown => ApiError::not_found(format!("no command `{name}`")),
             CommandRefused::BadArguments => ApiError::bad(format!("`{name}` was given arguments it can't take")),
@@ -391,7 +409,7 @@ impl AppCommands for ToonApp {
             let plugins = self.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
             plugins.queue_command(s);
             match by {
-                Some((by, _)) => by.mark_dirty(),
+                Some((by, _)) => self.mark(by),
                 None => plugins.wake(),
             }
             return Ok(json!({ "queued": true }));
@@ -402,7 +420,7 @@ impl AppCommands for ToonApp {
             Some((by, step)) => {
                 let done =
                     self.change(by, step, |st| commands::run(st, command, now)).ok_or_else(ApiError::no_document)?;
-                by.mark_dirty();
+                self.mark(by);
                 done
             }
             None => {
@@ -412,6 +430,13 @@ impl AppCommands for ToonApp {
             }
         };
         Ok(json!({ "done": done }))
+    }
+}
+
+impl AppKeys for ToonApp {
+    fn key_used(&self, keys: &KeyCombo) -> Option<String> {
+        let runs = self.read(|st| st.keymap.shortcut(keys)).flatten()?;
+        Some(crate::keys::label(runs).to_owned())
     }
 }
 

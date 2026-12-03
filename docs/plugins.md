@@ -2,8 +2,10 @@
 
 A plugin adds to ToonCraft: commands, rows in its menus, panels, settings, filters, brushes, a brush
 engine, keys, the interface's colours, and anything the app can do to a project. It is one
-`.tooncraft-plugin` file: someone imports it on Settings › Plugins, and it has a card there with its
-settings, a switch to turn it on, and Remove. With none on, the app is as it always was.
+`.craft-plugin` file, the plugin format every Craft app reads (a `.tooncraft-plugin` or
+`.procraft-plugin` file is the same format): someone imports it on Settings › Plugins, and it has a
+card there with its settings, a switch to turn it on, and Remove. With none on, the app is as it
+always was.
 
 A plugin is WebAssembly: one file runs on every platform the app runs on. You build it on your own
 computer, in Rust with the SDK in [`sdk/tooncraft-plugin`](../sdk/tooncraft-plugin) (or in any
@@ -33,15 +35,16 @@ and kept and run exactly as imported ones are: see [The plugins that come with t
 A plugin built today keeps working on every later ToonCraft:
 
 1. **The interface has a version, and every version stays.** A module imports its functions from
-   `tooncraft@1`. When an incompatible change is ever needed, it goes into `tooncraft@2`; the app
-   goes on giving `tooncraft@1` too, for good.
+   `craft@1` (`tooncraft@1` and `procraft@1` are its other names, linked to the same functions).
+   When an incompatible change is ever needed, it goes into `craft@2`; the app goes on giving
+   `craft@1` too, for good.
 2. **Nothing is taken away or changes meaning.** Host functions, API methods, their arguments, event
    names, message fields and command names are only ever added. A reply may gain fields; it never
    loses one.
 3. **Renames keep the old name.** A command or method that gets a better name answers to both.
-4. **New needs are declared.** The manifest says the oldest app a plugin needs (`minAppVersion`) and
-   the interface it is built against (`api`). An older app doesn't import it, and says it needs a
-   newer ToonCraft.
+4. **New needs are declared.** The manifest says the apps a plugin runs in and the oldest version of
+   each (`apps`), and the interface it is built against (`api`). An older app doesn't import it, and
+   says it needs a newer ToonCraft; an app it doesn't name says it is made for another app.
 5. **It's tested.** The app's tests hold every method the interface describes
    ([`tooncraft-plugin.wit`](tooncraft-plugin.wit)) and every command name it promised
    ([`plugin-commands-1.txt`](plugin-commands-1.txt)) to answering.
@@ -51,10 +54,10 @@ you expect never trips it.
 
 ## The file
 
-A `.tooncraft-plugin` file is a zip holding:
+A `.craft-plugin` file is a zip holding:
 
 - `manifest.json`, which says what it is;
-- `plugin.wasm`, its code: a WebAssembly module built against `tooncraft@1`;
+- `plugin.wasm`, its code: a WebAssembly module built against `craft@1`;
 - optionally `assets/…`, files it reads at run time, and `README.md`, `LICENSE`, `CHANGELOG.md`.
 
 ```json
@@ -62,7 +65,7 @@ A `.tooncraft-plugin` file is a zip holding:
   "id": "jane.grid-tools",
   "name": "Grid Tools",
   "version": "1.2.0",
-  "minAppVersion": "0.0.1",
+  "apps": { "tooncraft": "0.0.1" },
   "api": 1,
   "author": "Jane Doe",
   "authorUrl": "https://example.com",
@@ -76,8 +79,9 @@ A `.tooncraft-plugin` file is a zip holding:
 | `id` | required | Lowercase letters, digits and `-`, in two or more dotted parts (`author.plugin`), at most 100 characters. It never changes. It can't start with `tooncraft.`. |
 | `name` | required | What the Plugins page calls it, at most 60 characters. |
 | `version` | required | `MAJOR.MINOR.PATCH`. A newer one replaces an older one on import, keeping what it kept. |
-| `minAppVersion` | required | The oldest ToonCraft it runs on, `MAJOR.MINOR.PATCH`. |
-| `api` | required | The interface it is built against: `1` imports from `tooncraft@1`. |
+| `apps` | optional | The Craft apps it runs in, each with the oldest version it runs on (`{ "tooncraft": "0.0.1" }`). A file naming none runs where its module's names say: with the neutral names (`craft@1`) in any app, with an app's own older names in that app alone. |
+| `minAppVersion` | optional | For a file naming no `apps`: the oldest version of its app it runs on. |
+| `api` | required | The interface it is built against: `1` imports from `craft@1`. |
 | `author` | required | Who made it, at most 60 characters. |
 | `description` | required | One sentence, at most 200 characters. |
 | `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
@@ -92,8 +96,10 @@ and 64 MiB unpacked in all; every path is plain (letters, digits, `.`, `_`, `-`,
 nothing starting with a dot, never out of the plugin), no two differ only by case, no entry is a
 link or a folder posing as a file, none shrinks by more than 100 times from 64 KiB up (a zip bomb),
 and each entry's own header names what the zip's list says. The module is checked against the
-interface without running it: it may import only `tooncraft@1`'s functions, with their exact types.
-A file made for another app is refused as such. The app writes the list of a kept plugin's files and
+interface without running it: it may import only the interface's functions, with their exact
+types, under one of its names, and export what it must under that name's prefix. A file made for
+another app is refused as such. The file format and these checks are the Craft apps' shared plugin
+host's, the same in each app. The app writes the list of a kept plugin's files and
 their SHA-256 beside them; a kept plugin whose files changed on the disk is passed over.
 
 **Where it is kept.** `<plugin folder>/<id>/<version>/`, with `data/` (the plugin's own files) and
@@ -121,12 +127,14 @@ Exports (the SDK's `export!` writes them):
 | Export | |
 |---|---|
 | `memory` | Its memory. |
-| `tooncraft_alloc(len: i32) -> i32` | Where the app may write `len` bytes (a message). |
-| `tooncraft_start() -> i32` | Called once as it's turned on: it registers its commands, menu items, settings and filters, and subscribes to events. 0 means started. |
-| `tooncraft_message(at: i32, len: i32) -> i32` | One message, JSON text at `at`. Returns 0. |
-| `tooncraft_stop()` | Optional: called before it's turned off. |
+| `craft_alloc(len: i32) -> i32` | Where the app may write `len` bytes (a message). |
+| `craft_start() -> i32` | Called once as it's turned on: it registers its commands, menu items, settings and filters, and subscribes to events. 0 means started. |
+| `craft_message(at: i32, len: i32) -> i32` | One message, JSON text at `at`. Returns 0. |
+| `craft_stop()` | Optional: called before it's turned off. |
 
-Imports, all from the module `tooncraft@1`:
+(A module importing `tooncraft@1` exports the same with the prefix `tooncraft_`.)
+
+Imports, all from the module `craft@1`:
 
 | Import | |
 |---|---|
@@ -458,13 +466,14 @@ tooncraft_plugin::export!(Grid);
 
 Build it for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown`) and pack
 `manifest.json`, the module as `plugin.wasm` and its `assets/` into a zip named
-`<name>.tooncraft-plugin`. In this repository `python tools/pack_plugin.py <name>` does both, into
+`<name>.craft-plugin`. In this repository `python tools/pack_plugin.py <name>` does both, into
 `dist/`.
 
 ## Speed
 
-The app interprets plugins (the same module everywhere, no code made as it runs), so a plugin's own
-code runs more slowly than the app's: keep per-pixel work to whole bands of rows read and written at
+The app runs plugins on the shared host's interpreter (the same module everywhere, no code made as
+it runs; a compiler for 64-bit Android and the desktop is built in behind a switch, off for now), so
+a plugin's own code runs more slowly than the app's: keep per-pixel work to whole bands of rows read and written at
 once, never a call per pixel. A host call costs microseconds and a JSON call tens of them. The
 app's tests measure a plugin starting (module checked, compiled for the interpreter and its start
 run) and a message with one call; see `PLAN.md` for the numbers on the machines the app is built on.
@@ -472,7 +481,7 @@ run) and a message with one call; see `PLAN.md` for the numbers on the machines 
 ## Other languages
 
 Any language that builds a plain WebAssembly module can write a plugin: import the seven functions
-from `tooncraft@1`, export the four, and speak JSON through `call`. The interface is described in
+from `craft@1`, export the four (`craft_…`), and speak JSON through `call`. The interface is described in
 [`tooncraft-plugin.wit`](tooncraft-plugin.wit), each function `f` of interface `i` called as
 `call("i.f", {…})` with its arguments and answer as JSON (the bulk `pixels`, `masks` and `log`
 functions are core functions of their own).

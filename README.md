@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/artcraft-android/tooncraft/releases"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/artcraft-android/tooncraft"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
+  <a href="https://github.com/bearcraft-studios/tooncraft/releases"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/bearcraft-studios/tooncraft"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
   <a href="https://discord.gg/gypGes3Uca"><img src="docs/images/discord-badge.svg" alt="Join us on Discord" height="60"></a>
 </p>
 
@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <sub>From <a href="https://github.com/artcraft-android/tooncraft/releases">Releases</a>: Android tablets and phones take the <code>arm64.apk</code> (the <code>legacy-armeabi-v7a.apk</code> is only for older 32-bit devices), or Obtainium, for updates; Windows the <code>windows-x64</code> <code>.msi</code> installer or portable <code>.zip</code> (the <code>windows-arm64</code> ones are only for ARM laptops, such as Snapdragon ones: any other PC says the app can't run); Linux the <code>.AppImage</code>, the <code>.deb</code> or the <code>.tar.gz</code> (<code>aarch64</code> for ARM boards and laptops); Macs the <code>macos-universal.dmg</code> (<a href="#installing">how</a>).</sub>
+  <sub>From <a href="https://github.com/bearcraft-studios/tooncraft/releases">Releases</a>: Android tablets and phones take the <code>arm64.apk</code> (the <code>legacy-armeabi-v7a.apk</code> is only for older 32-bit devices), or Obtainium, for updates; Windows the <code>windows-x64</code> <code>.msi</code> installer or portable <code>.zip</code> (the <code>windows-arm64</code> ones are only for ARM laptops, such as Snapdragon ones: any other PC says the app can't run); Linux the <code>.AppImage</code>, the <code>.deb</code> or the <code>.tar.gz</code> (<code>aarch64</code> for ARM boards and laptops); Macs the <code>macos-universal.dmg</code> (<a href="#installing">how</a>).</sub>
 </p>
 
 <p align="center">
@@ -200,7 +200,7 @@ things move fast, and some corners are still rough. Tell us what you find (see
 
 ## Installing
 
-Get the latest version from the **[Releases page](https://github.com/artcraft-android/tooncraft/releases/latest)**.
+Get the latest version from the **[Releases page](https://github.com/bearcraft-studios/tooncraft/releases/latest)**.
 No GitHub account is needed: pick the file for your device under Assets.
 
 | Your device | The file to pick | Notes |
@@ -235,7 +235,7 @@ No GitHub account is needed: pick the file for your device under Assets.
 
 - **Chat with us and other animators** on [Discord](https://discord.gg/gypGes3Uca): questions,
   ideas, and what you've made.
-- **Found a bug?** [Open an issue](https://github.com/artcraft-android/tooncraft/issues/new). Say
+- **Found a bug?** [Open an issue](https://github.com/bearcraft-studios/tooncraft/issues/new). Say
   what you did, what you expected and what happened instead, and which device you use; a
   screenshot helps.
 - **After a crash or a freeze,** open the app's **Help › Share Log** (on the projects screen, or in
@@ -293,6 +293,8 @@ yours.
   licence, is in [ATTRIBUTION.md](ATTRIBUTION.md).
 - **Icons** drawn using vector outlines ([`tools/icons/draw_icons.py`](tools/icons/draw_icons.py),
   to the [style guide](docs/icons/STYLE_GUIDE.md)).
+- **The app icon**, the narwhal, was drawn for ToonCraft by **drones14s**
+  ([Instagram](https://www.instagram.com/drones14s/), [TikTok](https://www.tiktok.com/@drones.14s)).
 - **The demo animation**, *Hop*, is our own, made in the app.
 
 <br>

@@ -9,10 +9,12 @@
 //! drawn for the screen (which is drawn again as they come), so neither the interface nor a played
 //! frame ever waits for one.
 //!
-//! It is off unless asked for (`Editor::set_symbols_drawn_ahead`): on a tablet of 3.8 GB, the big
-//! rig drawn ahead grew the process some 0.7 GB past the canvas drawing them itself, to where
-//! memory ran out, its frames kept within their budget all the same; what holds the rest is yet to
-//! be found.
+//! It is off unless asked for (`Editor::set_symbols_drawn_ahead`). A frame drawn here is drawn as the canvas would draw it, and keeps what
+//! the canvas would keep: the symbols inside it laid out, their pictures drawn when read and kept
+//! with their layouts within the unpacked pictures' budget, its own frame alone kept drawn; only
+//! the frames the shown clip's layers read are handed over. (Drawing the frames inside it on the
+//! processor and keeping them all held some 600 MB more for a big rig's frame, past what Android's
+//! allocator gives blocks of a tile's size, about 1.3 GB, which ended the app.)
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -41,7 +43,7 @@ pub fn processor_budget_for(total: Option<u64>) -> u64 {
 /// The frames to draw ahead: a copy of the shown clip's part of the project and of the pictures
 /// kept (numbered `kept`: see `frame_work::Kept::symbols`), the scene and open symbol clip, the
 /// frames in turn (the first's owed frames, by clip and frame, drawn whatever the thread lays out
-/// there), and the most bytes of frames they may draw.
+/// there), the most bytes of frames they may draw, and whether they were asked for while playing.
 pub(crate) struct AheadJob {
     pub project: Project,
     pub scene: usize,
@@ -51,6 +53,7 @@ pub(crate) struct AheadJob {
     pub pictures: SymbolPictures,
     pub kept: u64,
     pub budget: u64,
+    pub playing: bool,
 }
 
 /// What the thread made: the pictures as they are after the frames done (for the pictures kept
@@ -72,6 +75,8 @@ struct Work {
     under_way: Option<(u64, (usize, Option<Id>))>,
     asked: Vec<u32>,
     done: HashSet<u32>,
+    /// The job under way was asked for while playing.
+    played: bool,
     made: Option<Made>,
     /// Calls off the frame being drawn.
     off: Arc<AtomicBool>,
@@ -123,6 +128,7 @@ impl SymbolsAhead {
         work.off.store(true, Ordering::Relaxed);
         work.made = None;
         work.under_way = None;
+        work.played = false;
         work.asked.clear();
         work.done.clear();
     }
@@ -135,6 +141,11 @@ impl SymbolsAhead {
             Some(m) if m.kept == kept && m.place == place => Some((m.pictures, m.owed)),
             _ => None,
         }
+    }
+
+    /// Whether what the thread made for the pictures `kept` at `place` waits to be taken in.
+    pub(crate) fn made_waiting(&self, kept: u64, place: (usize, Option<Id>)) -> bool {
+        self.0.lock().made.as_ref().is_some_and(|m| m.kept == kept && m.place == place)
     }
 
     /// Whether frame `frame` is among those asked of the thread for the pictures `kept` at
@@ -157,6 +168,12 @@ impl SymbolsAhead {
         self.0.lock().running
     }
 
+    /// Whether the thread is drawing frames asked for while playing, or has such work waiting.
+    pub(crate) fn drawing_played(&self) -> bool {
+        let work = self.0.lock();
+        work.running && (work.played || work.next.as_ref().is_some_and(|j| j.playing))
+    }
+
     /// Starts the thread on the job wanted, then on whatever is wanted next, until nothing is.
     fn start(&self, work: &mut Work) {
         work.running = true;
@@ -173,8 +190,11 @@ impl SymbolsAhead {
 
 /// The thread: each job wanted in turn, each of its frames made in turn (those kept made at once),
 /// what is made handed over after each, until it is called off, a newer job comes, its budget is
-/// drawn or nothing is wanted.
+/// drawn or nothing is wanted. A job for the same pictures kept and place as the one before it
+/// starts with what that one drew and laid out (the canvas never took in more than the frames its
+/// layers read): it goes on from there instead of drawing them again.
 fn run(shared: &Arc<Mutex<Work>>) {
+    let mut carried: Option<(u64, (usize, Option<Id>), SymbolPictures)> = None;
     loop {
         let (job, off) = {
             let mut work = shared.lock();
@@ -187,16 +207,25 @@ fn run(shared: &Arc<Mutex<Work>>) {
             work.done.clear();
             work.under_way = Some((job.kept, place));
             work.asked.clone_from(&job.frames);
+            work.played = job.playing;
             work.off = Arc::new(AtomicBool::new(false));
             (job, Arc::clone(&work.off))
         };
-        let AheadJob { mut project, scene, open, frames, owed: owed_first, mut pictures, kept, budget } = job;
+        let AheadJob { mut project, scene, open, frames, owed: owed_first, mut pictures, kept, budget, .. } = job;
+        log::debug!(target: "symbols ahead", "a job: frames {frames:?}, a budget of {} MB", budget >> 20);
+        if let Some((k, place, before)) = carried.take()
+            && (k, place) == (kept, (scene, open))
+        {
+            pictures.take_drawn(before);
+        }
         let first = frames.first().copied();
         // (the pictures it unpacks are let go of as any read, never kept as the shown frame's)
         pictures.set_ahead_of_shown(true);
         // (the bytes of the frames it hands over, counted against its budget)
         let mut drawn = 0u64;
         let mut owed_all: HashMap<(Id, u32), u32> = HashMap::new();
+        // (a frame given up on part way through: what it drew isn't carried into the next job)
+        let mut whole = true;
         for f in frames {
             if off.load(Ordering::Relaxed) || shared.lock().next.is_some() {
                 break;
@@ -222,12 +251,35 @@ fn run(shared: &Arc<Mutex<Work>>) {
                 });
             }));
             // (called off part way: what it drew whole is kept, the rest wasn't)
-            if made.is_err() || off.load(Ordering::Relaxed) {
+            if made.is_err() {
+                whole = false;
                 break;
             }
-            // (handed over: the frames drawn, sharing their pixels with these; the canvas keeps them
-            // within its budget, so this copy keeps none of its own past the job)
-            let handed = pictures.handed_over();
+            if off.load(Ordering::Relaxed) {
+                break;
+            }
+            // (what it holds after each frame, to measure)
+            if log::log_enabled!(target: "symbols ahead", log::Level::Debug) {
+                let m = pictures.frames_memory();
+                let mb = |b: u64| b >> 20;
+                log::debug!(
+                    target: "symbols ahead",
+                    "frame {f} drawn: frames kept {} ({} MB, {} MB once), laid out {} ({} MB made), owed {} ({} MB); the heap {} MB, tiles {} MB, unpacked {} MB",
+                    m.frames,
+                    mb(m.bytes),
+                    mb(m.once),
+                    m.laid,
+                    mb(m.laid_bytes),
+                    owed_all.len(),
+                    mb(drawn),
+                    mb(tooncraft_engine::memory::heap().unwrap_or(0)),
+                    tooncraft_engine::memory::tile_blocks() >> 6,
+                    mb(tooncraft_engine::unpack::held_bytes())
+                );
+            }
+            // (handed over: the frames the shown clip's layers owed, sharing their pixels with these;
+            // the canvas keeps them within its budget for frames drawn ahead)
+            let handed = pictures.handed_over(owed_all.keys());
             let mut work = shared.lock();
             work.done.insert(f);
             work.made = Some(Made { pictures: handed, owed: owed_all.clone(), kept, place: (scene, open) });
@@ -235,6 +287,9 @@ fn run(shared: &Arc<Mutex<Work>>) {
             if drawn > budget {
                 break;
             }
+        }
+        if whole {
+            carried = Some((kept, (scene, open), pictures));
         }
         // (frames it didn't get to are no longer asked: asked again when wanted)
         let mut work = shared.lock();
@@ -284,14 +339,19 @@ impl super::Editor {
         // (resting, only where a layer is past the budget; playing, the frames coming may be)
         let playing = self.playing();
         if !owed && !self.symbol_pictures.past_budget() && !(playing && self.shows_symbols()) {
+            // (nor are the frames the thread draws for playing on, once stopped: called off)
+            if !playing && self.ahead.drawing_played() {
+                self.ahead.call_off();
+            }
             return false;
         }
         let kept = self.kept.symbols;
         let (asked, drawn) = self.ahead.asked(kept, place, frame);
         // (drawn by the thread, still owed: asked again for what it owes by name; asked so once
-        // already, drawn by the canvas resting; playing, never waited for)
+        // already, drawn by the canvas resting; playing, never waited for; what the thread made
+        // for it waiting to be taken in, taken by the next frame)
         let named = self.owed_named == Some((place, frame));
-        if owed && drawn && !playing && named {
+        if owed && drawn && !playing && named && !self.ahead.made_waiting(kept, place) {
             self.ahead_inline = Some((place, frame));
             return true;
         }
@@ -305,12 +365,14 @@ impl super::Editor {
         if (!owed || asked) && soon && !behind && !again {
             return owed;
         }
+        // (the frame shown asked for with what it owes by name: the thread's own pass may lay its
+        // layers out otherwise, the canvas's counting what it shows already against the budget)
         let mut frames: Vec<u32> = Vec::new();
         let mut named_owed = Vec::new();
         if owed && !behind {
             frames.push(frame);
+            named_owed = self.symbol_pictures.owed().to_vec();
             if again {
-                named_owed = self.symbol_pictures.owed().to_vec();
                 self.owed_named = Some((place, frame));
             }
         }
@@ -327,6 +389,7 @@ impl super::Editor {
             pictures,
             kept,
             budget,
+            playing,
         });
         owed
     }
@@ -494,6 +557,26 @@ mod tests {
         assert!(first * 4 < itself && ahead * 4 < itself, "{first:?} {ahead:?} {itself:?}");
     }
 
+    /// The frames asked of the thread while playing (the 48 coming) are called off once playing
+    /// stops at a frame with nothing past the budget: none is drawn ahead from there.
+    #[test]
+    fn what_is_drawn_ahead_for_playing_is_called_off_once_stopped_with_nothing_past_the_budget() {
+        let mut e = Editor::new(rig(1024));
+        e.set_symbol_frames_budget(Some(1));
+        e.set_symbols_drawn_ahead(true);
+        e.play_pause(0.0);
+        let _ = draw(&mut e);
+        assert!(e.ahead.drawing_played(), "the frames coming asked of the thread");
+        e.play_pause(0.1);
+        // room for every frame on the GPU: nothing left to draw ahead
+        e.set_symbol_frames_budget(None);
+        let _ = draw(&mut e);
+        assert!(!e.symbols_owed() && e.frame_drawn_whole());
+        assert!(wait(|| !e.ahead.busy()), "called off");
+        let (kept, place) = (e.kept.symbols, (0, None));
+        assert!((2..=48).all(|f| !e.ahead.asked(kept, place, f).0), "nothing asked from there");
+    }
+
     #[test]
     fn the_processor_budget_is_a_thirty_second_of_the_devices_memory_within_its_bounds() {
         const MB: u64 = 1 << 20;
@@ -550,6 +633,7 @@ mod tests {
             pictures,
             kept,
             budget: 1,
+            playing: false,
         });
         assert!(wait(|| !ahead.busy()));
         let done: Vec<bool> = (1..=4).map(|f| ahead.asked(kept, (0, None), f).1).collect();

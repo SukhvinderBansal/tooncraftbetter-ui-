@@ -190,10 +190,15 @@ pub fn page(ui: &mut Ui, session: &Arc<Session>, st: &mut ExportUi) -> bool {
         semibold(35.0),
         c(theme().foreground),
     );
-    let l = export_layout(screen.width(), screen.height(), session.export_aspect());
+    // the wide layout's file types (MP4 | MOV, the picture formats) in a column of their own
+    let file_types = session.export_file_types();
+    let l = export_layout(screen.width(), screen.height(), session.export_aspect(), file_types.is_some());
     let at = |x: f32, y: f32| pos2(screen.left() + x, screen.top() + y);
     if !l.compact {
         tabs(ui, session, st, &p, screen);
+        if let Some(types) = file_types.filter(|_| l.types_w > 0.0) {
+            file_type_column(ui, session, st, &p, screen, &l, &types);
+        }
     }
     let column =
         Rect::from_min_max(at(l.column_x, l.top), pos2(screen.left() + l.column_x + l.column_w, screen.bottom()));
@@ -443,11 +448,12 @@ fn tabs(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, sc
             pos2(screen.left() + sizes.tabs_w - 12.0, y + sizes.tab_row),
         );
         let on = t.tab == current;
+        // the chosen type on the accent
         if on {
-            p.rect_filled(row, 8, c(theme().background2));
+            p.rect_filled(row, 8, c(theme().accent2));
         }
         let colour = if on { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.5) };
-        let under = c(if on { theme().background2 } else { theme().background3 });
+        let under = c(if on { theme().accent2 } else { theme().background3 });
         icons::draw_on(
             p,
             Rect::from_center_size(pos2(row.left() + 25.0, row.center().y), vec2(40.0, 40.0)),
@@ -460,6 +466,37 @@ fn tabs(ui: &mut Ui, session: &Session, st: &mut ExportUi, p: &egui::Painter, sc
             session.set_export_tab(t.tab);
             st.picker = None;
             st.scroll = 0.0;
+        }
+    }
+}
+
+/// The wide layout's column of the tab's file types: a chip each, the chosen one on the accent.
+fn file_type_column(
+    ui: &mut Ui,
+    session: &Session,
+    st: &mut ExportUi,
+    p: &egui::Painter,
+    screen: Rect,
+    l: &tooncraft_core::ExportLayout,
+    types: &tooncraft_core::ExportChoices,
+) {
+    let sizes = export_sizes();
+    for (i, label) in types.items.iter().enumerate() {
+        let on = types.chosen == Some(i as u32);
+        let y = screen.top() + l.types_top + i as f32 * sizes.type_row;
+        let chip = Rect::from_min_size(
+            pos2(screen.left() + l.types_x, y + sizes.type_chip_inset),
+            vec2(l.types_w, sizes.type_row - 2.0 * sizes.type_chip_inset),
+        );
+        if on {
+            p.rect_filled(chip, 8, c(theme().accent2));
+        }
+        let colour = if on { c(theme().foreground) } else { c(theme().foreground).gamma_multiply(0.5) };
+        let at = pos2(chip.left() + sizes.type_text_x, chip.center().y);
+        text(p, at, Align2::LEFT_CENTER, label, regular(sizes.type_text), colour);
+        if hit(ui, ui.scope_id().with(("export file type", i)), chip, Sense::click()).clicked() && !on {
+            session.export_choose(tooncraft_core::ExportControl::FileType, i as u32);
+            st.picker = None;
         }
     }
 }

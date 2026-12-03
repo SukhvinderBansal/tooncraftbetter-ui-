@@ -52,6 +52,19 @@ pub const BUTTONS_BOTTOM: f32 = 24.0;
 pub const COMPACT_BELOW: f32 = 1000.0;
 pub const TABS_W: f32 = 250.0;
 pub const TAB_ROW: f32 = 50.0;
+/// On the wide layout, a tab with file types (Video, Image, Image Sequence) lists them in a column
+/// between the tabs and the cards: `TYPES_X` past the tabs, `TYPES_W` wide, the cards `TYPES_GAP`
+/// after it; rows of `TYPE_ROW` from `TYPES_ABOVE` over the cards' top, each chip `TYPE_CHIP_INSET`
+/// in from its row's top and bottom (the chosen one in the accent), its label `TYPE_TEXT_X` in and
+/// `TYPE_TEXT` large (measured: chips 262 to 337.5 across, 81.5 to 122.5 down, 44 apart).
+pub const TYPES_X: f32 = 12.0;
+pub const TYPES_W: f32 = 75.5;
+pub const TYPES_GAP: f32 = 12.5;
+pub const TYPES_ABOVE: f32 = 1.0;
+pub const TYPE_ROW: f32 = 44.0;
+pub const TYPE_CHIP_INSET: f32 = 1.5;
+pub const TYPE_TEXT_X: f32 = 15.0;
+pub const TYPE_TEXT: f32 = 18.0;
 /// The preview card: the picture's inset (sides, top), the Frame label's and the slider's middles
 /// below the picture, and the card's bottom below the slider.
 pub const PREVIEW_INSET: f32 = 18.0;
@@ -204,6 +217,11 @@ pub struct ExportTabInfo {
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct ExportLayout {
     pub compact: bool,
+    /// The file types' column (the wide layout's, on a tab that has them; else 0 wide), and the
+    /// top of its first row.
+    pub types_x: f32,
+    pub types_w: f32,
+    pub types_top: f32,
     /// The cards' column.
     pub column_x: f32,
     pub column_w: f32,
@@ -262,11 +280,16 @@ fn tab_icon(tab: ExportTab) -> Icon {
 }
 
 /// The page's places in a window `width` × `height`, the export being `aspect` (width over
-/// height) wide.
+/// height) wide, on a tab with `file_types` or not.
 #[uniffi::export]
-pub fn export_layout(width: f32, height: f32, aspect: f32) -> ExportLayout {
+pub fn export_layout(width: f32, height: f32, aspect: f32, file_types: bool) -> ExportLayout {
     let compact = width < COMPACT_BELOW;
-    let column_x = if compact { COLUMN_X } else { TABS_W + COLUMN_X };
+    let types = !compact && file_types;
+    let column_x = match () {
+        _ if compact => COLUMN_X,
+        _ if types => TABS_W + TYPES_X + TYPES_W + TYPES_GAP,
+        _ => TABS_W + COLUMN_X,
+    };
     let preview_x = column_x + COLUMN_W + PREVIEW_GAP;
     let preview_w = (width - RIGHT_MARGIN - preview_x).max(100.0);
     let top = BAR + COLUMN_TOP;
@@ -286,6 +309,9 @@ pub fn export_layout(width: f32, height: f32, aspect: f32) -> ExportLayout {
     let below = picture_y + ph;
     ExportLayout {
         compact,
+        types_x: TABS_W + TYPES_X,
+        types_w: if types { TYPES_W } else { 0.0 },
+        types_top: top - TYPES_ABOVE,
         column_x,
         column_w: COLUMN_W,
         top,
@@ -530,17 +556,18 @@ impl State {
         let (w, h) = self.export_size();
         let mut cards = Vec::new();
         let mut top_rows = Vec::new();
+        // the wide layout lists the types in tabs and the file types in a column of their own
         if compact {
             top_rows.push(choice(C::ExportType, "Export Type", tab.label(), true));
-        }
-        match tab {
-            ExportTab::Video => {
-                top_rows.push(choice(C::FileType, "File Type", export::container_label(p.video_file), true))
+            match tab {
+                ExportTab::Video => {
+                    top_rows.push(choice(C::FileType, "File Type", export::container_label(p.video_file), true))
+                }
+                ExportTab::Image | ExportTab::ImageSequence => {
+                    top_rows.push(choice(C::FileType, "File Type", export::image_label(p.image_file), true))
+                }
+                _ => {}
             }
-            ExportTab::Image | ExportTab::ImageSequence => {
-                top_rows.push(choice(C::FileType, "File Type", export::image_label(p.image_file), true))
-            }
-            _ => {}
         }
         if !top_rows.is_empty() {
             cards.push(card(None, top_rows));
@@ -623,12 +650,21 @@ impl State {
                 let can = self.export.codecs;
                 if can.card() {
                     let alpha = e.transparency && mov;
-                    let mut rows = vec![toggle(C::IncludeTransparency, "Include Transparency", alpha, mov)];
-                    if can.choice() {
-                        let shown = if alpha { Codec::from_raw(e.codec) } else { Codec::H264 };
-                        rows.push(choice(C::Codec, "Codec", shown.label(), alpha));
-                    }
-                    cards.push(card(Some("Codec"), rows));
+                    // the codec always shown under it: H.264, greyed, without transparency; with
+                    // it the one keeping it (a choice only when there are two)
+                    let shown = match () {
+                        _ if !alpha => Codec::H264,
+                        _ if can.choice() => Codec::from_raw(e.codec),
+                        _ if can.hevc => Codec::Hevc,
+                        _ => Codec::ProRes4444,
+                    };
+                    cards.push(card(
+                        Some("Codec"),
+                        vec![
+                            toggle(C::IncludeTransparency, "Include Transparency", alpha, mov),
+                            choice(C::Codec, "Codec", shown.label(), alpha && can.choice()),
+                        ],
+                    ));
                 }
                 cards.push(card(Some("Quality"), aa()));
                 cards.push(reset);
@@ -1101,6 +1137,15 @@ impl Session {
         self.with(|st| st.export_choices(control))
     }
 
+    /// The tab's file types for the wide layout's column (the chosen one lit), or none for a tab
+    /// without them (GIF, PSD, Project); a tap on one is `export_choose` with `FileType`.
+    pub fn export_file_types(&self) -> Option<ExportChoices> {
+        self.with(|st| {
+            matches!(st.export_prefs.tab, ExportTab::Video | ExportTab::Image | ExportTab::ImageSequence)
+                .then(|| st.export_choices(ExportControl::FileType))
+        })
+    }
+
     pub fn export_choose(&self, control: ExportControl, index: u32) {
         self.with(|st| st.export_choose(control, index as usize));
     }
@@ -1497,6 +1542,11 @@ pub struct ExportSizes {
     pub tabs_w: f32,
     pub tab_row: f32,
     pub list_row: f32,
+    /// The file types' column: its rows, each chip's inset, its label's left and size.
+    pub type_row: f32,
+    pub type_chip_inset: f32,
+    pub type_text_x: f32,
+    pub type_text: f32,
 }
 
 #[uniffi::export]
@@ -1510,6 +1560,10 @@ pub fn export_sizes() -> ExportSizes {
         tabs_w: TABS_W,
         tab_row: TAB_ROW,
         list_row: LIST_ROW,
+        type_row: TYPE_ROW,
+        type_chip_inset: TYPE_CHIP_INSET,
+        type_text_x: TYPE_TEXT_X,
+        type_text: TYPE_TEXT,
     }
 }
 
@@ -1653,18 +1707,21 @@ mod tests {
         let s = session();
         let page = s.export_page(true);
         let heights: Vec<f32> = page.cards.iter().map(|c| c.height).collect();
-        // Type and File Type, Name, Range, Resolution, FPS, Codec (the switch alone: ProRes 4444
-        // is to be had, HEVC with alpha isn't), Quality, Reset
-        assert_eq!(heights, vec![102.0, 85.0, 132.0, 179.0, 71.0, 85.0, 132.0, 58.0]);
+        // Type and File Type, Name, Range, Resolution, FPS, Codec (the switch and the codec it
+        // makes, greyed), Quality, Reset
+        assert_eq!(heights, vec![102.0, 85.0, 132.0, 179.0, 71.0, 132.0, 132.0, 58.0]);
         assert_eq!(page.cards[1].title.as_deref(), Some("Name"));
-        // MP4: no transparency, no codec choice
+        // MP4: no transparency, H.264 shown greyed
         assert!(!row(&page, ExportControl::IncludeTransparency).unwrap().enabled);
-        assert!(row(&page, ExportControl::Codec).is_none());
+        let codec = row(&page, ExportControl::Codec).unwrap();
+        assert_eq!((&codec.kind, codec.enabled), (&ExportRowKind::Choice { value: "H.264".into() }, false));
         s.export_choose(ExportControl::FileType, 1);
         let page = s.export_page(true);
         assert!(row(&page, ExportControl::IncludeTransparency).unwrap().enabled);
-        // the wide layout leaves the type out of the first card
-        assert_eq!(s.export_page(false).cards[0].rows.len(), 1);
+        // the wide layout lists the type and file type beside the cards: no first card
+        assert_eq!(s.export_page(false).cards[0].title.as_deref(), Some("Name"));
+        let types = s.export_file_types().unwrap();
+        assert_eq!((types.items.clone(), types.chosen), (vec!["MP4".to_owned(), "MOV".to_owned()], Some(1)));
         s.set_export_tab(ExportTab::Gif);
         let page = s.export_page(true);
         assert_eq!(page.cards[0].rows.len(), 1);
@@ -1982,14 +2039,23 @@ mod tests {
 
     #[test]
     fn the_layout_places_the_preview_beside_the_cards() {
-        let l = export_layout(744.0, 1133.0, 16.0 / 9.0);
+        let l = export_layout(744.0, 1133.0, 16.0 / 9.0, true);
         assert!(l.compact);
+        assert_eq!(l.types_w, 0.0);
         assert_eq!((l.column_x, l.top, l.preview_x, l.preview_w), (13.0, 81.0, 310.0, 420.0));
         assert_eq!((l.picture_x, l.picture_y, l.picture_w, l.picture_h), (328.0, 100.0, 384.0, 216.0));
         assert_eq!((l.frame_label_y, l.frame_slider_y), (340.0, 361.5));
         assert_eq!(l.preview_h, 379.5 - 81.0);
         assert_eq!((l.buttons_y, l.cancel_x, l.export_x, l.export_w), (1065.0, 310.0, 440.0, 290.0));
-        assert!(!export_layout(1133.0, 744.0, 1.0).compact);
+        assert!(!export_layout(1133.0, 744.0, 1.0, false).compact);
+        // wide, a tab with file types: their column 262 to 337.5, the cards from 350, the preview
+        // 647.5 to 1118.5 (measured); without: the cards from 263, no column
+        let l = export_layout(1133.0, 744.0, 16.0 / 9.0, true);
+        assert_eq!((l.types_x, l.types_x + l.types_w, l.column_x), (262.0, 337.5, 350.0));
+        assert_eq!((l.types_top + TYPE_CHIP_INSET, l.types_top + TYPE_ROW - TYPE_CHIP_INSET), (81.5, 122.5));
+        assert_eq!((l.preview_x, l.preview_x + l.preview_w), (647.0, 1119.0));
+        let l = export_layout(1133.0, 744.0, 16.0 / 9.0, false);
+        assert_eq!((l.types_w, l.column_x, l.preview_x), (0.0, 263.0, 560.0));
     }
 
     fn folder(name: &str) -> PathBuf {
@@ -2114,12 +2180,12 @@ mod tests {
     fn the_codec_card_follows_the_codecs_to_be_had() {
         use ExportControl::{Codec as Choice, IncludeTransparency as Switch};
         let s = session();
-        // ours: ProRes 4444 alone, so the switch alone
+        // ours: ProRes 4444 alone; the Codec row shows all the same (greyed until the switch is on)
         assert_eq!(s.with(|st| st.export.codecs), AlphaCodecs { hevc: false, prores: true });
-        assert_eq!(codec_card(&s), Some((vec![Switch], 85.0)));
+        assert_eq!(codec_card(&s), Some((vec![Switch, Choice], 132.0)));
         for (hevc, prores, card) in [
             (false, false, None),
-            (true, false, Some((vec![Switch], 85.0))),
+            (true, false, Some((vec![Switch, Choice], 132.0))),
             (true, true, Some((vec![Switch, Choice], 132.0))),
         ] {
             s.with(|st| st.export.codecs = AlphaCodecs { hevc, prores });
@@ -2162,12 +2228,12 @@ mod tests {
         s.export_toggle(ExportControl::IncludeTransparency, true);
         assert_eq!(kept(&s), (true, 1));
         // back in an MP4 the switch shows off and can't be used, the project keeping it on (the
-        // Codec row gone: only HEVC to be had)
+        // Codec row H.264, greyed)
         s.export_choose(ExportControl::FileType, 0);
         let page = s.export_page(true);
         let switch = row(&page, ExportControl::IncludeTransparency).unwrap();
         assert_eq!((&switch.kind, switch.enabled), (&toggle(false), false));
-        assert!(row(&page, ExportControl::Codec).is_none());
+        assert!(!row(&page, ExportControl::Codec).unwrap().enabled);
         assert_eq!(kept(&s), (true, 1));
     }
 

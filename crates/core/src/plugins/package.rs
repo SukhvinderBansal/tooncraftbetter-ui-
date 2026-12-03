@@ -26,6 +26,8 @@ pub(crate) const STORAGE: &str = "storage.json";
 const KEPT_BESIDE: [&str; 2] = [DATA, STORAGE];
 /// Another app's plugin manifest: a file holding it is for that app.
 const OTHER_MANIFEST: &str = "craft-extension.json";
+/// The app plugins are told they run in (`app.info`).
+pub(crate) const APP_ID: &str = "tooncraft";
 /// The newest plugin interface this app gives: `tooncraft@1`. Every older one stays.
 pub(crate) const API: u32 = 1;
 /// The app's version, which a plugin's `minAppVersion` is held to.

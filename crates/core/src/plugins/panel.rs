@@ -24,11 +24,37 @@ pub(crate) const MOST_ROWS: usize = 24;
 const MOST_OPTIONS: usize = 64;
 const MOST_COLOURS: usize = 12;
 
-/// A plugin's panel as the apps show it.
+/// A plugin's panel as the apps show it: its title, and what it holds.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct PluginPanel {
     pub title: String,
-    pub rows: Vec<PanelRow>,
+    pub body: PanelBody,
+}
+
+/// What a panel holds. Each app's panel shows whichever it is given: other kinds join this one as
+/// the plugin host gains them (a page of the plugin's own, a surface it draws).
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
+pub enum PanelBody {
+    /// Rows the app draws as its own cards' rows.
+    Rows { rows: Vec<PanelRow> },
+}
+
+impl PluginPanel {
+    /// A panel of `rows` under `title`.
+    pub(crate) fn of_rows(title: String, rows: Vec<PanelRow>) -> PluginPanel {
+        PluginPanel { title, body: PanelBody::Rows { rows } }
+    }
+
+    /// Its rows.
+    pub(crate) fn rows(&self) -> &[PanelRow] {
+        let PanelBody::Rows { rows } = &self.body;
+        rows
+    }
+
+    fn rows_mut(&mut self) -> &mut Vec<PanelRow> {
+        let PanelBody::Rows { rows } = &mut self.body;
+        rows
+    }
 }
 
 /// One of its rows.
@@ -147,7 +173,7 @@ pub(crate) fn touched(panel: &PluginPanel, row: usize, value: f32) -> Option<f32
     if !value.is_finite() {
         return None;
     }
-    match panel.rows.get(row)? {
+    match panel.rows().get(row)? {
         PanelRow::Slider { least, most, step, .. } => {
             let stepped = least + ((value - least) / step).round() * step;
             Some(stepped.clamp(*least, *most))
@@ -168,7 +194,7 @@ pub(crate) fn touched(panel: &PluginPanel, row: usize, value: f32) -> Option<f32
 
 /// `panel` with row `row` showing `value`.
 pub(crate) fn with_value(mut panel: PluginPanel, row: usize, value: f32) -> PluginPanel {
-    if let Some(r) = panel.rows.get_mut(row) {
+    if let Some(r) = panel.rows_mut().get_mut(row) {
         match r {
             PanelRow::Slider { value: v, .. } => *v = value,
             PanelRow::Switch { on, .. } => *on = value >= 0.5,
@@ -219,7 +245,7 @@ mod tests {
         assert!(read_row(&json!({ "type": "button", "label": "a\u{202E}b" })).is_none());
         assert!(read_row(&json!({ "type": "colours", "label": "C", "colours": [16777216] })).is_none());
         assert!(read_row(&json!({ "type": "explode" })).is_none());
-        let panel = PluginPanel { title: "T".into(), rows: vec![read_row(&slider).unwrap()] };
+        let panel = PluginPanel::of_rows("T".into(), vec![read_row(&slider).unwrap()]);
         assert_eq!(touched(&panel, 0, 7.4), Some(7.0));
         assert_eq!(touched(&panel, 0, 900.0), Some(50.0));
         assert_eq!(touched(&panel, 1, 1.0), None);

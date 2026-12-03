@@ -598,12 +598,12 @@ fn a_panel_shows_and_its_touches_go_to_its_plugin() {
     assert!(wait_for(Duration::from_secs(5), || plugins.panel().is_some()));
     let panel = plugins.panel().unwrap();
     assert_eq!(panel.title, "Grid");
-    assert_eq!(panel.rows.len(), 3);
+    assert_eq!(panel.rows().len(), 3);
     assert!(plugins.panel_touched(0, 12.6));
     assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.panel").is_some()));
     let told = last_message(&plugins, "jane.panel").unwrap();
     assert_eq!(told, json!({ "type": "panel", "panel": "grid", "row": 0, "key": "size", "value": 13.0 }));
-    assert!(matches!(plugins.panel().unwrap().rows[0], PanelRow::Slider { value, .. } if value == 13.0));
+    assert!(matches!(plugins.panel().unwrap().rows()[0], PanelRow::Slider { value, .. } if value == 13.0));
     plugins.close_panel();
     assert!(plugins.panel().is_none());
     assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.panel")
@@ -689,7 +689,7 @@ fn a_filter_applied_changes_the_layers_it_goes_over_as_one_undo_step() {
     let panel = plugins.panel().unwrap();
     assert_eq!(panel.title, "Redden");
     // the amount, where it goes, Apply
-    assert_eq!(panel.rows.len(), 3);
+    assert_eq!(panel.rows().len(), 3);
     assert!(plugins.panel_touched(0, 80.0));
     assert!(plugins.panel_touched(2, 1.0));
     assert!(plugins.panel().is_none());

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use tooncraft_core::Session;
 use tooncraft_core::plugins::{
-    PanelRow, PluginInfo, PluginOffer, PluginPlace, PluginPlatform, PluginRequest, PluginResponse, PluginSetting,
-    Plugins,
+    PanelBody, PanelRow, PluginInfo, PluginOffer, PluginPlace, PluginPlatform, PluginRequest, PluginResponse,
+    PluginSetting, Plugins,
 };
 
 use crate::ui::{c, semibold, theme};
@@ -424,9 +424,11 @@ fn panel(ui: &mut Ui, plugins: &Plugins, screen: Rect) {
                         }
                     });
                 });
+                // what the panel holds: rows, drawn as the app's own
+                let PanelBody::Rows { rows } = &shown.body;
                 card(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, row) in shown.rows.iter().enumerate() {
+                    for (i, row) in rows.iter().enumerate() {
                         if i > 0 {
                             line(ui);
                         }

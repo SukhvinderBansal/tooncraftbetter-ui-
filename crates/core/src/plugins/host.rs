@@ -28,6 +28,7 @@ use wasmi::{
     TrapCode, TypedFunc, TypedResumableCall, ValType, WasmParams, WasmResults,
 };
 
+use super::caps::{AppSide, Area, Step};
 use super::{PluginAction, PluginLook, PluginSetting, Plugins};
 use crate::keys::KeyCombo;
 
@@ -61,8 +62,26 @@ const MOST_CALLS_DEEP: usize = 1024;
 pub(crate) const START_FUEL: u64 = 4_000_000_000;
 pub(crate) const MESSAGE_FUEL: u64 = 4_000_000_000;
 pub(crate) const MOST_MESSAGE_TIME: Duration = Duration::from_secs(20);
-/// The longest a plugin's change waits for a stroke being drawn to end, before it goes ahead.
-const MOST_PEN_WAIT: Duration = Duration::from_secs(120);
+
+/// What a piece of work for a plugin may spend: the interpreter's steps and the time. A message
+/// (a command, an event, a timer) has [`Budget::MESSAGE`]; work of another kind (a job in the
+/// background) comes with a budget of its own, through the same queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Budget {
+    pub(crate) fuel: u64,
+    pub(crate) time: Duration,
+}
+
+impl Budget {
+    pub(crate) const MESSAGE: Budget = Budget { fuel: MESSAGE_FUEL, time: MOST_MESSAGE_TIME };
+}
+
+/// A piece of work waiting for a plugin: what it is told, and what it may spend on it.
+#[derive(Clone, Debug)]
+pub(crate) struct Work {
+    pub(crate) text: String,
+    pub(crate) budget: Budget,
+}
 const STOP_FUEL: u64 = 20_000_000;
 pub(crate) const FUEL_SLICE: u64 = 100_000_000;
 /// The most bytes of a method's name, its arguments and a reply.
@@ -311,6 +330,8 @@ pub(crate) struct HostShared {
     /// The plugin folder it is kept in.
     pub store: Option<PathBuf>,
     pub plugins: Weak<Plugins>,
+    /// The app's capabilities it reaches the project and the app's commands through.
+    pub(crate) app: AppSide,
     registry: Mutex<Registry>,
     /// The events it subscribed to, as bits.
     events: AtomicU64,
@@ -340,13 +361,20 @@ pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl HostShared {
-    pub(crate) fn new(id: String, version: String, store: Option<PathBuf>, plugins: Weak<Plugins>) -> Arc<HostShared> {
+    pub(crate) fn new(
+        id: String,
+        version: String,
+        store: Option<PathBuf>,
+        plugins: Weak<Plugins>,
+        app: AppSide,
+    ) -> Arc<HostShared> {
         let kept = super::api::Kept::read(store.as_deref(), &id);
         Arc::new(HostShared {
             id,
             version,
             store,
             plugins,
+            app,
             registry: Mutex::new(Registry::default()),
             events: AtomicU64::new(0),
             queue: Mutex::new(Queue::default()),
@@ -460,7 +488,7 @@ impl HostShared {
     }
 
     /// The next message, waiting for one (a timer's, when it is due); none once it is to stop.
-    pub(crate) fn next_message(&self) -> Option<String> {
+    pub(crate) fn next_message(&self) -> Option<Work> {
         let mut queue = locked(&self.queue);
         loop {
             if self.stopping() {
@@ -473,10 +501,11 @@ impl HostShared {
                 if let Some(every) = timer.every {
                     queue.timers.push(Timer { due: now + every, ..timer });
                 }
-                return Some(json!({ "type": "timer", "timer": timer.id }).to_string());
+                let text = json!({ "type": "timer", "timer": timer.id }).to_string();
+                return Some(Work { text, budget: Budget::MESSAGE });
             }
             if let Some((_, text)) = queue.waiting.pop_front() {
-                return Some(text);
+                return Some(Work { text, budget: Budget::MESSAGE });
             }
             let wait = queue.timers.iter().map(|t| t.due.saturating_duration_since(now)).min();
             queue = match wait {
@@ -484,11 +513,6 @@ impl HostShared {
                 None => self.ready.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner),
             };
         }
-    }
-
-    /// The project open, if there is one.
-    pub(crate) fn session(&self) -> Option<Arc<crate::Shared>> {
-        self.plugins.upgrade()?.session()
     }
 
     /// The interface woken to read what it changed, if it changed anything.
@@ -508,94 +532,25 @@ pub(crate) struct HostState {
     /// The reply to its last call, until it takes it.
     reply: Vec<u8>,
     /// What it changes in the project goes into one step, from its first change in a message.
-    stepping: Option<Arc<crate::Shared>>,
-    /// How long this message waited for a stroke being drawn to end: not counted against its time.
-    waited: Duration,
+    step: Step,
 }
 
 impl HostState {
     /// A state for calling the API with no module around it.
     #[cfg(test)]
     pub(crate) fn bare(shared: Arc<HostShared>) -> HostState {
-        HostState {
-            limits: StoreLimitsBuilder::new().build(),
-            shared,
-            reply: Vec::new(),
-            stepping: None,
-            waited: Duration::ZERO,
-        }
+        HostState { limits: StoreLimitsBuilder::new().build(), shared, reply: Vec::new(), step: Step::default() }
     }
 
-    /// `f` run on the project open, as a change: its changes from now on one step with the rest of
-    /// this message's. A stroke being drawn ends as the pen lifts, never cut short by a plugin: the
-    /// first change waits for the pen (and that wait isn't counted against its time), and the pen
-    /// is looked at under the same hold of the session as the change. None with no project open.
-    pub(crate) fn change<T>(&mut self, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
-        if let Some(session) = &self.stepping {
-            let mut st = session.state.lock();
-            return Some(f(&mut st));
-        }
-        let session = self.shared.session()?;
-        let started = Instant::now();
-        loop {
-            {
-                let mut st = session.state.lock();
-                let waited_out = started.elapsed() >= MOST_PEN_WAIT || self.shared.stopping();
-                if !st.editor.stroking() || waited_out {
-                    st.editor.begin_plugin_step();
-                    let out = f(&mut st);
-                    drop(st);
-                    self.waited += started.elapsed();
-                    self.stepping = Some(session);
-                    return Some(out);
-                }
-            }
-            std::thread::sleep(Duration::from_millis(4));
-        }
-    }
-
-    /// `f` run on the session's state for what is no undo step (the colour, the tool, the brush's
-    /// size): no wait for the pen. None with no project open.
-    pub(crate) fn touch<T>(&mut self, f: impl FnOnce(&mut crate::State) -> T) -> Option<T> {
-        let session = match &self.stepping {
-            Some(s) => Arc::clone(s),
-            None => self.shared.session()?,
-        };
-        let mut st = session.state.lock();
-        let out = f(&mut st);
-        // its own change sets off no event
-        if let Some(plugins) = self.shared.plugins.upgrade() {
-            plugins.seen(&st);
-        }
-        drop(st);
-        session.wake.notify_all();
-        self.shared.mark_dirty();
-        Some(out)
-    }
-
-    /// `f` run on the project open, to read it. None with no project open.
-    pub(crate) fn read<T>(&self, f: impl FnOnce(&crate::State) -> T) -> Option<T> {
-        let session = match &self.stepping {
-            Some(s) => Arc::clone(s),
-            None => self.shared.session()?,
-        };
-        let st = session.state.lock();
-        Some(f(&st))
+    /// Who it is, and the step what it changes goes into.
+    pub(crate) fn parts(&mut self) -> (&HostShared, &mut Step) {
+        (&self.shared, &mut self.step)
     }
 
     /// The message's changes, if it made any, one undo step; the screen drawn again.
     pub(crate) fn end_step(&mut self) {
-        if let Some(session) = self.stepping.take() {
-            let mut st = session.state.lock();
-            st.editor.end_plugin_step(&self.shared.id);
-            if let Some(plugins) = self.shared.plugins.upgrade() {
-                // its own change sets off no event
-                plugins.seen(&st);
-            }
-            drop(st);
-            session.wake.notify_all();
-            self.shared.mark_dirty();
-        }
+        let artwork = Arc::clone(&self.shared.app.artwork);
+        artwork.end_step(&self.shared, &mut self.step);
     }
 }
 
@@ -638,7 +593,7 @@ fn long_call<P: WasmParams, R: WasmResults>(
                     return Err(Stop::Cancelled);
                 }
                 let need = paused.required_fuel();
-                if need > *left || *left == 0 || Instant::now() >= until + store.data().waited {
+                if need > *left || *left == 0 || Instant::now() >= until + store.data().step.waited {
                     return Err(Stop::TooSlow);
                 }
                 let give = (*left).min(FUEL_SLICE.max(need));
@@ -716,8 +671,8 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             if rect_count(w, h).is_none() {
                 return 0;
             }
-            let id = layer as u64;
-            let pixels = caller.data().read(|st| st.editor.plugin_read_pixels(id, x, y, w as u32, h as u32)).flatten();
+            let area = Area { x, y, w: w as u32, h: h as u32 };
+            let pixels = caller.data().shared.app.artwork.read_pixels(layer as u64, area);
             match pixels {
                 Some(pixels) => i32::from(write_bytes(&mut caller, to, &pixels)),
                 None => 0,
@@ -732,14 +687,15 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             let Some(part) = read_bytes(&caller, from, i32::try_from(count * 4).unwrap_or(-1), MOST_ARGS) else {
                 return 0;
             };
-            let id = layer as u64;
+            let (id, area) = (layer as u64, Area { x, y, w: w as u32, h: h as u32 });
             let state = caller.data_mut();
+            let artwork = Arc::clone(&state.shared.app.artwork);
             // a layer that can't take it is refused before the pen is waited for
-            if !state.read(|st| st.editor.plugin_can_write(id)).unwrap_or(false) {
+            if !artwork.can_write(id) {
                 return 0;
             }
-            let done = state.change(|st| st.editor.plugin_write_pixels(id, x, y, w as u32, h as u32, &part));
-            i32::from(done.unwrap_or(false))
+            let (shared, step) = state.parts();
+            i32::from(artwork.write_pixels(shared, step, id, area, &part))
         },
     )?;
     linker.func_wrap(
@@ -749,7 +705,7 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             if rect_count(w, h).is_none() {
                 return 0;
             }
-            let mask = caller.data().read(|st| st.editor.plugin_read_mask(x, y, w as u32, h as u32)).flatten();
+            let mask = caller.data().shared.app.artwork.read_mask(Area { x, y, w: w as u32, h: h as u32 });
             match mask {
                 Some(mask) => i32::from(write_bytes(&mut caller, to, &mask)),
                 None => 0,
@@ -764,8 +720,10 @@ fn link_1(linker: &mut Linker<HostState>) -> Result<(), wasmi::Error> {
             let Some(part) = read_bytes(&caller, from, i32::try_from(count).unwrap_or(-1), MOST_ARGS) else {
                 return 0;
             };
-            let done = caller.data_mut().change(|st| st.editor.plugin_write_mask(x, y, w as u32, h as u32, &part));
-            i32::from(done.unwrap_or(false))
+            let state = caller.data_mut();
+            let artwork = Arc::clone(&state.shared.app.artwork);
+            let (shared, step) = state.parts();
+            i32::from(artwork.write_mask(shared, step, Area { x, y, w: w as u32, h: h as u32 }, &part))
         },
     )?;
     linker.func_wrap(INTERFACE_1, "log", |caller: Caller<'_, HostState>, level: i32, at: i32, len: i32| {
@@ -795,10 +753,7 @@ impl Running {
             .tables(1)
             .trap_on_grow_failure(true)
             .build();
-        let mut store = Store::new(
-            &engine,
-            HostState { limits, shared, reply: Vec::new(), stepping: None, waited: Duration::ZERO },
-        );
+        let mut store = Store::new(&engine, HostState { limits, shared, reply: Vec::new(), step: Step::default() });
         store.limiter(|state| &mut state.limits);
         store.set_fuel(START_FUEL).map_err(|_| Stop::Damaged)?;
         let mut linker = Linker::new(&engine);
@@ -821,12 +776,13 @@ impl Running {
         Ok(running)
     }
 
-    /// `text` told to it, as a message: the steps it took.
-    pub(crate) fn deliver(&mut self, text: &str) -> Result<u64, Stop> {
+    /// `work` told to it, as a message, within its budget: the steps it took.
+    pub(crate) fn deliver(&mut self, work: &Work) -> Result<u64, Stop> {
+        let text = &work.text;
         let len = i32::try_from(text.len()).map_err(|_| Stop::Nonsense)?;
-        let mut left = MESSAGE_FUEL;
-        let until = Instant::now() + MOST_MESSAGE_TIME;
-        self.store.data_mut().waited = Duration::ZERO;
+        let mut left = work.budget.fuel;
+        let until = Instant::now() + work.budget.time;
+        self.store.data_mut().step.waited = Duration::ZERO;
         let answer = (|| {
             let at = long_call(&mut self.store, &self.calls.alloc, len, &mut left, until)?;
             let at = usize::try_from(at).map_err(|_| Stop::Nonsense)?;
@@ -835,7 +791,7 @@ impl Running {
         })();
         // what it changed in the project is one step, however it ended
         self.store.data_mut().end_step();
-        answer.map(|_| MESSAGE_FUEL.saturating_sub(left))
+        answer.map(|_| work.budget.fuel.saturating_sub(left))
     }
 
     /// Told it is being turned off, briefly.
@@ -858,8 +814,8 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
             let mut running = guarded(|| Running::start(&bytes, Arc::clone(&shared)))?;
             log::info!("plugin {} started in {} ms", shared.id, started.elapsed().as_millis());
             shared.wake_if_dirty();
-            while let Some(text) = shared.next_message() {
-                let used = guarded(|| running.deliver(&text))?;
+            while let Some(work) = shared.next_message() {
+                let used = guarded(|| running.deliver(&work))?;
                 shared.handled.fetch_add(1, Ordering::Relaxed);
                 shared.fuel_used.fetch_add(used, Ordering::Relaxed);
                 shared.wake_if_dirty();
@@ -881,6 +837,7 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::super::artwork::ToonApp;
     use super::*;
 
     /// A module of `tooncraft@1` in the text format: `body` inside it, after what every plugin
@@ -968,15 +925,16 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_latest_of_a_coalescing_event_waits_and_the_queue_has_an_end() {
-        let shared = HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new());
+        let shared =
+            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
         shared.set_events(PluginEvent::ColourChange.bit() | PluginEvent::StrokeEnd.bit());
         shared.post_event(PluginEvent::ColourChange, &json!({ "rgb": 1 }));
         shared.post_event(PluginEvent::ColourChange, &json!({ "rgb": 2 }));
         shared.post_event(PluginEvent::StrokeEnd, &json!({}));
         shared.post_event(PluginEvent::ToolChange, &json!({ "tool": "brush" }));
-        let first: Value = serde_json::from_str(&shared.next_message().unwrap()).unwrap();
+        let first: Value = serde_json::from_str(&shared.next_message().unwrap().text).unwrap();
         assert_eq!(first, json!({ "type": "event", "event": "colour.change", "rgb": 2 }));
-        let second: Value = serde_json::from_str(&shared.next_message().unwrap()).unwrap();
+        let second: Value = serde_json::from_str(&shared.next_message().unwrap().text).unwrap();
         assert_eq!(second["event"], "stroke.end");
         // events past the most waiting push the oldest event out, never a command
         shared.post(json!({ "type": "command", "command": "jane.test:a" }));
@@ -984,7 +942,7 @@ pub(crate) mod tests {
             shared.post_event(PluginEvent::StrokeEnd, &json!({}));
         }
         assert_eq!(shared.waiting(), MOST_WAITING);
-        let first: Value = serde_json::from_str(&shared.next_message().unwrap()).unwrap();
+        let first: Value = serde_json::from_str(&shared.next_message().unwrap().text).unwrap();
         assert_eq!(first["type"], "command");
         shared.stop();
         assert!(shared.next_message().is_none());
@@ -992,16 +950,37 @@ pub(crate) mod tests {
 
     #[test]
     fn a_timer_comes_when_it_is_due_and_again_if_it_repeats() {
-        let shared = HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new());
+        let shared =
+            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
         let once = shared.set_timer(Duration::from_millis(30), None);
         let every = shared.set_timer(Duration::from_millis(10), Some(Duration::from_millis(15)));
         let started = Instant::now();
         let timers: Vec<u64> = (0..3)
-            .map(|_| serde_json::from_str::<Value>(&shared.next_message().unwrap()).unwrap()["timer"].as_u64().unwrap())
+            .map(|_| {
+                serde_json::from_str::<Value>(&shared.next_message().unwrap().text).unwrap()["timer"].as_u64().unwrap()
+            })
             .collect();
         assert!(started.elapsed() >= Duration::from_millis(25), "{:?}", started.elapsed());
         assert_eq!(timers.iter().filter(|t| **t == once).count(), 1);
         assert_eq!(timers.iter().filter(|t| **t == every).count(), 2);
         assert!(shared.cancel_timer(every) && !shared.cancel_timer(once));
+    }
+
+    #[test]
+    fn a_piece_of_work_is_held_to_its_own_budget() {
+        let spins = r#"(func (export "tooncraft_start") (result i32) i32.const 0)
+            (func (export "tooncraft_message") (param i32 i32) (result i32) (loop $l (br $l)) i32.const 0)"#;
+        let shared =
+            HostShared::new("jane.test".into(), "1.0.0".into(), None, Weak::new(), ToonApp::new(Weak::new()).side());
+        let mut running = Running::start(&module(spins), shared).unwrap();
+        // a budget of its own: a tenth of a message's time, a tenth of a slice of steps
+        let budget = Budget { fuel: FUEL_SLICE / 10, time: MOST_MESSAGE_TIME / 10 };
+        let started = Instant::now();
+        let ended = running.deliver(&Work { text: "{}".into(), budget });
+        let took = started.elapsed();
+        assert_eq!(ended.unwrap_err(), Stop::TooSlow);
+        println!("a runaway loop given {} steps stopped in {} ms", budget.fuel, took.as_millis());
+        assert!(took < budget.time + Duration::from_secs(1), "{took:?}");
+        assert_eq!(Budget::MESSAGE, Budget { fuel: MESSAGE_FUEL, time: MOST_MESSAGE_TIME });
     }
 }

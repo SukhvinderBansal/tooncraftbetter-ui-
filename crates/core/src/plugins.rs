@@ -17,7 +17,9 @@
 //!   and from then on are like any imported plugin (removed, they stay removed).
 
 mod api;
+mod artwork;
 mod bundled;
+mod caps;
 pub(crate) mod commands;
 mod host;
 mod package;
@@ -34,7 +36,7 @@ use serde_json::{Value, json};
 
 pub use commands::CommandInfo;
 use host::{HostShared, PluginEvent, Stop};
-pub use panel::{PanelRow, PluginPanel};
+pub use panel::{PanelBody, PanelRow, PluginPanel};
 
 use crate::keys::{KeyCombo, Shortcut};
 
@@ -298,8 +300,10 @@ pub struct Plugins {
     stopped: Mutex<Vec<(String, Stop)>>,
     /// The events any plugin running listens for.
     listening: AtomicU64,
-    /// The session plugins work on.
-    session: Mutex<Weak<crate::Shared>>,
+    /// ToonCraft's side (the session plugins work on), and its capabilities as each plugin's host
+    /// is handed them.
+    app: Arc<artwork::ToonApp>,
+    side: caps::AppSide,
     /// The app's commands plugins ran that only the interface can do, for its next turn.
     commands_queue: Mutex<Vec<Shortcut>>,
     platform: Mutex<Option<Arc<dyn PluginPlatform>>>,
@@ -383,24 +387,29 @@ impl Plugins {
         let live = store.as_deref().map(|s| read_lines(&s.join(LIVE_FILE))).unwrap_or_default();
         let bundled_ids =
             bundled.iter().filter_map(|(_, b)| package::read_package(b).ok().map(|p| p.manifest.id)).collect();
-        let plugins = Arc::new_cyclic(|me| Plugins {
-            list: Mutex::new(Listed::default()),
-            store,
-            bundled: bundled.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect(),
-            bundled_ids,
-            hosts: Mutex::new(Vec::new()),
-            stopped: Mutex::new(Vec::new()),
-            listening: AtomicU64::new(0),
-            session: Mutex::new(Weak::new()),
-            commands_queue: Mutex::new(Vec::new()),
-            platform: Mutex::new(None),
-            panel: Mutex::new(None),
-            restricted: AtomicBool::new(restricted.unwrap_or(true)),
-            safe: Mutex::new(SafeMode::default()),
-            watched: Mutex::new(Watched::default()),
-            generation: AtomicU64::new(1),
-            look_cache: Mutex::new((0, PluginLook::default())),
-            me: me.clone(),
+        let plugins = Arc::new_cyclic(|me| {
+            let app = artwork::ToonApp::new(me.clone());
+            let side = app.side();
+            Plugins {
+                list: Mutex::new(Listed::default()),
+                store,
+                bundled: bundled.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect(),
+                bundled_ids,
+                hosts: Mutex::new(Vec::new()),
+                stopped: Mutex::new(Vec::new()),
+                listening: AtomicU64::new(0),
+                app,
+                side,
+                commands_queue: Mutex::new(Vec::new()),
+                platform: Mutex::new(None),
+                panel: Mutex::new(None),
+                restricted: AtomicBool::new(restricted.unwrap_or(true)),
+                safe: Mutex::new(SafeMode::default()),
+                watched: Mutex::new(Watched::default()),
+                generation: AtomicU64::new(1),
+                look_cache: Mutex::new((0, PluginLook::default())),
+                me: me.clone(),
+            }
         });
         plugins.read_store();
         plugins.add_bundled();
@@ -569,7 +578,7 @@ impl Plugins {
         };
         p.problem = None;
         drop(list);
-        let shared = HostShared::new(id.to_owned(), version, self.store.clone(), self.me.clone());
+        let shared = HostShared::new(id.to_owned(), version, self.store.clone(), self.me.clone(), self.side.clone());
         lock(&self.hosts).push(Arc::clone(&shared));
         let (me, host) = (self.me.clone(), Arc::clone(&shared));
         let ended = Box::new(move |stop: Option<Stop>| {
@@ -637,11 +646,6 @@ impl Plugins {
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The session plugins work on.
-    pub(crate) fn session(&self) -> Option<Arc<crate::Shared>> {
-        lock(&self.session).upgrade()
-    }
-
     /// The app woken to read what plugins changed.
     pub(crate) fn wake(&self) {
         self.bump();
@@ -657,10 +661,7 @@ impl Plugins {
 
     /// A short notice over the canvas, as the app's own.
     pub(crate) fn say(&self, words: &str) {
-        if let Some(session) = self.session() {
-            session.state.lock().editor.plugin_notice(words.to_owned());
-            session.wake.notify_all();
-        }
+        self.side.artwork.notice(words);
     }
 
     /// One of the app's commands only the interface can do, for its next turn.
@@ -1178,14 +1179,7 @@ impl Plugins {
             Some((h, command))
         });
         let Some((host, command)) = found else { return false };
-        let context = self.session().map_or(Value::Null, |s| {
-            let st = s.state.lock();
-            let e = &st.editor;
-            let row = e.clip().and_then(|c| c.layers.get(e.selected_layer())).map(|r| r.id);
-            let drawing = e.current_drawing().map(|d| d.id);
-            let layer = e.current_drawing().and_then(|d| d.layers.get(e.selected_drawing_layer())).map(|l| l.id);
-            json!({ "row": row, "drawing": drawing, "layer": layer, "frame": e.frame() })
-        });
+        let context = self.side.artwork.context();
         let ran = if command.contains(':') {
             self.run_plugin_command(&command, context)
         } else {
@@ -1297,7 +1291,7 @@ impl Plugins {
             host::ShownPanel {
                 id: filter.id.clone(),
                 keys,
-                shows: PluginPanel { title: filter.label.clone(), rows },
+                shows: PluginPanel::of_rows(filter.label.clone(), rows),
                 filter: Some(key),
             }
         };
@@ -1315,7 +1309,7 @@ impl Plugins {
 
     /// Every command there is to run: the app's, then those of the plugins running.
     pub fn commands(&self) -> Vec<CommandInfo> {
-        let mut listed = commands::app_commands();
+        let mut listed = self.side.commands.list();
         for host in self.hosts() {
             let registry = host.registry();
             listed.extend(registry.commands.iter().map(|c| CommandInfo {
@@ -1343,19 +1337,10 @@ impl Plugins {
         if name.contains(':') {
             return self.run_plugin_command(&name, args);
         }
-        let Ok(command) = commands::resolve(&name, &args) else { return false };
-        if let commands::AppCommand::Shortcut(s) = command
-            && commands::interface_only(s)
-        {
-            self.queue_command(s);
-            self.wake();
-            return true;
+        match self.side.commands.run(None, &name, &args) {
+            Ok(answer) => answer.get("done").and_then(Value::as_bool).unwrap_or(true),
+            Err(_) => false,
         }
-        let Some(session) = self.session() else { return false };
-        let now = session.now();
-        let done = commands::run(&mut session.state.lock(), command, now);
-        session.wake.notify_all();
-        done
     }
 
     /// The interface's colours as plugins set them.
@@ -1557,7 +1542,7 @@ impl Plugins {
         let keys: Vec<Option<String>> = host.registry().panel.as_ref().map(|p| p.keys.clone()).unwrap_or_default();
         let mut values = serde_json::Map::new();
         let mut frame = false;
-        for (row, key) in shows.rows.iter().zip(&keys) {
+        for (row, key) in shows.rows().iter().zip(&keys) {
             let Some(key) = key else { continue };
             if key == FILTER_TARGET {
                 frame = matches!(row, PanelRow::Choice { chosen: 1, .. });
@@ -1567,7 +1552,7 @@ impl Plugins {
                 values.insert(key.clone(), v);
             }
         }
-        let layers = self.session().map(|s| s.state.lock().editor.plugin_filter_layers(frame)).unwrap_or_default();
+        let layers = self.side.artwork.filter_layers(frame);
         let id = filter.rsplit('.').next().unwrap_or_default();
         host.post(json!({ "type": "filter", "filter": id, "values": values, "layers": layers, "frame": frame }));
         // applied, its panel closes
@@ -1577,7 +1562,7 @@ impl Plugins {
 
     /// The plugins hand over to the session `shared`: what they read and change.
     pub(crate) fn take_session(&self, shared: &Arc<crate::Shared>) {
-        *lock(&self.session) = Arc::downgrade(shared);
+        self.app.take_session(shared);
         self.seen(&shared.state.lock());
     }
 }

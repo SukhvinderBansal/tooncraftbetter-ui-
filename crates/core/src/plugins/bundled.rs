@@ -121,6 +121,17 @@ mod tests {
             });
             assert!(ready, "{} put nothing in the app", p.id);
         }
+        // each start ends with what it puts in the app all there (a loaded machine starts them slowly)
+        let has = |end: &str, adds: &str| {
+            plugins.plugins().iter().any(|p| p.id.ends_with(end) && p.adds.iter().any(|a| a == adds))
+        };
+        for (end, adds) in [
+            ("interface-look", "the interface's colours"),
+            ("keyboard-shortcuts", "8 keys"),
+            ("colour-tools", "3 filters"),
+        ] {
+            assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || has(end, adds)), "{end}: {adds}");
+        }
         let cards = plugins.plugins();
         let card = |end: &str| cards.iter().find(|p| p.id.ends_with(end)).unwrap().clone();
         assert_eq!(card("interface-look").settings.len(), 4);
@@ -177,6 +188,7 @@ mod tests {
                 package.manifest.version.clone(),
                 None,
                 std::sync::Weak::new(),
+                crate::plugins::artwork::ToonApp::new(std::sync::Weak::new()).side(),
             );
             let started = Instant::now();
             let running = host::Running::start(code, Arc::clone(&shared));

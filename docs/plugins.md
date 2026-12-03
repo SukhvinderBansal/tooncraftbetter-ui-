@@ -193,7 +193,7 @@ every method.
 
 | Method | |
 |---|---|
-| `app.info` | `{ "version", "api": [1], "platform" }` |
+| `app.info` | `{ "app": "tooncraft", "version", "api": [1], "platform" }` |
 | `document.info` | `{ "open", "width", "height", "fps", "frame", "frames", "scene", "scenes", "revision" }`; `open` is false with no project. |
 | `rows.list` | The open scene's rows, top first: `{ "id", "name", "kind", "visible", "locked", "opacity", "alpha_lock", "onion_skin", "depth", "current", "drawings" }`; `kind` is `animation`, `group`, `camera`, `sound`, `video` or `transform`. |
 | `rows.add { name? }` | A new animation row above the selected one, selected: `{ "id" }`. |

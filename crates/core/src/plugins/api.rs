@@ -11,10 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use tooncraft_engine::colour::Rgba;
-use tooncraft_engine::project::{AnimationLayer, DrawingLayer};
 
-use super::commands::{self, AppCommand, CommandRefused};
 use super::host::{
     BrushEngine, Filter, HostShared, HostState, KeyBinding, MenuItem, OwnCommand, PluginEvent, ShownPanel,
 };
@@ -30,7 +27,7 @@ pub(crate) struct ApiError {
 }
 
 impl ApiError {
-    fn new(code: &'static str, message: impl Into<String>) -> ApiError {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> ApiError {
         ApiError { code, message: message.into() }
     }
 
@@ -42,15 +39,15 @@ impl ApiError {
         ApiError::new("too_big", "the reply is too big")
     }
 
-    fn no_document() -> ApiError {
+    pub(crate) fn no_document() -> ApiError {
         ApiError::new("no_document", "no project is open")
     }
 
-    fn not_found(what: impl Into<String>) -> ApiError {
+    pub(crate) fn not_found(what: impl Into<String>) -> ApiError {
         ApiError::new("not_found", what)
     }
 
-    fn refused(what: impl Into<String>) -> ApiError {
+    pub(crate) fn refused(what: impl Into<String>) -> ApiError {
         ApiError::new("refused", what)
     }
 
@@ -58,12 +55,16 @@ impl ApiError {
         ApiError::new("unsupported", what)
     }
 
+    pub(crate) fn unknown_method(method: &str) -> ApiError {
+        ApiError::new("unknown_method", format!("this app has no method `{method}`"))
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         json!({ "error": self.code, "message": self.message })
     }
 }
 
-type Answer = Result<Value, ApiError>;
+pub(crate) type Answer = Result<Value, ApiError>;
 
 /// What a plugin stores and its settings' values, kept whole in `storage.json` beside its versions.
 #[derive(Debug, Default)]
@@ -75,7 +76,7 @@ pub(crate) struct Kept {
 /// The most bytes of all a plugin stores.
 pub(crate) const MOST_KEPT: usize = 1 << 20;
 /// The most bytes of a file a plugin reads or writes through the API, and of a request's body.
-const MOST_FILE: usize = 32 << 20;
+pub(crate) const MOST_FILE: usize = 32 << 20;
 /// The most files a folder of a plugin's lists.
 const MOST_LISTED: usize = 10_000;
 /// The shortest time a timer waits.
@@ -121,23 +122,23 @@ impl Kept {
 
 // ---- arguments
 
-fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
+pub(crate) fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a Value> {
     args.get(name).filter(|v| !v.is_null())
 }
 
-fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, ApiError> {
+pub(crate) fn text<'a>(args: &'a Value, name: &str) -> Result<&'a str, ApiError> {
     arg(args, name).and_then(Value::as_str).ok_or_else(|| ApiError::bad(format!("`{name}` must be text")))
 }
 
-fn opt_text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, ApiError> {
+pub(crate) fn opt_text<'a>(args: &'a Value, name: &str) -> Result<Option<&'a str>, ApiError> {
     arg(args, name).map(|v| v.as_str().ok_or_else(|| ApiError::bad(format!("`{name}` must be text")))).transpose()
 }
 
-fn number(args: &Value, name: &str) -> Result<f64, ApiError> {
+pub(crate) fn number(args: &Value, name: &str) -> Result<f64, ApiError> {
     opt_number(args, name)?.ok_or_else(|| ApiError::bad(format!("`{name}` must be a number")))
 }
 
-fn opt_number(args: &Value, name: &str) -> Result<Option<f64>, ApiError> {
+pub(crate) fn opt_number(args: &Value, name: &str) -> Result<Option<f64>, ApiError> {
     arg(args, name)
         .map(|v| {
             v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ApiError::bad(format!("`{name}` must be a number")))
@@ -145,28 +146,28 @@ fn opt_number(args: &Value, name: &str) -> Result<Option<f64>, ApiError> {
         .transpose()
 }
 
-fn whole(args: &Value, name: &str) -> Result<u64, ApiError> {
+pub(crate) fn whole(args: &Value, name: &str) -> Result<u64, ApiError> {
     arg(args, name).and_then(Value::as_u64).ok_or_else(|| ApiError::bad(format!("`{name}` must be a whole number")))
 }
 
-fn opt_whole(args: &Value, name: &str) -> Result<Option<u64>, ApiError> {
+pub(crate) fn opt_whole(args: &Value, name: &str) -> Result<Option<u64>, ApiError> {
     arg(args, name)
         .map(|v| v.as_u64().ok_or_else(|| ApiError::bad(format!("`{name}` must be a whole number"))))
         .transpose()
 }
 
-fn flag(args: &Value, name: &str) -> Result<Option<bool>, ApiError> {
+pub(crate) fn flag(args: &Value, name: &str) -> Result<Option<bool>, ApiError> {
     arg(args, name)
         .map(|v| v.as_bool().ok_or_else(|| ApiError::bad(format!("`{name}` must be true or false"))))
         .transpose()
 }
 
 /// Words fit to show: some, at most `most` characters, nothing hidden or reordering.
-fn plain(words: &str, most: usize) -> bool {
+pub(crate) fn plain(words: &str, most: usize) -> bool {
     !words.trim().is_empty() && shows_plainly(words, most)
 }
 
-fn labelled(args: &Value, name: &str, most: usize) -> Result<String, ApiError> {
+pub(crate) fn labelled(args: &Value, name: &str, most: usize) -> Result<String, ApiError> {
     let words = text(args, name)?;
     plain(words, most).then(|| words.to_owned()).ok_or_else(|| ApiError::bad(format!("`{name}` isn't plain words")))
 }
@@ -223,8 +224,15 @@ pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
 
 /// Runs `method` with `args` for the plugin `state` is.
 pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
+    // the methods on the project, answered by the app's side
+    let app = state.shared.app.clone();
+    let (shared, step) = state.parts();
+    if let Some(answer) = app.call(shared, step, method, &args) {
+        return answer;
+    }
     match method {
         "app.info" => Ok(json!({
+            "app": package::APP_ID,
             "version": package::APP_VERSION,
             "api": [package::API],
             "platform": std::env::consts::OS,
@@ -232,110 +240,6 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         "commands.list" => commands_list(state),
         "commands.run" => commands_run(state, &args),
         "commands.register" => commands_register(state, &args),
-        "document.info" => document_info(state),
-        "rows.list" => rows_list(state),
-        "rows.add" => rows_add(state, &args),
-        "rows.select" => with_row(state, &args, |e, i, _| {
-            e.select_layer(i);
-            true
-        }),
-        "rows.delete" => with_row(state, &args, |e, i, _| e.delete_layer(i)),
-        "rows.set" => rows_set(state, &args),
-        "drawings.list" => drawings_list(state, &args),
-        "drawings.add" => {
-            let added = state.change(|st| st.editor.add_drawing()).ok_or_else(ApiError::no_document)?;
-            if !added {
-                return Err(ApiError::refused("a drawing can't go on the selected row"));
-            }
-            let id = state.read(|st| st.editor.current_drawing().map(|d| d.id)).flatten();
-            Ok(json!({ "id": id }))
-        }
-        "layers.list" => layers_list(state, &args),
-        "layers.add" => layers_add(state, &args),
-        "layers.select" => {
-            let id = whole(&args, "id")?;
-            let done = state.change(|st| st.editor.plugin_select_layer(id)).ok_or_else(ApiError::no_document)?;
-            if done { Ok(json!({})) } else { Err(ApiError::not_found("no such layer")) }
-        }
-        "layers.delete" => with_current_layer(state, &args, |e, i| e.delete_drawing_layer(i)),
-        "layers.duplicate" => {
-            with_current_layer(state, &args, |e, i| e.duplicate_drawing_layer(i))?;
-            let id = state
-                .read(|st| {
-                    st.editor
-                        .current_drawing()
-                        .and_then(|d| d.layers.get(st.editor.selected_drawing_layer()))
-                        .map(|l| l.id)
-                })
-                .flatten();
-            Ok(json!({ "id": id }))
-        }
-        "layers.set" => layers_set(state, &args),
-        "selection.get" => {
-            let bounds = state.read(|st| st.editor.plugin_selection_bounds()).ok_or_else(ApiError::no_document)?;
-            Ok(json!({ "active": bounds.is_some(), "bounds": bounds }))
-        }
-        "selection.set_rect" => {
-            let (x, y, w, h) = (number(&args, "x")?, number(&args, "y")?, number(&args, "w")?, number(&args, "h")?);
-            if w <= 0.0 || h <= 0.0 {
-                return Err(ApiError::bad("a rectangle has a width and a height"));
-            }
-            let ellipse = flag(&args, "ellipse")?.unwrap_or(false);
-            let rect = [x as f32, y as f32, (x + w) as f32, (y + h) as f32];
-            state.change(|st| st.editor.plugin_select(rect, ellipse)).ok_or_else(ApiError::no_document)?;
-            Ok(json!({}))
-        }
-        "selection.clear" => {
-            state.change(|st| st.editor.plugin_select_none()).ok_or_else(ApiError::no_document)?;
-            Ok(json!({}))
-        }
-        "selection.invert" => {
-            state.change(|st| st.editor.plugin_select_invert()).ok_or_else(ApiError::no_document)?;
-            Ok(json!({}))
-        }
-        "brush.get" => {
-            let got = state.read(|st| {
-                let e = &st.editor;
-                json!({ "size": e.brush_size_px(), "strength": e.brush_strength(), "tool": commands::tool_label(e.tool()) })
-            });
-            got.ok_or_else(ApiError::no_document)
-        }
-        "brush.set" => {
-            let (size, strength) = (opt_number(&args, "size")?, opt_number(&args, "strength")?);
-            state
-                .touch(|st| {
-                    if let Some(size) = size {
-                        st.editor.set_brush_size_px(size.clamp(1.0, 10_000.0) as f32);
-                    }
-                    if let Some(strength) = strength {
-                        st.editor.set_brush_strength(strength.clamp(0.0, 1.0) as f32);
-                    }
-                })
-                .ok_or_else(ApiError::no_document)?;
-            Ok(json!({}))
-        }
-        "colour.get" => {
-            let rgb = state.read(|st| st.editor.colour().rgb_hex()).ok_or_else(ApiError::no_document)?;
-            Ok(json!({ "rgb": rgb }))
-        }
-        "colour.set" => {
-            let rgb = whole(&args, "rgb")
-                .ok()
-                .filter(|&rgb| rgb <= 0xFF_FFFF)
-                .ok_or_else(|| ApiError::bad("`rgb` is 0xRRGGBB"))?;
-            state.touch(|st| st.editor.set_colour(Rgba::from_rgb_hex(rgb as u32))).ok_or_else(ApiError::no_document)?;
-            Ok(json!({}))
-        }
-        "tool.get" => {
-            let tool = state.read(|st| commands::tool_label(st.editor.tool())).ok_or_else(ApiError::no_document)?;
-            Ok(json!({ "tool": tool }))
-        }
-        "tool.set" => {
-            let name = text(&args, "tool")?;
-            let tool = commands::tool_named(name).ok_or_else(|| ApiError::bad(format!("no tool `{name}`")))?;
-            let picked = state.touch(|st| st.editor.pick_tool(tool)).ok_or_else(ApiError::no_document)?;
-            Ok(json!({ "done": picked }))
-        }
         "ui.menu_item" => ui_menu_item(state, &args),
         "ui.remove_menu_item" => {
             let key = format!("{}.{}", state.shared.id, text(&args, "id")?);
@@ -462,7 +366,6 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             mark(state);
             Ok(json!({ "removed": removed }))
         }
-        "brushes.import" => brushes_import(state, &args),
         "brushes.engine" => brushes_engine(state, &args),
         "keys.bind" => keys_bind(state, &args),
         "keys.unbind" => {
@@ -488,41 +391,17 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
                 .collect();
             Ok(Value::Array(listed))
         }
-        _ => Err(ApiError::new("unknown_method", format!("this app has no method `{method}`"))),
+        _ => Err(ApiError::unknown_method(method)),
     }
 }
 
-/// Every method the app answers (held to the WIT by a test).
+/// The methods the host answers itself, the project's aside (held to the WIT by a test).
 #[cfg(test)]
-pub(crate) const METHODS: &[&str] = &[
+pub(crate) const HOST_METHODS: &[&str] = &[
     "app.info",
     "commands.list",
     "commands.run",
     "commands.register",
-    "document.info",
-    "rows.list",
-    "rows.add",
-    "rows.select",
-    "rows.delete",
-    "rows.set",
-    "drawings.list",
-    "drawings.add",
-    "layers.list",
-    "layers.add",
-    "layers.select",
-    "layers.delete",
-    "layers.duplicate",
-    "layers.set",
-    "selection.get",
-    "selection.set_rect",
-    "selection.clear",
-    "selection.invert",
-    "brush.get",
-    "brush.set",
-    "colour.get",
-    "colour.set",
-    "tool.get",
-    "tool.set",
     "ui.menu_item",
     "ui.remove_menu_item",
     "ui.show_panel",
@@ -549,7 +428,6 @@ pub(crate) const METHODS: &[&str] = &[
     "http.request",
     "filters.register",
     "filters.unregister",
-    "brushes.import",
     "brushes.engine",
     "keys.bind",
     "keys.unbind",
@@ -562,33 +440,13 @@ fn mark(state: &HostState) {
 }
 
 fn commands_list(state: &HostState) -> Answer {
-    let listed = state.shared.plugins.upgrade().map(|p| p.commands()).unwrap_or_else(commands::app_commands);
+    let listed =
+        state.shared.plugins.upgrade().map(|p| p.commands()).unwrap_or_else(|| state.shared.app.commands.list());
     let listed: Vec<Value> = listed
         .into_iter()
         .map(|c| json!({ "name": c.name, "label": c.label, "group": c.group, "args": c.args }))
         .collect();
     Ok(Value::Array(listed))
-}
-
-/// The app's command `name` with `args`: done now when the core does it (one step with the rest of
-/// the message), queued for the interface when only it can.
-pub(crate) fn run_app_command(state: &mut HostState, name: &str, args: &Value) -> Answer {
-    let command = commands::resolve(name, args).map_err(|why| match why {
-        CommandRefused::Unknown => ApiError::not_found(format!("no command `{name}`")),
-        CommandRefused::BadArguments => ApiError::bad(format!("`{name}` was given arguments it can't take")),
-    })?;
-    if let AppCommand::Shortcut(s) = command
-        && commands::interface_only(s)
-    {
-        let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
-        plugins.queue_command(s);
-        mark(state);
-        return Ok(json!({ "queued": true }));
-    }
-    let now = state.shared.plugins.upgrade().and_then(|p| p.session()).map_or(0.0, |s| s.now());
-    let done = state.change(|st| commands::run(st, command, now)).ok_or_else(ApiError::no_document)?;
-    mark(state);
-    Ok(json!({ "done": done }))
 }
 
 fn commands_run(state: &mut HostState, args: &Value) -> Answer {
@@ -602,7 +460,9 @@ fn commands_run(state: &mut HostState, args: &Value) -> Answer {
             Err(ApiError::not_found(format!("no plugin that's on has the command `{name}`")))
         };
     }
-    run_app_command(state, name, &given)
+    let app = state.shared.app.clone();
+    let (shared, step) = state.parts();
+    app.commands.run(Some((shared, step)), name, &given)
 }
 
 fn commands_register(state: &HostState, args: &Value) -> Answer {
@@ -629,301 +489,6 @@ fn commands_register(state: &HostState, args: &Value) -> Answer {
     Ok(json!({ "name": full }))
 }
 
-fn document_info(state: &HostState) -> Answer {
-    let info = state.read(|st| {
-        let e = &st.editor;
-        let (width, height) = e.canvas_size();
-        let clip = e.clip();
-        json!({
-            "open": true,
-            "width": width,
-            "height": height,
-            "fps": clip.map_or(24, |c| c.fps),
-            "frame": e.frame(),
-            "frames": clip.map_or(1, |c| c.length()),
-            "scene": e.scene_index(),
-            "scenes": e.project.scenes.len(),
-            "revision": e.revision(),
-        })
-    });
-    Ok(info.unwrap_or_else(|| json!({ "open": false })))
-}
-
-fn row_kind(r: &AnimationLayer) -> &'static str {
-    if r.is_group() {
-        "group"
-    } else if r.is_camera() {
-        "camera"
-    } else if r.sound {
-        "sound"
-    } else if r.is_video() {
-        "video"
-    } else if !r.holds_drawings() {
-        "transform"
-    } else {
-        "animation"
-    }
-}
-
-fn layer_kind(l: &DrawingLayer) -> &'static str {
-    if l.is_group() {
-        "group"
-    } else if l.is_symbol() {
-        "symbol"
-    } else if l.is_path() {
-        "path"
-    } else if l.is_text() {
-        "text"
-    } else if l.is_vector() {
-        "vector"
-    } else if l.is_pixel() {
-        "pixel"
-    } else {
-        "other"
-    }
-}
-
-fn rows_list(state: &HostState) -> Answer {
-    let rows = state.read(|st| {
-        let e = &st.editor;
-        let Some(clip) = e.clip() else { return Vec::new() };
-        clip.layers
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                json!({
-                    "id": r.id, "name": r.name, "kind": row_kind(r), "visible": r.visible, "locked": r.locked,
-                    "opacity": r.opacity, "alpha_lock": r.alpha_lock, "onion_skin": r.onion_skin,
-                    "depth": r.depth, "current": i == e.selected_layer(), "drawings": r.drawings.len(),
-                })
-            })
-            .collect::<Vec<_>>()
-    });
-    rows.map(Value::Array).ok_or_else(ApiError::no_document)
-}
-
-fn new_name(args: &Value) -> Result<Option<String>, ApiError> {
-    match opt_text(args, "name")? {
-        Some(name) if plain(name, 200) => Ok(Some(name.trim().to_owned())),
-        Some(_) => Err(ApiError::bad("`name` isn't plain words")),
-        None => Ok(None),
-    }
-}
-
-fn rows_add(state: &mut HostState, args: &Value) -> Answer {
-    let name = new_name(args)?;
-    let id = state
-        .change(|st| {
-            let e = &mut st.editor;
-            if !e.add_layer() {
-                return None;
-            }
-            let at = e.selected_layer();
-            if let Some(name) = &name {
-                e.rename_layer(at, name);
-            }
-            e.clip().and_then(|c| c.layers.get(at)).map(|r| r.id)
-        })
-        .ok_or_else(ApiError::no_document)?;
-    id.map(|id| json!({ "id": id })).ok_or_else(|| ApiError::refused("a row can't be added here"))
-}
-
-/// `change` made to row `args.id` (the editor, its place, its id): whether it did.
-fn with_row(
-    state: &mut HostState,
-    args: &Value,
-    change: impl FnOnce(&mut crate::editor::Editor, usize, u64) -> bool,
-) -> Answer {
-    let id = whole(args, "id")?;
-    let found = state.read(|st| st.editor.row_index(id)).ok_or_else(ApiError::no_document)?;
-    if found.is_none() {
-        return Err(ApiError::not_found("no such row"));
-    }
-    let done = state
-        .change(|st| st.editor.row_index(id).is_some_and(|i| change(&mut st.editor, i, id)))
-        .ok_or_else(ApiError::no_document)?;
-    Ok(json!({ "done": done }))
-}
-
-fn rows_set(state: &mut HostState, args: &Value) -> Answer {
-    let id = whole(args, "id")?;
-    let name = new_name(args)?;
-    let opacity = opt_number(args, "opacity")?.map(|o| o.clamp(0.0, 1.0) as f32);
-    let (visible, locked, onion, alpha) =
-        (flag(args, "visible")?, flag(args, "locked")?, flag(args, "onion_skin")?, flag(args, "alpha_lock")?);
-    let done = state
-        .change(|st| {
-            st.editor.plugin_edit_row(id, |r| {
-                let before = r.clone();
-                if let Some(name) = &name {
-                    r.name.clone_from(name);
-                }
-                if let Some(o) = opacity {
-                    r.opacity = o;
-                }
-                if let Some(v) = visible {
-                    r.visible = v;
-                }
-                if let Some(v) = locked {
-                    r.locked = v;
-                }
-                if let Some(v) = onion {
-                    r.onion_skin = v;
-                }
-                if let Some(v) = alpha {
-                    r.alpha_lock = v;
-                }
-                *r != before
-            })
-        })
-        .ok_or_else(ApiError::no_document)?;
-    let known = state.read(|st| st.editor.row_index(id).is_some()).unwrap_or(false);
-    if !known {
-        return Err(ApiError::not_found("no such row"));
-    }
-    Ok(json!({ "done": done }))
-}
-
-fn drawings_list(state: &HostState, args: &Value) -> Answer {
-    let row = opt_whole(args, "row")?;
-    let listed = state.read(|st| {
-        let e = &st.editor;
-        let clip = e.clip()?;
-        let index = match row {
-            Some(id) => e.row_index(id)?,
-            None => e.selected_layer(),
-        };
-        let r = clip.layers.get(index)?;
-        Some(
-            r.drawings
-                .iter()
-                .map(|d| json!({ "id": d.id, "start": d.start, "length": d.length.max(1), "layers": d.layers.len() }))
-                .collect::<Vec<_>>(),
-        )
-    });
-    match listed {
-        None => Err(ApiError::no_document()),
-        Some(None) => Err(ApiError::not_found("no such row")),
-        Some(Some(list)) => Ok(Value::Array(list)),
-    }
-}
-
-fn layers_list(state: &HostState, args: &Value) -> Answer {
-    let (row, frame) = (opt_whole(args, "row")?, opt_whole(args, "frame")?);
-    let listed = state.read(|st| {
-        let e = &st.editor;
-        let clip = e.clip()?;
-        let index = match row {
-            Some(id) => e.row_index(id)?,
-            None => e.selected_layer(),
-        };
-        let r = clip.layers.get(index)?;
-        let at = frame.map_or(e.frame(), |f| u32::try_from(f).unwrap_or(u32::MAX));
-        let current = index == e.selected_layer() && at == e.frame();
-        let chosen = e.selected_drawing_layer();
-        let Some(d) = r.drawings.iter().find(|d| d.covers(at)) else { return Some(Vec::new()) };
-        Some(
-            d.layers
-                .iter()
-                .enumerate()
-                .map(|(i, l)| {
-                    json!({
-                        "id": l.id, "name": l.name, "kind": layer_kind(l), "visible": l.visible,
-                        "locked": l.locked, "opacity": l.opacity, "alpha_lock": l.alpha_lock,
-                        "depth": l.depth, "current": current && i == chosen, "row": r.id, "drawing": d.id,
-                        "width": l.pixels.width(), "height": l.pixels.height(),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-    });
-    match listed {
-        None => Err(ApiError::no_document()),
-        Some(None) => Err(ApiError::not_found("no such row")),
-        Some(Some(list)) => Ok(Value::Array(list)),
-    }
-}
-
-fn layers_add(state: &mut HostState, args: &Value) -> Answer {
-    let name = new_name(args)?;
-    let id = state
-        .change(|st| {
-            let e = &mut st.editor;
-            if !e.add_drawing_layer() {
-                return None;
-            }
-            let at = e.selected_drawing_layer();
-            if let Some(name) = &name {
-                e.rename_drawing_layer(at, name);
-            }
-            e.current_drawing().and_then(|d| d.layers.get(at)).map(|l| l.id)
-        })
-        .ok_or_else(ApiError::no_document)?;
-    id.map(|id| json!({ "id": id })).ok_or_else(|| ApiError::refused("there's no drawing on the current frame"))
-}
-
-/// `change` made to layer `args.id` of the current drawing, by its place there.
-fn with_current_layer(
-    state: &mut HostState,
-    args: &Value,
-    change: impl FnOnce(&mut crate::editor::Editor, usize) -> bool,
-) -> Answer {
-    let id = whole(args, "id")?;
-    let place = state
-        .read(|st| st.editor.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == id)))
-        .ok_or_else(ApiError::no_document)?;
-    if place.is_none() {
-        let anywhere = state.read(|st| st.editor.find_drawing_layer(id).is_some()).unwrap_or(false);
-        return Err(if anywhere {
-            ApiError::refused("only the current drawing's layers can be deleted or duplicated: select it first")
-        } else {
-            ApiError::not_found("no such layer")
-        });
-    }
-    let done = state
-        .change(|st| {
-            let place = st.editor.current_drawing().and_then(|d| d.layers.iter().position(|l| l.id == id));
-            place.is_some_and(|i| change(&mut st.editor, i))
-        })
-        .ok_or_else(ApiError::no_document)?;
-    Ok(json!({ "done": done }))
-}
-
-fn layers_set(state: &mut HostState, args: &Value) -> Answer {
-    let id = whole(args, "id")?;
-    let name = new_name(args)?;
-    let opacity = opt_number(args, "opacity")?.map(|o| o.clamp(0.0, 1.0) as f32);
-    let (visible, locked, alpha) = (flag(args, "visible")?, flag(args, "locked")?, flag(args, "alpha_lock")?);
-    let known = state.read(|st| st.editor.find_drawing_layer(id).is_some()).ok_or_else(ApiError::no_document)?;
-    if !known {
-        return Err(ApiError::not_found("no such layer"));
-    }
-    let done = state
-        .change(|st| {
-            st.editor.plugin_edit_layer(id, |l| {
-                let before = (l.name.clone(), l.opacity, l.visible, l.locked, l.alpha_lock);
-                if let Some(name) = &name {
-                    l.name.clone_from(name);
-                }
-                if let Some(o) = opacity {
-                    l.opacity = o;
-                }
-                if let Some(v) = visible {
-                    l.visible = v;
-                }
-                if let Some(v) = locked {
-                    l.locked = v;
-                }
-                if let Some(v) = alpha {
-                    l.alpha_lock = v;
-                }
-                (l.name.clone(), l.opacity, l.visible, l.locked, l.alpha_lock) != before
-            })
-        })
-        .ok_or_else(ApiError::no_document)?;
-    Ok(json!({ "done": done }))
-}
-
 fn ui_menu_item(state: &HostState, args: &Value) -> Answer {
     let id = text(args, "id")?;
     if !valid_key(id) {
@@ -940,7 +505,7 @@ fn ui_menu_item(state: &HostState, args: &Value) -> Answer {
     };
     let key = format!("{}.{id}", state.shared.id);
     // its own command by its name alone, or anyone's by its whole name
-    let command = if command.contains(':') || commands::is_app_command(command) {
+    let command = if command.contains(':') || state.shared.app.commands.has(command) {
         command.to_owned()
     } else {
         format!("{}:{command}", state.shared.id)
@@ -994,7 +559,7 @@ fn ui_show_panel(state: &HostState, args: &Value) -> Answer {
     let rows = arg(args, "rows").and_then(Value::as_array).ok_or_else(|| ApiError::bad("`rows` is a list"))?;
     let (keys, rows) = read_rows(rows)?;
     state.shared.registry().panel =
-        Some(ShownPanel { id: id.to_owned(), keys, shows: super::PluginPanel { title, rows }, filter: None });
+        Some(ShownPanel { id: id.to_owned(), keys, shows: super::PluginPanel::of_rows(title, rows), filter: None });
     if let Some(plugins) = state.shared.plugins.upgrade() {
         plugins.claim_panel(&state.shared);
     }
@@ -1115,21 +680,6 @@ fn filters_register(state: &HostState, args: &Value) -> Answer {
     Ok(json!({ "key": key }))
 }
 
-fn brushes_import(state: &mut HostState, args: &Value) -> Answer {
-    let name = labelled(args, "name", 100)?;
-    let data = unbase64(text(args, "data")?).ok_or_else(|| ApiError::bad("`data` is base64"))?;
-    if data.len() > MOST_FILE {
-        return Err(ApiError::new("too_big", "the brush file is too big"));
-    }
-    let session = state.shared.session().ok_or_else(ApiError::no_document)?;
-    crate::brush_api::import_brushes_into(&session, data, &name).map_err(|e| match e {
-        crate::BrushImportError::OldFormat => ApiError::refused("that brush file is of a format too old to read"),
-        _ => ApiError::refused("no brushes could be read from that file"),
-    })?;
-    mark(state);
-    Ok(json!({ "imported": true }))
-}
-
 fn brushes_engine(state: &HostState, args: &Value) -> Answer {
     let id = text(args, "id")?;
     if !own_name(id) {
@@ -1186,7 +736,7 @@ fn combo_of(args: &Value) -> Result<KeyCombo, ApiError> {
 fn keys_bind(state: &HostState, args: &Value) -> Answer {
     let keys = combo_of(args)?;
     let command = text(args, "command")?;
-    let command = if command.contains(':') || commands::is_app_command(command) {
+    let command = if command.contains(':') || state.shared.app.commands.has(command) {
         command.to_owned()
     } else if own_name(command) {
         format!("{}:{command}", state.shared.id)
@@ -1194,9 +744,8 @@ fn keys_bind(state: &HostState, args: &Value) -> Answer {
         return Err(ApiError::bad("`command` names a command"));
     };
     // the app's own keys come first: keys it uses are refused
-    let taken = state.read(|st| st.keymap.shortcut(&keys)).flatten();
-    if let Some(s) = taken {
-        return Err(ApiError::refused(format!("{} already runs {}", keys.text(), crate::keys::label(s))));
+    if let Some(runs) = state.shared.app.commands.key_used(&keys) {
+        return Err(ApiError::refused(format!("{} already runs {runs}", keys.text())));
     }
     {
         let mut registry = state.shared.registry();
@@ -1384,12 +933,14 @@ mod tests {
     #[test]
     fn every_method_the_interface_describes_is_one_the_app_answers_and_back() {
         let methods = described();
-        let mut answered: Vec<String> = METHODS.iter().map(|m| (*m).to_owned()).collect();
+        let project = super::super::artwork::METHODS;
+        let mut answered: Vec<String> = HOST_METHODS.iter().chain(project).map(|m| (*m).to_owned()).collect();
         let mut listed = methods.clone();
         answered.sort();
         listed.sort();
         assert_eq!(listed, answered, "the WIT and the app's methods differ");
-        let shared = HostShared::new("jane.test".into(), "1.0.0".into(), None, std::sync::Weak::new());
+        let app = super::super::artwork::ToonApp::new(std::sync::Weak::new()).side();
+        let shared = HostShared::new("jane.test".into(), "1.0.0".into(), None, std::sync::Weak::new(), app);
         let mut state = HostState::bare(shared);
         for method in &methods {
             if let Err(e) = call(&mut state, method, Value::Null) {

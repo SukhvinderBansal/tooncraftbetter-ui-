@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.core.PanelBody
 import io.github.artcraftandroid.tooncraft.core.PanelRow
 import io.github.artcraftandroid.tooncraft.core.PluginInfo
 import io.github.artcraftandroid.tooncraft.core.PluginPlace
@@ -317,7 +318,11 @@ fun PluginPanelView(vm: CanvasViewModel, w: Float, h: Float) {
                 }) { Words("Done", 17f, rgb(t.accent1)) }
             }
             Column(Modifier.padding(horizontal = 10.dp).fillMaxWidth().background(rgb(t.settingsCard), RoundedCornerShape(10.dp))) {
-                panel.rows.forEachIndexed { i, row ->
+                // what the panel holds: rows, drawn as the app's own
+                val rows = when (val body = panel.body) {
+                    is PanelBody.Rows -> body.rows
+                }
+                rows.forEachIndexed { i, row ->
                     if (i > 0) Line()
                     val touch = { value: Float ->
                         plugins.panelTouched(i.toUInt(), value)

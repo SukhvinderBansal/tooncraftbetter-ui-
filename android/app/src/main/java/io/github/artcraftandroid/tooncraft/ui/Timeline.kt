@@ -1314,8 +1314,8 @@ private fun BottomBar(
         }
         for ((place, action) in texts) {
             val (text, x, width) = place
+            // Add Drawing, Duplicate and Extend the same size (the measured capitals 11 high on each)
             val size = when (text) {
-                "Add Drawing" -> 17.5f
                 "Add Keyframe", "Delete Keyframe" -> 16.5f
                 else -> 16f
             }
@@ -1326,7 +1326,7 @@ private fun BottomBar(
                         vm.changed()
                     },
                     contentAlignment = Alignment.Center,
-                ) { Label(text, size, rgb(t.icon)) }
+                ) { Label(text, size, rgb(t.icon), overflow = true) }
             }
         }
     }

@@ -1401,8 +1401,9 @@ fn bottom_bar(ui: &mut Ui, session: &Session, state: &mut UiState, bar: Rect, tl
         }
         return;
     }
+    // the three the same size (the measured capitals 11 high on each)
     for (text, x, w, size) in [
-        ("Add Drawing", right - 349.0, 106.0, 17.5),
+        ("Add Drawing", right - 349.0, 106.0, 16.0),
         ("Duplicate", right - 206.0, 82.0, 16.0),
         ("Extend", right - 87.0, 63.0, 16.0),
     ] {

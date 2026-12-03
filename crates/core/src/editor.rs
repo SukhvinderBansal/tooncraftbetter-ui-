@@ -737,6 +737,9 @@ pub struct Editor {
     loads_left: Vec<(String, f32)>,
     /// The pen's latest time (seconds), for the speed controls.
     pen_time: Option<f64>,
+    /// A run of a pointer's moves is being taken in at once (a frame's): the line's reach to the
+    /// pen is shown once, after the last of them (see [`Editor::moves_taken`]).
+    moves_held: bool,
     /// The pen's latest tilt (0 upright to 1 flat) and the way it leans on the screen (radians,
     /// 0 toward the top, clockwise), for the tilt controls.
     pen_tilt: f32,
@@ -1090,6 +1093,7 @@ impl Editor {
             strokes: 0,
             loads_left: Vec::new(),
             pen_time: None,
+            moves_held: false,
             pen_tilt: 0.0,
             pen_orientation: NO_LEAN,
             fallback: BrushSettings::new_brush(),
@@ -3234,6 +3238,23 @@ impl Editor {
         self.show_tail(true);
     }
 
+    /// A run of a pointer's moves is about to be taken in at once (a frame's): the line's reach to
+    /// the pen waits for the last of them.
+    pub(crate) fn moves_taking(&mut self) {
+        self.moves_held = true;
+    }
+
+    /// The run of moves is taken in (and the system's guesses after it): the line's reach to the
+    /// pen shown now, from where the stroke got to (once a frame, so every frame shows it reaching
+    /// the latest sample).
+    pub(crate) fn moves_taken(&mut self) {
+        self.moves_held = false;
+        if let Some(stroke) = self.stroke.as_mut() {
+            stroke.tail_at = None;
+        }
+        self.show_tail(true);
+    }
+
     /// Canvas samples into the stroke (in the layer's own pixels), painted, and the line's reach
     /// to the pen shown.
     fn add_samples(&mut self, samples: Vec<Sample>) {
@@ -3269,6 +3290,10 @@ impl Editor {
     /// taken away and laid again as the pen goes on (`again`), and taken away for good as the
     /// stroke ends. Not on vector layers, for smudges or wet brushes.
     fn show_tail(&mut self, again: bool) {
+        // (a run of moves taken in at once shows it after its last)
+        if again && self.moves_held {
+            return;
+        }
         let Some(stroke) = self.stroke.as_mut() else { return };
         if stroke.vector.is_some() {
             return;
@@ -3583,6 +3608,11 @@ impl Editor {
             self.drawing_layer = stroke.chosen_before;
             self.restore(stroke.before);
         }
+    }
+
+    /// A brush, eraser or smudge stroke is being laid.
+    pub(crate) fn painting(&self) -> bool {
+        self.stroke.is_some()
     }
 
     pub fn stroking(&self) -> bool {

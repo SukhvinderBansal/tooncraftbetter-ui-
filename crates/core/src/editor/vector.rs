@@ -100,6 +100,21 @@ impl VectorStroke {
         shape
     }
 
+    /// Auto Fill on a shape's stroke: the outline the pen drew (`path`, the layer's pixels, closed
+    /// back to its start) filled into the stamped stroke, so that the shape traced from it is the
+    /// stroke and all it goes round, in the stroke's colour (a line fills its own, see
+    /// [`VectorStroke::line`]; a cut takes nothing more).
+    pub fn fill_round(&mut self, path: &[Vec2]) {
+        if self.kind != VectorKind::Shape {
+            return;
+        }
+        let Some(s) = self.stamper.as_mut() else { return };
+        let rect = s.fill_path(path);
+        if !rect.is_empty() {
+            s.apply(&mut self.stamp, rect);
+        }
+    }
+
     /// Takes in new stamps: the line's points, or the stamp; and shows the stroke on `layer` (the
     /// line drawn over the picture as it was; a shape or a cut shows as its painter paints).
     pub fn add(&mut self, dabs: &[Dab], layer: &mut Raster) {

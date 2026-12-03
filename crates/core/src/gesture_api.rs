@@ -26,6 +26,11 @@ impl Session {
     /// is held elsewhere (a frame being gathered), as the last pointer event left it.
     pub fn touch_due(&self) -> Option<f64> {
         let now = self.shared.now();
+        // (a stroke's moves waiting for the frame: as last worked out, never taking them in here;
+        // asked again after a tick that came early)
+        if crate::moves_wait_for_frames(&self.shared) && crate::moves_waiting(&self.shared) {
+            return self.shared.touch_due_at.lock().map(|at| (at - now).max(0.0));
+        }
         let Some(mut st) = self.shared.state.try_lock() else {
             return self.shared.touch_due_at.lock().map(|at| (at - now).max(0.0));
         };
@@ -41,12 +46,15 @@ impl Session {
     pub fn touch_tick(&self) -> bool {
         let now = self.shared.now();
         self.with(|st| {
+            // (after the moves before it, those waiting for the frame too)
+            crate::take_moves(&self.shared, st);
             let t = now + st.touches.time_offset;
             let fired = st.touches.tick(&mut st.editor, t);
             if fired {
                 colour_api::keep_recent(st);
             }
             let shaped = st.editor.shape_assist_tick(t);
+            crate::note_touch_due(&self.shared, st);
             fired || shaped
         })
     }

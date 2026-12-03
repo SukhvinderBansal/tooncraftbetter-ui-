@@ -482,3 +482,72 @@ fn the_canvas_composites_symbols_frames_on_the_gpu_within_a_level_of_their_pictu
         assert!(b > 0 && b * 3 > a && b < a * 3, "{a} {b}");
     }
 }
+
+/// Adjustments on a symbol layer (a tester's scene: Hue 83 %, Saturation −100 %, Brightness −11 %,
+/// Contrast −17 % over a pink drawing): the canvas shows the symbol desaturated to grey, as the
+/// same effect on a pixel layer of the same picture does, whether the symbol's frame is laid out
+/// for the GPU or drawn on the processor.
+#[test]
+fn adjustments_on_a_symbol_layer_show_on_the_canvas_as_on_a_pixel_layer() {
+    use tooncraft_engine::effects::{ADJUSTMENTS, EffectKind};
+    use tooncraft_engine::geom::Vec2;
+    let gpu = match Gpu::headless() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+    };
+    let side = 128;
+    let pink = {
+        let mut r = Raster::new(side, side);
+        r.paste(16, 16, 96, 96, &[0xE0, 0x40, 0xA0, 0xFF].repeat(96 * 96));
+        r
+    };
+    let adjust = |p: &mut Project| {
+        let mut fx = Effect::new(p.new_id(), ADJUSTMENTS);
+        fx.kind = EffectKind::Adjustments { hue: 0.83, saturation: -1.0, brightness: -0.11, contrast: -0.17 };
+        fx
+    };
+    // the picture on a pixel layer with the effect
+    let mut plain = Project::new("plain", side, side, 24);
+    let fx = adjust(&mut plain);
+    plain.scenes[0].layers[0].drawings[0].layers[0].pixels = pink.clone();
+    plain.scenes[0].layers[0].drawings[0].layers[0].effects.push(fx);
+    // the picture in a symbol, the effect on its symbol layer
+    let mut sym = Project::new("symbol", side, side, 24);
+    let mut row = sym.new_animation_layer("Art");
+    let mut d = sym.new_drawing(1, 1);
+    d.layers[0].pixels = pink.clone();
+    row.drawings = vec![d];
+    let clip = sym.new_symbol("Group", (side, side), 24, vec![row]);
+    sym.symbols[0].clip.background_visible = false;
+    let mut layer = sym.new_symbol_layer("Group", clip, Vec2::new(64.0, 64.0));
+    layer.transform.position = Vec2::new(64.0, 64.0);
+    let fx = adjust(&mut sym);
+    layer.effects.push(fx);
+    sym.scenes[0].layers[0].drawings[0].layers = vec![layer];
+    let screen = |p: &Project, on_gpu: bool| {
+        let s = session_on(p.clone());
+        s.set_gpu_symbols(on_gpu);
+        s.set_viewport(side as f32, side as f32, 1.0, 0.0, 0.0, 0.0, 0.0);
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, side);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        let commands = s.render(&mut r, &gpu.device, &gpu.queue, &view, (side, side));
+        gpu.queue.submit([commands]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    let at = |px: &[u8], x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * side + x) * 4) as usize;
+        px[i..i + 4].try_into().unwrap()
+    };
+    let want = at(&screen(&plain, false), 64, 64);
+    // grey: the saturation took the pink's colour away
+    assert!(want[0].abs_diff(want[1]) <= 2 && want[1].abs_diff(want[2]) <= 2 && want[3] == 255, "{want:?}");
+    for on_gpu in [true, false] {
+        let got = at(&screen(&sym, on_gpu), 64, 64);
+        let close = got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(close, "a symbol layer (laid out for the GPU: {on_gpu}) showed {got:?}, a pixel layer {want:?}");
+    }
+}

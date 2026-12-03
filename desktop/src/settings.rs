@@ -97,6 +97,11 @@ pub struct SettingsUi {
     close: bool,
     /// The Plugins tab's own state.
     plugins: crate::plugins_ui::PluginsPage,
+    /// The pass the sheet was last drawn in, and whether a press began beside the card while it
+    /// showed (only such a press's click closes it: the click that opened it, on a button beside
+    /// it, began before it showed).
+    drawn_pass: Option<u64>,
+    pressed_beside: bool,
 }
 
 impl SettingsUi {
@@ -287,11 +292,23 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     // everything under the sheet is out of reach
     crate::ui::sink(ui, ui.scope_id().with("settings sink"), screen);
     let free = st.alert.is_none() && st.confirm.is_none() && st.notice.is_none() && st.working.is_none();
+    // (shown since the last pass: a press now began while it showed)
+    let pass = ui.ctx().cumulative_pass_nr();
+    let showing = st.drawn_pass.is_some_and(|p| p.saturating_add(1) == pass);
+    st.drawn_pass = Some(pass);
+    if !showing {
+        st.pressed_beside = false;
+    }
     if place.card {
-        // a tap beside the card closes it
-        let tapped_beside =
-            ui.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at)));
-        if free && tapped_beside {
+        // a tap beside the card closes it: one pressed beside it while it shows
+        let (pressed, clicked, at) =
+            ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_clicked(), i.pointer.interact_pos()));
+        let beside = at.is_some_and(|at| !sheet.contains(at));
+        if pressed && showing {
+            st.pressed_beside = beside;
+        }
+        if free && clicked && beside && st.pressed_beside {
+            st.pressed_beside = false;
             return false;
         }
     } else {

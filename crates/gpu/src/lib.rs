@@ -93,10 +93,10 @@ pub const FRAMES_BUDGET_MOST: u64 = 1 << 30;
 
 /// The most bytes of symbol frames' composites the canvas lays at once on a device of `total`
 /// bytes of memory (its GPU shares it), the symbol layers past it drawn on the processor as
-/// before (see `tooncraft_engine::symbol::SymbolPictures::set_frames_budget`): a sixteenth of it,
+/// before (see `tooncraft_engine::symbol::SymbolPictures::set_frames_budget`): a twelfth of it,
 /// between [`FRAMES_BUDGET_LEAST`] and [`FRAMES_BUDGET_MOST`]; the most where it isn't known.
 pub fn frames_budget_for(total: Option<u64>) -> u64 {
-    total.map_or(FRAMES_BUDGET_MOST, |t| (t / 16).clamp(FRAMES_BUDGET_LEAST, FRAMES_BUDGET_MOST))
+    total.map_or(FRAMES_BUDGET_MOST, |t| (t / 12).clamp(FRAMES_BUDGET_LEAST, FRAMES_BUDGET_MOST))
 }
 
 /// The symbol frames' composites kept beyond those a render lays or shows (see
@@ -3132,6 +3132,19 @@ mod tests {
         assert_eq!(layer_budget_for(Some(12 * gb)), LAYER_BUDGET_MOST);
         assert_eq!(layer_budget_for(Some(6 * gb)), gb);
         assert_eq!(layer_budget_for(Some(2 * gb)), LAYER_BUDGET_LEAST);
+    }
+
+    #[test]
+    fn the_symbol_frames_budget_is_a_twelfth_of_the_devices_memory_within_its_bounds() {
+        let mb = 1u64 << 20;
+        assert_eq!(frames_budget_for(None), FRAMES_BUDGET_MOST);
+        // a 3.8 GB tablet: 324 MB (a sixteenth gave 243 MB), the frames kept past a render a
+        // quarter of it (at most 128 MB); an 11 GB one 932 MB; 16 GB and more the most
+        assert_eq!(frames_budget_for(Some(3891 * mb)), 324 * mb + mb / 4);
+        assert_eq!(nested_budget_for(Some(3891 * mb)), 81 * mb + mb / 16);
+        assert_eq!(frames_budget_for(Some(11185 * mb)), 932 * mb + mb / 12);
+        assert_eq!(frames_budget_for(Some(16 << 30)), FRAMES_BUDGET_MOST);
+        assert_eq!(frames_budget_for(Some(512 * mb)), FRAMES_BUDGET_LEAST);
     }
 
     /// A picture holding pixels past its canvas gets a texture reaching past it (its first tile's

@@ -2213,8 +2213,9 @@ impl<'a> Writer<'a> {
                     (u, j, c, 1)
                 }
                 None => {
+                    // a layer of no kind yet: a placeholder until something is put on it
                     let (u, j, c) = self.pixel_layer(l, d, &uuid)?;
-                    (u, j, c, 0)
+                    (u, j, c, if l.is_untyped() { 7 } else { 0 })
                 }
             };
             changed |= ch;

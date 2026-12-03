@@ -1391,6 +1391,19 @@ impl Reader {
                 self.layer_effects(cx, layer, owner, &mut l);
                 out.push(l);
             }
+            // a layer of no kind yet (a placeholder: the base layer's fields alone): what is first
+            // put on it gives it its kind
+            7 if self.layers_read >= MOST_LAYERS => {
+                self.skip("layer past the most read");
+                self.keep_layer(cx, uuid, owner, path, 0);
+            }
+            7 => {
+                self.layers_read += 1;
+                let mut l = self.pixel_layer(uuid, layer, inherit, path, drawing);
+                l.untyped = true;
+                self.layer_effects(cx, layer, owner, &mut l);
+                out.push(l);
+            }
             1 if self.layers_read >= MOST_LAYERS || i64_at(layer, "v").is_some_and(|v| v > VECTOR_VERSION) => {
                 self.skip("vector layer past the most read or from a newer version");
                 self.keep_layer(cx, uuid, owner, path, 0);

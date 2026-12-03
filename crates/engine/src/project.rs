@@ -87,9 +87,9 @@ pub struct DrawingLayer {
     pub text: Option<TextArt>,
     /// A sound row's piece of sound (it has no picture); none for any other layer.
     pub audio: Option<AudioUse>,
-    /// A layer of no kind yet: made by the Layers panel's + › Layer (a placeholder in files) and
-    /// empty. It is kept as a pixel layer, and takes the kind of what is first put on it (see
-    /// [`DrawingLayer::is_untyped`]).
+    /// A layer of no kind yet: made by the Layers panel's + › Layer and empty, a placeholder
+    /// in files (kind 7, the base layer's fields alone). It is held as a pixel layer, and takes the
+    /// kind of what is first put on it (see [`DrawingLayer::is_untyped`]).
     pub untyped: bool,
 }
 

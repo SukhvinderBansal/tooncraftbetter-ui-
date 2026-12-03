@@ -341,6 +341,46 @@ fn a_clips_rate_that_isnt_whole_is_kept_and_written_back() {
 }
 
 #[test]
+fn a_layer_of_no_kind_is_a_placeholder_in_the_file_until_something_is_put_on_it() {
+    // + › Layer's layer: written as kind 7 with the base layer's fields, read back of no kind; once
+    // painted, a pixel layer (kind 0) with its picture
+    let (mut p, state) = sample();
+    let mut blank = p.new_untyped_layer("Layer");
+    blank.opacity = 0.5;
+    let id = blank.id;
+    p.scenes[0].layers[0].drawings[0].layers.insert(0, blank);
+    let bytes = write(&p, &state, NOW).unwrap();
+    let scene = p.file.uuid(Kind::Object, p.scenes[0].id);
+    let kind_of = |bytes: &[u8], layer: &str| -> (i64, Value) {
+        let (_, files) = unpack(bytes);
+        records(&files[&format!("Animations/{scene}.tsanim")]).layers[layer].clone()
+    };
+    let uuid = p.file.uuid(Kind::Object, id);
+    let (kind, json) = kind_of(&bytes, &uuid);
+    assert_eq!(kind, 7);
+    assert_eq!((json["Na"].as_str(), json["op"].as_f64()), (Some("Layer"), Some(0.5)));
+    let back = read(&bytes).unwrap();
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    let l = &back.project.scenes[0].layers[0].drawings[0].layers[0];
+    assert!(l.is_untyped() && l.is_pixel(), "{l:?}");
+    assert_eq!((l.name.as_str(), l.opacity), ("Layer", 0.5));
+    // written again untouched: still a placeholder
+    let again = write(&back.project, &back.state, NOW + 60).unwrap();
+    let uuid = back.project.file.uuid(Kind::Object, l.id);
+    assert_eq!(kind_of(&again, &uuid).0, 7);
+    // painted: a pixel layer, its picture kept
+    let mut painted = back.project.clone();
+    let l = &mut painted.scenes[0].layers[0].drawings[0].layers[0];
+    l.pixels.paste(10, 10, 4, 4, &disc(4, 4, [200, 30, 30]));
+    assert!(!l.is_untyped());
+    let bytes = write(&painted, &back.state, NOW + 120).unwrap();
+    assert_eq!(kind_of(&bytes, &uuid).0, 0);
+    let read_back = read(&bytes).unwrap();
+    let l = &read_back.project.scenes[0].layers[0].drawings[0].layers[0];
+    assert!(!l.is_untyped() && !l.pixels.is_clear());
+}
+
+#[test]
 fn a_new_file_gives_the_timeline_the_apps_frame_width() {
     // the app's new projects keep a frame width of 80 (each scene's `pCS` `sFW`); it takes our
     // edit state's `sFW` for every scene, so 30 showed our projects' frames narrow there

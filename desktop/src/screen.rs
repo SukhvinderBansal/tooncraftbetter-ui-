@@ -43,8 +43,9 @@ impl Screen {
         applog::gpu_start(GpuStart::Trying, None);
         let gpu = Gpu::for_surface(instance, &surface)?;
         applog::gpu_start(GpuStart::Made, Some(&gpu));
-        // the effects' blurs on it too
+        // the effects' blurs and large batches of brush stamps on it too
         tooncraft_core::effects_gpu::blur_effects_on(&gpu);
+        tooncraft_core::effects_gpu::stamps_on(&gpu);
         let size = window.inner_size();
         let config = configure(&gpu, &surface, size.width, size.height);
         let format = config.as_ref().map_or(wgpu::TextureFormat::Bgra8Unorm, |c| c.format);

@@ -60,6 +60,7 @@ pub use wgpu;
 mod smooth;
 pub use smooth::Smoother;
 pub mod blur;
+pub mod stamps;
 
 /// The format of the layers' and the canvas's textures: premultiplied bytes, blended as they are.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

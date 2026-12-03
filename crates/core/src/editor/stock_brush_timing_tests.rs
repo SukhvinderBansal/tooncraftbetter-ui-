@@ -1,5 +1,7 @@
 //! Every stock brush's time to keep up with a pen (an ignored measurement:
-//! `cargo test -p tooncraft-core --lib -- --ignored --nocapture stock_brushes_timed`).
+//! `cargo test -p tooncraft-core --lib -- --ignored --nocapture stock_brushes_timed`; with
+//! `TC_GPU_STAMPS=1` large batches of stamps are laid on the device's GPU, as the apps lay them;
+//! `TC_GPU_FROM` sets from how many pixels a batch goes there, `TC_BRUSH_PX` every brush's size).
 
 use std::time::{Duration, Instant};
 
@@ -45,9 +47,32 @@ fn editor() -> Editor {
     e
 }
 
+/// The GPU stamps are laid on while it is held, when `TC_GPU_STAMPS=1` (none: the processor's).
+fn gpu_stamps() -> Option<tooncraft_gpu::Gpu> {
+    if std::env::var("TC_GPU_STAMPS").as_deref() != Ok("1") {
+        crate::effects_gpu::stamps_off();
+        return None;
+    }
+    // (`TC_GPU_FROM`: from how many pixels a batch goes to the GPU)
+    let from = std::env::var("TC_GPU_FROM").ok().and_then(|v| v.parse().ok());
+    tooncraft_engine::paint::set_gpu_from(from.unwrap_or(tooncraft_engine::paint::GPU_FROM));
+    match tooncraft_gpu::Gpu::headless() {
+        Ok(gpu) => {
+            crate::effects_gpu::stamps_on(&gpu);
+            println!("TIMED on the GPU: {}", gpu.adapter.get_info().name);
+            Some(gpu)
+        }
+        Err(e) => {
+            println!("TIMED on the processor (no GPU: {e})");
+            None
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn stock_brushes_timed() {
+    let gpu = gpu_stamps();
     let filter = std::env::var("TC_BRUSHES").unwrap_or_default();
     let lib = editor().library().clone();
     let mut rows = Vec::new();
@@ -62,6 +87,10 @@ fn stock_brushes_timed() {
                 e.tap_tool(Tool::Brush);
                 e.show_collection(c);
                 e.pick_brush(i);
+                // (`TC_BRUSH_PX`: every brush at this many pixels instead of its own size)
+                if let Some(px) = std::env::var("TC_BRUSH_PX").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    e.set_brush_size_px(px);
+                }
                 let px = e.brush().size_px(e.tool_brush().size);
                 let t = zigzag(&mut e);
                 if t < best.0 {
@@ -82,6 +111,8 @@ fn stock_brushes_timed() {
     for (id, px, t) in &rows {
         println!("TIMED {id:<44} {px:7.1} px {:8.1} ms per second of pen", t.as_secs_f64() * 1000.0 / 2.0);
     }
+    crate::effects_gpu::stamps_off();
+    drop(gpu);
 }
 
 /// Where the time goes for the brushes `TC_BRUSHES` names (ids' parts, comma separated): the

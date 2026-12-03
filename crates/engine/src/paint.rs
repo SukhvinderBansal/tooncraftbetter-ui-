@@ -273,6 +273,9 @@ pub struct StrokePaint {
     /// where the layer shows stamps laid for showing only (see [`StrokePaint::show_instead`]).
     changed_tiles: Vec<bool>,
     shown_tiles: Vec<usize>,
+    /// The brush's id: what its strokes learnt of where their large batches are laid quicker is
+    /// kept by it (see [`Chooser`]).
+    brush_id: String,
 }
 
 impl StrokePaint {
@@ -314,6 +317,7 @@ impl StrokePaint {
             alone: false,
             changed_tiles: vec![false; tiles],
             shown_tiles: Vec::new(),
+            brush_id: brush.id.clone(),
         }
     }
 
@@ -475,7 +479,43 @@ impl StrokePaint {
                 t.second = m.get_mut(t.index).map(|s| s.take().or_else(fresh)).unwrap_or_default();
             }
         }
-        let tiles = lay_tiles(tiles, &ready, self.every_pixel, self.alone);
+        // a large batch of a plain smooth brush's stamps may go to the GPU, where there is one (the
+        // same steps, the mask within a level), when the stroke has found it the quicker there (see
+        // [`Chooser`]); the processor lays the rest (a hard-edged brush's stamps too: a pixel on its
+        // threshold could fall either side), and any batch the GPU refuses
+        let smooth = !self.every_pixel
+            && !self.alone
+            && self.look.anti_aliasing
+            && self.colours.is_none()
+            && self.second.is_none();
+        let reach = if smooth { tiles.iter().map(|t| t.reach(&ready)).sum::<usize>() } else { 0 };
+        // (the work: what can still change, below which the processor lays the batch untimed)
+        let work = (smooth && reach >= gpu_from()).then(stamper).flatten().map(|s| (open_work(&tiles, &ready), s));
+        let tiles = match work.filter(|(work, _)| *work >= gpu_from() as f64) {
+            Some((work, stamper)) => {
+                let size = ready.iter().map(|r| r.dab.radius * 2.0).fold(1.0, f32::max);
+                let key = (self.brush_id.clone(), size.log2().floor() as i32);
+                let mut chooser = learnt(&key);
+                let (gpu, probe) = chooser.pick();
+                let started = std::time::Instant::now();
+                let (tiles, on_gpu, warming) = if gpu {
+                    let open = open_tiles(&tiles, &ready);
+                    match lay_on_gpu(tiles, &ready, &self.look, stamper.as_ref(), &open) {
+                        Ok((laid, warming)) => (laid, true, warming),
+                        Err(tiles) => (lay_tiles(tiles, &ready, false, false), false, false),
+                    }
+                } else {
+                    (lay_tiles(tiles, &ready, false, false), false, false)
+                };
+                // (a batch the GPU warmed up on says nothing of its time: it is tried again)
+                if !warming {
+                    chooser.tell(on_gpu, probe && on_gpu == gpu, work, started.elapsed().as_secs_f64());
+                    learn(key, chooser);
+                }
+                tiles
+            }
+            None => lay_tiles(tiles, &ready, self.every_pixel, self.alone),
+        };
         let mut changed = IRect::EMPTY;
         for t in tiles {
             if let (Some(m), Some(slot)) = (t.mask, self.mask.get_mut(t.index)) {
@@ -1098,6 +1138,351 @@ fn lay_tile(tile: &mut TileWork, ready: &[Ready], every_pixel: bool) {
     }
 }
 
+/// A batch of stamps reaching this many pixels or more (over its tiles, a pixel counted for each
+/// stamp reaching it) may be laid on the GPU when one is set (see [`set_stamper`] and [`Chooser`]),
+/// unless [`set_gpu_from`] says otherwise: below it, sending it costs more than it saves.
+pub const GPU_FROM: usize = 96 * 1024;
+
+static GPU_FROM_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(GPU_FROM);
+
+/// From how many pixels a batch goes to the GPU (a measurement's, or a test's: 0 sends every one).
+pub fn set_gpu_from(pixels: usize) {
+    GPU_FROM_NOW.store(pixels, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn gpu_from() -> usize {
+    GPU_FROM_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The words a stamp takes in a [`StampJob`] (each a `u32`; numbers as their bits): its middle,
+/// radius, aspect, turn (cosine, sine), flow and cap; its gradation, bleed (low, high), grain depth
+/// and movement; its round's edge; the pixels it can reach (x0, y0, x1, y1); how its shape is read
+/// (0 the exact round, 1 its drawn cell, 2 the shape's picture filtered, 3 the picture read hard),
+/// its cell's place in [`StampJob::cells`] and size, its hard size, the share a stamp under a pixel
+/// keeps, and whether its grain bites.
+pub const STAMP_WORDS: usize = 24;
+
+/// A batch of stamps for the GPU to lay on its tiles' masks, the steps the processor takes (see
+/// [`lay_tile`]): each pixel of each tile takes the stamps reaching the tile in their order.
+pub struct StampJob {
+    /// The brush's look: its flags (bit 0 inverted, 1 flipped across, 2 flipped down, 3
+    /// anti-aliased, 4 grain inverted), the grain's side, its side on the canvas and its tile (the
+    /// two as bits), the grain's brightness and contrast (bits), how it bites (see
+    /// [`grain_mode_index`]) and the shape picture's side.
+    pub look: [u32; 8],
+    /// [`STAMP_WORDS`] a stamp.
+    pub stamps: Vec<u32>,
+    /// Each tile's top left pixel.
+    pub origins: Vec<[i32; 2]>,
+    /// Each tile's stamps: where they start in `order` and how many.
+    pub lists: Vec<[u32; 2]>,
+    pub order: Vec<u32>,
+    /// Each tile's mask ([`TILE`] × [`TILE`], row by row): what it holds before, laid on in place.
+    pub masks: Vec<f32>,
+    /// The shape's picture (the stamps reading it), the grain's, and the stamps' cells' bordered
+    /// squares one after another.
+    pub picture: &'static [u8],
+    pub grain: &'static [u8],
+    pub cells: Vec<u8>,
+    /// Set by the stamper when the batch's time holds a cost paid once (the brush's pictures sent,
+    /// its buffers made): the batch is left out of what the stroke learns of the GPU's time.
+    pub warming: bool,
+}
+
+/// What lays a [`StampJob`] in place of the processor; false when it couldn't.
+pub type Stamper = dyn Fn(&mut StampJob) -> bool + Send + Sync;
+
+static STAMPER: std::sync::RwLock<Option<std::sync::Arc<Stamper>>> = std::sync::RwLock::new(None);
+
+/// Sets (or, with none, takes away) what lays large batches of stamps instead of the processor.
+pub fn set_stamper(s: Option<std::sync::Arc<Stamper>>) {
+    *STAMPER.write().unwrap_or_else(std::sync::PoisonError::into_inner) = s;
+}
+
+fn stamper() -> Option<std::sync::Arc<Stamper>> {
+    STAMPER.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// How a grain bites, as a [`StampJob`] names it: 1 Multiply, 2 Subtract, 3 Darken, 4 Overlay, 5
+/// Color Dodge, 6 Color Burn, 7 Linear Burn, 8 Hard Mix, 9 Linear Height, 10 Height; 0 not at all.
+pub fn grain_mode_index(mode: BlendMode) -> u32 {
+    match mode {
+        BlendMode::Multiply => 1,
+        BlendMode::Subtract => 2,
+        BlendMode::Darken => 3,
+        BlendMode::Overlay => 4,
+        BlendMode::ColorDodge => 5,
+        BlendMode::ColorBurn => 6,
+        BlendMode::LinearBurn => 7,
+        BlendMode::HardMix => 8,
+        BlendMode::LinearHeight => 9,
+        BlendMode::Height => 10,
+        _ => 0,
+    }
+}
+
+/// Where a brush's large batches of stamps are laid: on the GPU only when it is found clearly the
+/// quicker for the brush at that size. Each side's time for a pixel of the work (what the batch's
+/// stamps reach, over its tiles) is measured as it goes; a batch goes to the GPU when its time there
+/// is under [`GPU_MARGIN`] of the processor's. Each side is tried once first (the GPU, then the
+/// processor); the side found slower is tried again [`RECHECK`] batches on (half [`RECHECK_MOST`]
+/// when it took twice as long or more), then twice as far each time it is still the slower (up to
+/// [`RECHECK_MOST`]), so a side much the slower costs about its first try. A batch whose GPU time
+/// holds a cost paid once (the brush's pictures sent, buffers made) is left out.
+/// What a brush's strokes learnt is kept for its next strokes, by the brush and its stamps' size
+/// (doublings). Which is quicker depends on the brush and the device: a soft, grained brush whose
+/// stamps add up below their cap is far quicker on the GPU, an opaque one the processor lays about
+/// as quickly as it is sent there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Chooser {
+    /// Seconds a pixel of work on the GPU and on the processor (averages).
+    gpu: Option<f64>,
+    cpu: Option<f64>,
+    /// Batches since the slower side was last tried, and how many to wait before trying it again.
+    since: u32,
+    wait: u32,
+}
+
+impl Default for Chooser {
+    fn default() -> Chooser {
+        Chooser { gpu: None, cpu: None, since: 0, wait: RECHECK }
+    }
+}
+
+/// The GPU takes a batch only when its time there is under this share of the processor's.
+const GPU_MARGIN: f64 = 0.85;
+/// The slower side is tried again this many batches on, at first, and at most this many.
+const RECHECK: u32 = 24;
+const RECHECK_MOST: u32 = 1024;
+
+impl Chooser {
+    /// Whether the GPU is found the quicker, by the margin.
+    fn gpu_quicker(&self) -> bool {
+        match (self.gpu, self.cpu) {
+            (Some(g), Some(c)) => g < GPU_MARGIN * c,
+            _ => false,
+        }
+    }
+
+    /// Where the next batch goes, and whether it tries the side found slower.
+    fn pick(&self) -> (bool, bool) {
+        match (self.gpu, self.cpu) {
+            (None, _) => (true, false),
+            (_, None) => (false, false),
+            _ => {
+                let probe = self.since >= self.wait;
+                (self.gpu_quicker() != probe, probe)
+            }
+        }
+    }
+
+    /// A batch of `work` laid on the GPU (`gpu`) or the processor in `took` seconds; `probe`: it
+    /// tried the side found slower.
+    fn tell(&mut self, gpu: bool, probe: bool, work: f64, took: f64) {
+        if !(work > 0.0 && took.is_finite() && took >= 0.0) {
+            return;
+        }
+        let rate = took / work;
+        let first_pair = self.gpu.is_none() || self.cpu.is_none();
+        let side = if gpu { &mut self.gpu } else { &mut self.cpu };
+        *side = Some(side.map_or(rate, |r| 0.7 * r + 0.3 * rate));
+        if let (true, Some(g), Some(c)) = (first_pair, self.gpu, self.cpu) {
+            // both sides tried once: the slower tried again soon, or, twice as slow, much later
+            let apart = g.max(c) / g.min(c).max(f64::MIN_POSITIVE);
+            self.wait = if apart >= 2.0 { RECHECK_MOST / 2 } else { RECHECK };
+            self.since = 0;
+        } else if probe {
+            // still the slower: tried again twice as far on; now the quicker: watched closely
+            let won = self.gpu_quicker() == gpu;
+            self.wait = if won { RECHECK } else { (self.wait.saturating_mul(2)).min(RECHECK_MOST) };
+            self.since = 0;
+        } else {
+            self.since = self.since.saturating_add(1);
+        }
+    }
+}
+
+/// What each brush's strokes learnt (see [`Chooser`]), by its id and its stamps' size (doublings),
+/// the latest last; the oldest let go of past [`LEARNT_MOST`].
+type Learnt = Vec<((String, i32), Chooser)>;
+static LEARNT: std::sync::Mutex<Learnt> = std::sync::Mutex::new(Vec::new());
+const LEARNT_MOST: usize = 64;
+
+fn learnt(key: &(String, i32)) -> Chooser {
+    let l = LEARNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    l.iter().rev().find(|(k, _)| k == key).map(|(_, c)| *c).unwrap_or_default()
+}
+
+fn learn(key: (String, i32), c: Chooser) {
+    let mut l = LEARNT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    l.retain(|(k, _)| *k != key);
+    l.push((key, c));
+    if l.len() > LEARNT_MOST {
+        l.remove(0);
+    }
+}
+
+/// How much of what `tiles`' stamps reach (pixels over the tiles) can still change, a pixel under
+/// the cap of a stamp reaching it: what a batch's work is counted in. Each mask is sampled, every
+/// [`WORK_SAMPLE`]th pixel (its share under the cap; which tiles go to the GPU is worked out whole,
+/// see [`open_tiles`]).
+fn open_work(tiles: &[TileWork], ready: &[Ready]) -> f64 {
+    let mut work = 0.0f64;
+    for t in tiles {
+        let cap = t.stamps.iter().filter_map(|k| ready.get(*k as usize)).map(|r| r.cap).fold(0.0, f32::max);
+        let share = t.mask.as_deref().map_or(1.0, |m| {
+            let (n, under) =
+                m.iter().step_by(WORK_SAMPLE).fold((0usize, 0usize), |(n, u), v| (n + 1, u + usize::from(*v < cap)));
+            under as f64 / n.max(1) as f64
+        });
+        work += t.reach(ready) as f64 * share;
+    }
+    work
+}
+
+/// [`open_work`] reads every this many pixels of a mask (not a divisor of a tile's side: the samples
+/// fall in every column).
+const WORK_SAMPLE: usize = 13;
+
+/// Which of `tiles` can still change: a pixel under the cap of a stamp reaching it (the GPU is sent
+/// only those; worked out on its time).
+fn open_tiles(tiles: &[TileWork], ready: &[Ready]) -> Vec<bool> {
+    tiles
+        .iter()
+        .map(|t| {
+            let cap = t.stamps.iter().filter_map(|k| ready.get(*k as usize)).map(|r| r.cap).fold(0.0, f32::max);
+            t.mask.as_deref().is_none_or(|m| m.iter().any(|v| *v < cap))
+        })
+        .collect()
+}
+
+/// Lays `tiles`' stamps on the GPU through `stamper` (see [`StampJob`]), only the tiles `sent`
+/// says can still change (pixels at their stamps' cap already, which the processor passes over at
+/// once, are neither sent nor read back: an opaque brush's stroke is mostly at its cap behind its
+/// newest stamps); the tiles back as they came when it couldn't, for the processor. With them,
+/// whether the GPU's time held a cost paid once ([`StampJob::warming`]).
+fn lay_on_gpu(
+    mut tiles: Vec<TileWork>,
+    ready: &[Ready],
+    look: &Look,
+    stamper: &Stamper,
+    sent: &[bool],
+) -> Result<(Vec<TileWork>, bool), Vec<TileWork>> {
+    const LEN: usize = (TILE * TILE) as usize;
+    let mut job = StampJob {
+        look: [
+            u32::from(look.inverted)
+                | u32::from(look.flip_x) << 1
+                | u32::from(look.flip_y) << 2
+                | u32::from(look.anti_aliasing) << 3
+                | u32::from(look.grain_inverted) << 4,
+            look.grain.map_or(1, |g| g.side() as u32),
+            look.grain_tile.to_bits(),
+            look.grain.map_or(1.0, |g| g.tile() as f32).to_bits(),
+            look.brightness.to_bits(),
+            look.contrast.to_bits(),
+            grain_mode_index(look.grain_blend),
+            look.shape.map_or(1, |s| s.side() as u32),
+        ],
+        stamps: Vec::with_capacity(ready.len() * STAMP_WORDS),
+        origins: Vec::with_capacity(tiles.len()),
+        lists: Vec::with_capacity(tiles.len()),
+        order: Vec::new(),
+        masks: Vec::with_capacity(tiles.len() * LEN),
+        picture: look.shape.map_or(&[][..], |s| s.pixels()),
+        grain: look.grain.map_or(&[][..], |g| g.pixels()),
+        cells: Vec::new(),
+        warming: false,
+    };
+    // each cell once
+    let mut cells: Vec<(usize, u32)> = Vec::new();
+    for r in ready {
+        let d = &r.dab;
+        let cell = r.cell.as_deref();
+        let (kind, small) = match (look.shape, cell) {
+            (None, Some(_)) => (1, 1.0),
+            (None, None) => (0, 1.0),
+            (Some(_), _) => {
+                let small = if d.radius < 0.5 { (d.radius * 2.0).powi(2) } else { 1.0 };
+                let kind = if !look.anti_aliasing {
+                    3
+                } else if cell.is_some() {
+                    1
+                } else {
+                    2
+                };
+                (kind, small)
+            }
+        };
+        let (mut cell_at, mut cell_n) = (0u32, 0u32);
+        if let (1, Some(c)) = (kind, cell) {
+            let key = std::ptr::from_ref(c) as usize;
+            cell_at = match cells.iter().find(|(k, _)| *k == key) {
+                Some((_, at)) => *at,
+                None => {
+                    let at = job.cells.len() as u32;
+                    job.cells.extend_from_slice(c.bordered());
+                    cells.push((key, at));
+                    at
+                }
+            };
+            cell_n = c.size() as u32;
+        }
+        let (sin, cos) = r.turn;
+        let f = f32::to_bits;
+        job.stamps.extend_from_slice(&[
+            f(d.x),
+            f(d.y),
+            f(d.radius),
+            f(d.aspect),
+            f(cos),
+            f(sin),
+            f(r.flow),
+            f(r.cap),
+            f(d.gradation),
+            f(d.bleed.0),
+            f(d.bleed.1),
+            f(d.grain_depth),
+            f(d.grain_movement),
+            f(look.round_edge(d.radius)),
+            r.area.x0 as u32,
+            r.area.y0 as u32,
+            r.area.x1 as u32,
+            r.area.y1 as u32,
+            kind,
+            cell_at,
+            cell_n,
+            crate::brush::atlas::whole_size(d.radius * 2.0) as u32,
+            f(small),
+            u32::from(r.grain.is_some()),
+        ]);
+    }
+    for (t, _) in tiles.iter().zip(sent).filter(|(_, s)| **s) {
+        let Some(mask) = t.mask.as_deref() else { return Err(tiles) };
+        job.origins.push([t.origin.0, t.origin.1]);
+        job.lists.push([job.order.len() as u32, t.stamps.len() as u32]);
+        job.order.extend_from_slice(&t.stamps);
+        job.masks.extend_from_slice(mask);
+    }
+    if !stamper(&mut job) || job.masks.len() != job.origins.len() * LEN {
+        return Err(tiles);
+    }
+    // each tile's mask as laid, and the pixels it changed (those not sent are as they were)
+    let laid_tiles = tiles.iter_mut().zip(sent).filter(|(_, s)| **s).map(|(t, _)| t);
+    for (t, laid) in laid_tiles.zip(job.masks.as_chunks::<LEN>().0) {
+        let Some(mask) = t.mask.as_deref_mut() else { continue };
+        let (ox, oy) = t.origin;
+        for (i, (m, now)) in mask.iter_mut().zip(laid).enumerate() {
+            if *now > *m {
+                let (x, y) = (ox + (i as u32 % TILE) as i32, oy + (i as u32 / TILE) as i32);
+                t.laid = t.laid.union(IRect::new(x, y, x + 1, y + 1));
+            }
+            *m = *now;
+        }
+    }
+    Ok((tiles, job.warming))
+}
+
 /// Tiles worked out onto the layer by several threads from this many on (each tile's pixels its own).
 const SHARED_TILES: usize = 12;
 
@@ -1223,6 +1608,131 @@ mod tests {
             quick.apply(&mut a, shown);
             assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "flow {flow}, opacity {opacity}");
         }
+    }
+
+    /// A large batch of a smooth brush's stamps is handed to the stamper with every tile it reaches
+    /// (its mask as it was) and every stamp; one the stamper refuses is laid by the processor, the
+    /// layer the same to the byte. A hard-edged brush's, a dual brush's and a small batch never go.
+    /// One the GPU warmed up on isn't timed.
+    #[test]
+    fn a_large_batch_goes_to_the_stamper_and_one_it_refuses_is_laid_here_the_same() {
+        use std::sync::{Arc, Mutex};
+        // (the batches laid on this test's thread: other tests lay theirs meanwhile, refused too, so
+        // they come out as they would)
+        let me = std::thread::current().id();
+        let seen: Arc<Mutex<Vec<(usize, usize, usize)>>> = Arc::default();
+        let s = Arc::clone(&seen);
+        set_stamper(Some(Arc::new(move |job: &mut StampJob| {
+            if let (true, Ok(mut s)) = (std::thread::current().id() == me, s.lock()) {
+                s.push((job.origins.len(), job.stamps.len() / STAMP_WORDS, job.masks.len()));
+            }
+            false
+        })));
+        let lay = |brush: &BrushSettings, dabs: &[Dab]| {
+            let mut paint = StrokePaint::new(&Raster::new(1200, 800), Rgba::BLACK, 1.0, brush, PaintMode::Paint);
+            let mut layer = Raster::new(1200, 800);
+            for d in dabs.chunks(3) {
+                let r = paint.add_dabs(d);
+                paint.apply_changed(&mut layer, r);
+            }
+            layer
+        };
+        let big: Vec<Dab> = (0..6).map(|k| dab(300.0 + 40.0 * k as f32, 400.0, 200.0)).collect();
+        let smooth = BrushSettings::new_brush();
+        let handed = lay(&smooth, &big);
+        set_stamper(None);
+        let here = lay(&smooth, &big);
+        assert_eq!(handed.read_rect(handed.bounds()), here.read_rect(here.bounds()));
+        let got = seen.lock().map(|s| s.clone()).unwrap_or_default();
+        // two batches of three 400 px stamps: the first's some 7 × 9 tiles, the second's those not
+        // at their cap already (the first's covered whole are left out), every mask whole
+        assert!(got.len() >= 2 && got[0].0 >= 36 && got[1].0 < got[0].0, "{got:?}");
+        assert!(got.iter().all(|&(tiles, stamps, masks)| stamps == 3 && tiles >= 1 && masks == tiles * MASK_LEN));
+        // a hard-edged brush, a dual brush and small stamps aren't handed over
+        let s = Arc::clone(&seen);
+        set_stamper(Some(Arc::new(move |job: &mut StampJob| {
+            if let (true, Ok(mut s)) = (std::thread::current().id() == me, s.lock()) {
+                s.push((job.origins.len(), 0, 0));
+            }
+            false
+        })));
+        let before = seen.lock().map(|s| s.len()).unwrap_or_default();
+        let hard = BrushSettings { anti_aliasing: false, ..BrushSettings::new_brush() };
+        let dual = BrushSettings { dual: Some(Box::new(BrushSettings::new_brush())), ..BrushSettings::new_brush() };
+        let small: Vec<Dab> = (0..6).map(|k| dab(300.0 + 4.0 * k as f32, 400.0, 20.0)).collect();
+        let _ = (lay(&hard, &big), lay(&dual, &big), lay(&smooth, &small));
+        set_stamper(None);
+        assert_eq!(seen.lock().map(|s| s.len()).unwrap_or_default(), before);
+        // batches the GPU warmed up on (laid, its time holding the pictures' sending) aren't
+        // timed: each next batch tries the GPU again, and nothing is kept for the brush
+        let s = Arc::clone(&seen);
+        set_stamper(Some(Arc::new(move |job: &mut StampJob| {
+            let mine = std::thread::current().id() == me;
+            if let (true, Ok(mut s)) = (mine, s.lock()) {
+                s.push((job.origins.len(), 0, 0));
+                job.warming = true;
+            }
+            mine
+        })));
+        let before = seen.lock().map(|s| s.len()).unwrap_or_default();
+        let warmed = BrushSettings { id: "tooncraft.test.warming".to_owned(), ..BrushSettings::new_brush() };
+        let _ = lay(&warmed, &big);
+        set_stamper(None);
+        assert_eq!(seen.lock().map(|s| s.len()).unwrap_or_default(), before + 2);
+        assert!((0..16).all(|size| learnt(&(warmed.id.clone(), size)) == Chooser::default()));
+    }
+
+    /// A brush's large batches go to the GPU only where it is clearly the quicker: each side tried
+    /// once, then the GPU only when its time is under the margin of the processor's, the slower side
+    /// tried again 24 batches on, then 48, 96… (so a much slower GPU costs a few batches in hundreds),
+    /// a GPU just 10 % quicker left alone; and what was learnt is kept for the brush's next strokes.
+    #[test]
+    fn large_batches_go_to_the_gpu_only_where_it_is_clearly_the_quicker() {
+        // a batch holds 100 000 pixels of work
+        let run = |c: &mut Chooser, gpu_ms: f64, cpu_ms: f64, n: usize| -> Vec<bool> {
+            (0..n)
+                .map(|_| {
+                    let (gpu, probe) = c.pick();
+                    c.tell(gpu, probe, 100_000.0, if gpu { gpu_ms } else { cpu_ms } / 1000.0);
+                    gpu
+                })
+                .collect()
+        };
+        // the GPU five times the slower (an opaque brush, large): the GPU first, the processor
+        // next, then the processor alone, the GPU not tried again for 512 batches
+        let mut c = Chooser::default();
+        let sides = run(&mut c, 20.0, 4.0, 400);
+        assert_eq!(&sides[..2], &[true, false]);
+        assert_eq!(sides.iter().filter(|g| **g).count(), 1, "{sides:?}");
+        // what that cost against the processor alone: its first try, 1 % of 400 batches
+        let spent: f64 = sides.iter().map(|g| if *g { 20.0 } else { 4.0 }).sum();
+        assert!(spent <= 400.0 * 4.0 * 1.01, "{spent}");
+        // and once tried again, still the slower: then 1024 batches on
+        let sides = run(&mut c, 20.0, 4.0, 1600);
+        let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| **g).map(|(i, _)| i).collect();
+        assert_eq!(tried.len(), 2, "{tried:?}");
+        assert!(tried[1] - tried[0] > 1000, "{tried:?}");
+        // a GPU only 10 % quicker: still the processor's, but for its tries 24, 48 and 96 batches apart
+        let mut c = Chooser::default();
+        let sides = run(&mut c, 3.6, 4.0, 200);
+        let tried: Vec<usize> = sides.iter().enumerate().filter(|(_, g)| **g).map(|(i, _)| i).collect();
+        assert_eq!(tried, [0, 26, 75, 172]);
+        // a GPU twice as quick (a soft, grained brush): it takes every batch but the processor's
+        // first try
+        let mut c = Chooser::default();
+        let sides = run(&mut c, 2.0, 4.0, 400);
+        assert_eq!(sides.iter().filter(|g| !**g).count(), 1, "{sides:?}");
+        // kept for the brush's next stroke at that size, apart from its other sizes and brushes
+        let key = ("tooncraft.test.chooser".to_owned(), 8);
+        learn(key.clone(), c);
+        assert_eq!(learnt(&key), c);
+        assert_eq!(learnt(&(key.0.clone(), 7)), Chooser::default());
+        assert_eq!(learnt(&("tooncraft.test.other".to_owned(), 8)), Chooser::default());
+        // nothing measured: nothing learnt
+        let before = c;
+        c.tell(true, false, 0.0, 1.0);
+        c.tell(false, false, 10.0, f64::NAN);
+        assert_eq!(c, before);
     }
 
     /// Big stamps laid by several threads, each taking whole tiles, each row only as far as the

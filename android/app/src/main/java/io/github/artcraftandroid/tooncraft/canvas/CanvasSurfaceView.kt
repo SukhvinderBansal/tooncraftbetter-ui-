@@ -3,6 +3,7 @@ package io.github.artcraftandroid.tooncraft.canvas
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.KeyEvent
@@ -189,26 +190,26 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until e.pointerCount) {
                     if (penStrokes.summing && e.getPointerId(i) == summedPointer) sumPressures(e, i)
+                }
+                // each sample with how long ago the system took it, so the core sees them spaced as
+                // they happened however late they come (a stalled thread's samples all at once)
+                val now = clockNow()
+                if (e.pointerCount == 1) {
                     // the samples gathered since the last event, then the event's own, in one go:
                     // the core takes every one for a smooth stroke (within a frame's budget), the
                     // last alone for the transform tool, and never keeps this thread waiting on a
                     // frame for them
-                    val pen = kind(e, i) == PointerKind.PEN
                     val samples = ArrayList<PointerSample>(e.historySize + 1)
-                    for (h in 0 until e.historySize) {
-                        samples += PointerSample(
-                            e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalPressure(i, h),
-                            e.getHistoricalTouchMajor(i, h) / 2f,
-                            if (pen) e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h) else 0f,
-                            if (pen) e.getHistoricalOrientation(i, h) else 0f,
-                        )
+                    for (h in 0..e.historySize) samples += sample(e, 0, h, now)
+                    vm.session.pointerMoves(e.getPointerId(0).toULong(), kind(e, 0), samples)
+                } else {
+                    // several pointers (a pinch): a place of each in turn, in the order they were
+                    // taken, so that no pointer's movement seems to come before the others'
+                    for (h in 0..e.historySize) {
+                        for (i in 0 until e.pointerCount) {
+                            vm.session.pointerMoves(e.getPointerId(i).toULong(), kind(e, i), listOf(sample(e, i, h, now)))
+                        }
                     }
-                    samples += PointerSample(
-                        e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
-                        if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f,
-                        if (pen) e.getOrientation(i) else 0f,
-                    )
-                    vm.session.pointerMoves(e.getPointerId(i).toULong(), kind(e, i), samples)
                 }
                 // the system's guesses of where they go next, drawn ahead until the next event
                 predict()
@@ -350,7 +351,39 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
             e.getPointerId(i).toULong(), phase, kind(e, i), e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
             if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f,
             if (pen) e.getOrientation(i) else 0f,
+            ago(e, e.historySize, clockNow()),
         )
+    }
+
+    /** Pointer [i]'s sample [h] of [e] (its history's, or the event's own at the history's size). */
+    private fun sample(e: MotionEvent, i: Int, h: Int, now: Long): PointerSample {
+        val pen = kind(e, i) == PointerKind.PEN
+        val own = h >= e.historySize
+        return PointerSample(
+            if (own) e.getX(i) else e.getHistoricalX(i, h),
+            if (own) e.getY(i) else e.getHistoricalY(i, h),
+            if (own) e.getPressure(i) else e.getHistoricalPressure(i, h),
+            (if (own) e.getTouchMajor(i) else e.getHistoricalTouchMajor(i, h)) / 2f,
+            if (!pen) 0f else if (own) e.getAxisValue(MotionEvent.AXIS_TILT, i) else e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h),
+            if (!pen) 0f else if (own) e.getOrientation(i) else e.getHistoricalOrientation(i, h),
+            ago(e, h, now),
+        )
+    }
+
+    /** Now on the clock events are timed by: nanoseconds where events say theirs in nanoseconds, else milliseconds. */
+    private fun clockNow(): Long =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) System.nanoTime() else SystemClock.uptimeMillis()
+
+    /** How long before [now] (from [clockNow]) sample [h] of [e] was taken, seconds (the event's own at the history's size). */
+    private fun ago(e: MotionEvent, h: Int, now: Long): Float {
+        val own = h >= e.historySize
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val at = if (own) e.eventTimeNanos else e.getHistoricalEventTimeNanos(h)
+            ((now - at) / 1e9).toFloat()
+        } else {
+            val at = if (own) e.eventTime else e.getHistoricalEventTime(h)
+            ((now - at) / 1e3).toFloat()
+        }
     }
 
     private fun canceled(e: MotionEvent): Boolean =

@@ -229,7 +229,8 @@ pub struct FillFlash {
 }
 
 /// One place a pointer moved through (see [`Session::pointer_moves`]): screen units, its pressure
-/// (0..1), the touch's larger radius, a pen's tilt and orientation (as [`PointerEvent`] has them).
+/// (0..1), the touch's larger radius, a pen's tilt and orientation (as [`PointerEvent`] has them),
+/// and how long before it was handed over the pointer was there (seconds; 0 when not known).
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PointerSample {
     pub x: f32,
@@ -238,6 +239,19 @@ pub struct PointerSample {
     pub radius: f32,
     pub tilt: f32,
     pub orientation: f32,
+    pub ago: f32,
+}
+
+/// The most a pointer event is taken to have waited before it was handed over (seconds): more is
+/// taken as this (a clock gone wrong rather than a wait).
+const MOST_AGO: f32 = 10.0;
+
+/// When a pointer event handed over at `now` (the session's clock) happened, `ago` seconds before:
+/// its samples keep their own spacing however late they come in together (a stall's samples
+/// would otherwise all seem to come at once: a pinch's whole movement in one step, a stroke's
+/// speed the time between calls).
+fn happened(now: f64, ago: f32) -> f64 {
+    if ago.is_finite() && ago > 0.0 { now - f64::from(ago.min(MOST_AGO)) } else { now }
 }
 
 /// A place the system expects a pointer to reach next, and its pressure then.
@@ -2002,11 +2016,13 @@ impl Session {
         self.with(|st| pointer_held(&self.shared, st, now, event))
     }
 
-    /// The places pointer `id` (of `kind`) moved through since its last event, stamped with the
-    /// session's clock, in one go: the session held once for them all. A tool that goes only by
-    /// where the pointer is (the transform tool) takes the last alone; one that draws, every one
-    /// while within a frame's budget for moves ([`input_budget::MOVE_BUDGET`]), then the last.
-    /// While the session is held elsewhere they wait beside it (see [`Session::pointer`]).
+    /// The places pointer `id` (of `kind`) moved through since its last event, each at its own time
+    /// on the session's clock (`ago` before now), in one go: the session held once for them all. A
+    /// tool that goes only by where the pointer is (the transform tool) takes the last alone; one
+    /// that draws, every one while within a frame's budget for moves
+    /// ([`input_budget::MOVE_BUDGET`]), then the last. While the session is held elsewhere they
+    /// wait beside it (see [`Session::pointer`]). Several pointers' places that came together
+    /// (two fingers' pinch) are handed over in the order they happened, a place of each in turn.
     pub fn pointer_moves(&self, id: u64, kind: PointerKind, samples: Vec<PointerSample>) {
         let now = self.shared.now();
         let events = samples.into_iter().map(|p| PointerEvent {
@@ -2019,7 +2035,7 @@ impl Session {
             radius: p.radius,
             tilt: p.tilt,
             orientation: p.orientation,
-            time: now,
+            time: happened(now, p.ago),
         });
         let Some(mut st) = self.shared.state.try_lock() else {
             self.shared.moves.lock().extend(events);
@@ -2037,8 +2053,8 @@ impl Session {
         });
     }
 
-    /// A pointer event stamped with the session's clock (`tilt` and `orientation` as
-    /// [`PointerEvent`] has them).
+    /// A pointer event on the session's clock, `ago` seconds before now when it is known (0: now;
+    /// `tilt` and `orientation` as [`PointerEvent`] has them).
     pub fn pointer_now(
         &self,
         id: u64,
@@ -2050,8 +2066,9 @@ impl Session {
         radius: f32,
         tilt: f32,
         orientation: f32,
+        ago: f32,
     ) -> Option<TouchOutcome> {
-        let time = self.shared.now();
+        let time = happened(self.shared.now(), ago);
         self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time })
     }
 

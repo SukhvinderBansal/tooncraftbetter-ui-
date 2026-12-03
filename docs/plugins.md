@@ -543,10 +543,11 @@ Build it for `wasm32-unknown-unknown` (`rustup target add wasm32-unknown-unknown
 
 ## Speed
 
-The app runs plugins on the shared host's interpreter (the same module everywhere, no code made as
-it runs; a compiler for 64-bit Android and the desktop is built in behind a switch, off for now), so
-a plugin's own code runs more slowly than the app's: keep per-pixel work to whole bands of rows read and written at
-once, never a call per pixel. A host call costs microseconds and a JSON call tens of them. The
+The app runs plugins on the shared host's compiler (Cranelift) on 64-bit Android and the desktop,
+each module compiled once and kept compiled beside the plugins (`plugin-code/`), and on its
+interpreter elsewhere and wherever the compiler can't start (`CRAFT_PLUGIN_ENGINE=interpreter` asks
+for the interpreter). Even compiled, a plugin's own code runs more slowly than the app's: keep
+per-pixel work to whole bands of rows read and written at once, never a call per pixel. A host call costs microseconds and a JSON call tens of them. The
 app's tests measure a plugin starting (module checked, compiled for the interpreter and its start
 run) and a message with one call; see `PLAN.md` for the numbers on the machines the app is built on.
 

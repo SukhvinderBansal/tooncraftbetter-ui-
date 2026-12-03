@@ -785,7 +785,14 @@ fn ui_settings(state: &HostState, args: &Value) -> Answer {
     let rows = arg(args, "rows").and_then(Value::as_array).ok_or_else(|| ApiError::bad("`rows` is a list"))?;
     let kept = state.shared.kept.lock().map(|k| k.settings.clone()).unwrap_or_default();
     let settings = read_settings(rows, &state.shared.id, &kept)?;
+    let numbers: Vec<f32> = settings.iter().map(PluginSetting::number).collect();
     state.shared.registry().settings = settings;
+    // the copy behind its doors told them, as they are now (given after its doors opened, say)
+    if let Some(plugins) = state.shared.plugins.upgrade() {
+        for (at, number) in numbers.into_iter().enumerate() {
+            plugins.engines.tell(&state.shared.id, at, number);
+        }
+    }
     // kept as given, for its card while it is off
     if let Ok(mut kept) = state.shared.kept.lock()
         && kept.rows != *rows

@@ -1282,10 +1282,11 @@ impl Plugins {
     #[uniffi::constructor]
     pub fn new(dir: String) -> Arc<Plugins> {
         let dir = PathBuf::from(dir);
-        // the engine plugins run on: the interpreter, unless the compiler is asked for
-        // (CRAFT_PLUGIN_ENGINE=compiler) where it is built in (64-bit Android and the desktop)
-        let compiler = std::env::var("CRAFT_PLUGIN_ENGINE").is_ok_and(|e| e.trim() == "compiler");
-        runtime::prefer(if compiler { runtime::EngineKind::Compiler } else { runtime::EngineKind::Interpreter });
+        // the engine plugins run on: the compiler where it is built in (64-bit Android and the
+        // desktop) and starts, else the interpreter; the interpreter when asked for
+        // (CRAFT_PLUGIN_ENGINE=interpreter)
+        let interpreter = std::env::var("CRAFT_PLUGIN_ENGINE").is_ok_and(|e| e.trim() == "interpreter");
+        runtime::prefer(if interpreter { runtime::EngineKind::Interpreter } else { runtime::EngineKind::Compiler });
         // plugins' compiled code, kept beside them (made once, not at every start)
         if let Some(parent) = dir.parent() {
             runtime::set_cache_dir(parent.join("plugin-code"));

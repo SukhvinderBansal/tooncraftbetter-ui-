@@ -279,6 +279,27 @@ fn a_brush_engine_answers_under_whichever_names_its_module_uses() {
 }
 
 #[test]
+fn settings_a_plugin_gives_after_its_doors_opened_reach_the_copy_behind_them() {
+    let (plugins, _session, dir) = pens_on("late-settings", DABS);
+    let controls =
+        |p: &Plugins| locked(&p.engines.opened).iter().find(|o| o.id == "jane.pens").unwrap().controls.clone();
+    // its door opened as it started, before it gave any settings
+    assert!(controls(&plugins).is_empty());
+    let mut state = host::HostState::bare(plugins.host("jane.pens").unwrap());
+    let rows = json!({ "rows": [
+        { "type": "slider", "key": "size", "label": "Size", "least": 1, "most": 50, "value": 8 },
+        { "type": "switch", "key": "wet", "label": "Wet", "value": true }
+    ] });
+    assert!(api::call(&mut state, "ui.settings", rows).is_ok());
+    // told the copy, and kept for the copies made from now
+    assert_eq!(controls(&plugins), [8.0, 1.0]);
+    assert!(plugins.set_slider("jane.pens.size".into(), 20.0).is_some());
+    assert_eq!(controls(&plugins), [20.0, 1.0]);
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn doors_this_app_has_open_and_others_are_told_why_not() {
     let (plugins, _session, dir) = pens_on("engine-doors", DABS);
     let mut state = host::HostState::bare(plugins.host("jane.pens").unwrap());

@@ -239,10 +239,14 @@ impl EngineDoors {
 
     /// Setting `index` of plugin `id` is `value` now: its copy told, and copies made from now.
     pub(crate) fn tell(&self, id: &str, index: usize, value: f32) {
-        if let Some(o) = locked(&self.opened).iter_mut().find(|o| o.id == id)
-            && let Some(slot) = o.controls.get_mut(index)
-        {
-            *slot = value;
+        if let Some(o) = locked(&self.opened).iter_mut().find(|o| o.id == id) {
+            // (a setting it gave after its doors opened: kept from now as well)
+            if o.controls.len() <= index {
+                o.controls.resize(index + 1, 0.0);
+            }
+            if let Some(slot) = o.controls.get_mut(index) {
+                *slot = value;
+            }
         }
         if let Some((_, copy)) = self.open.all("brush_engine").into_iter().find(|(i, _)| i == id) {
             let told = locked(&copy).copy.tell(index, value);

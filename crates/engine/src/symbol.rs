@@ -270,15 +270,30 @@ mod per_thread {
         /// Drawing symbols' pictures on this thread stops past this (see
         /// [`super::Project::show_every_symbol`]).
         pub(super) static UNTIL: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+        /// Drawing symbols' pictures on this thread stops once this is set (see
+        /// [`super::drawn_until_called_off`]).
+        pub(super) static CALLED_OFF: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+            const { std::cell::RefCell::new(None) };
     }
 }
 
-use per_thread::UNTIL;
+use per_thread::{CALLED_OFF, UNTIL};
 
 /// Whether drawing symbols' pictures stops here, the rest left to be drawn when shown: past the
-/// memory's limit (see [`crate::memory::over_limit`]) or the time it was given.
+/// memory's limit (see [`crate::memory::over_limit`]), the time it was given, or called off.
 fn stop_drawing() -> bool {
-    crate::memory::over_limit() || UNTIL.with(|u| u.get().is_some_and(|t| Instant::now() >= t))
+    crate::memory::over_limit()
+        || UNTIL.with(|u| u.get().is_some_and(|t| Instant::now() >= t))
+        || CALLED_OFF.with(|c| c.borrow().as_ref().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// `f` run with the symbols' pictures it draws on this thread stopping once `off` is set (what is
+/// left undrawn then isn't kept: a thread drawing ahead called off for newer work).
+pub fn drawn_until_called_off<T>(off: Arc<std::sync::atomic::AtomicBool>, f: impl FnOnce() -> T) -> T {
+    let was = CALLED_OFF.with(|c| c.replace(Some(off)));
+    let out = f();
+    CALLED_OFF.with(|c| c.replace(was));
+    out
 }
 
 /// A symbol clip's frame drawn, and the pass that last drew or read it.
@@ -286,6 +301,10 @@ fn stop_drawing() -> bool {
 struct KeptFrame {
     pixels: Raster,
     used: u64,
+    /// Drawn ahead of need for the shown clip's frame it names (see
+    /// [`SymbolPictures::take_ahead`]) and not read since: kept as if the last pass had read it,
+    /// within the frames' budget for those drawn ahead (the farthest ahead let go first).
+    ahead: Option<u32>,
     /// It cut to the canvases of the clips holding it (see [`fitted`]), each the size it was cut
     /// to: sharing its tiles where they lie wholly inside, so not counted again.
     cuts: Vec<((u32, u32), Raster)>,
@@ -349,6 +368,25 @@ pub struct SymbolPictures {
     frames_budget: Option<u64>,
     frames_taken: u64,
     frames_counted: HashSet<u64>,
+    /// While a symbol clip is open (see `open`): it and every clip holding it, whose frames are
+    /// neither taken from those kept nor kept (inside the open clip they show it as nothing,
+    /// outside it whole), so opening and leaving it keeps every other frame.
+    fresh_for: HashSet<Id>,
+    /// The shown clip's symbol layers past the frames' budget whose frames drawn on the processor
+    /// aren't made yet are left as they are, not drawn now (a thread draws them ahead: see
+    /// [`SymbolPictures::set_drawn_ahead`]); `owed` names them by clip and frame.
+    drawn_ahead: bool,
+    owed: Vec<(Id, u32)>,
+    /// The last pass had a layer of the shown clip past the frames' budget.
+    past_budget: bool,
+    /// The passes lay out frames ahead of the one shown (on a thread drawing ahead): the pictures
+    /// they unpack aren't kept as the shown frame's (see [`crate::unpack::next_frame`]).
+    ahead_of_shown: bool,
+    /// The most bytes of frames drawn on the processor kept between passes (see
+    /// [`SymbolPictures::set_processor_budget`]; none: [`FRAMES_MOST`]), and of those drawn ahead
+    /// (none: a third of [`FRAMES_MOST`]).
+    processor_most: Option<u64>,
+    ahead_most: Option<u64>,
 }
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
@@ -422,6 +460,172 @@ impl SymbolPictures {
         self.frames_budget = bytes;
     }
 
+    /// Keeps the frames drawn on the processor within `bytes` (a share of the device's memory),
+    /// half of it at most for those drawn ahead of need (see [`SymbolPictures::take_ahead`]).
+    pub fn set_processor_budget(&mut self, bytes: u64) {
+        self.processor_most = Some(bytes);
+        self.ahead_most = Some(bytes / 2);
+    }
+
+    /// The bytes more of frames drawn ahead these may keep.
+    pub fn ahead_room(&self) -> u64 {
+        self.ahead_most.unwrap_or(FRAMES_MOST / 3).saturating_sub(self.ahead_bytes())
+    }
+
+    /// With `on`, the passes lay out frames ahead of the one shown (see `ahead_of_shown`).
+    pub fn set_ahead_of_shown(&mut self, on: bool) {
+        self.ahead_of_shown = on;
+    }
+
+    /// With `on`, the shown clip's symbol layers past the frames' budget whose frames aren't drawn
+    /// yet are left as they are (showing what they showed) rather than drawn on the processor now:
+    /// a thread draws them ahead (see [`SymbolPictures::take_ahead`]), and [`SymbolPictures::owed`]
+    /// says which were left.
+    pub fn set_drawn_ahead(&mut self, on: bool) {
+        self.drawn_ahead = on;
+    }
+
+    /// The frames (by clip and frame) the last pass left to be drawn ahead (see
+    /// [`SymbolPictures::set_drawn_ahead`]).
+    pub fn owed(&self) -> &[(Id, u32)] {
+        &self.owed
+    }
+
+    /// Takes in the frames `made` (a copy of these, given to [`Project::make_symbols`] away from
+    /// the project) laid out and drew on the processor that these don't hold, as if the last pass
+    /// had used them: those `owed` names, each for the shown clip's frame it was drawn for (the
+    /// shown clip's layers' own, with their cuts to its canvas), kept until read (see
+    /// [`KeptFrame::ahead`]) within the budget for frames drawn ahead, past it those farthest ahead
+    /// of frame `now` (of a clip `length` frames long, playing round) let go of first; the frames
+    /// inside them within these' own budget, as frames drawn here. What was made before something it
+    /// shows changed must not be given (see [`SymbolPictures::forget_clips`]).
+    pub fn take_ahead(&mut self, made: &SymbolPictures, owed: &HashMap<(Id, u32), u32>, now: u32, length: u32) {
+        for (key, k) in &made.frames {
+            self.merge_frame(*key, k, owed.get(key).copied());
+        }
+        for (key, k) in &made.laid {
+            if self.fresh_for.contains(&key.0) || self.laid.contains_key(key) {
+                continue;
+            }
+            self.laid_bytes += k.nested.as_ref().map_or(0, |n| n.made);
+            self.laid.insert(*key, KeptLayout { used: self.pass, ..k.clone() });
+        }
+        self.let_ahead_go(now, length);
+        let most = self.processor_most.unwrap_or(FRAMES_MOST).min(FRAMES_MOST) + self.ahead_bytes();
+        if self.frames_bytes > most {
+            self.let_go_down_to(most, true);
+        }
+        self.frames_peak = self.frames_peak.max(self.frames_bytes);
+        if self.laid_bytes > FRAMES_MOST || self.laid.len() > LAID_MOST {
+            self.let_layouts_go(FRAMES_MOST, LAID_MOST, true);
+        }
+    }
+
+    /// Lets go of frames drawn ahead past their budget, those farthest ahead of frame `now` (of a
+    /// clip `length` frames long, playing round) first; never those of frame `now` itself.
+    fn let_ahead_go(&mut self, now: u32, length: u32) {
+        let most = self.ahead_most.unwrap_or(FRAMES_MOST / 3);
+        let length = length.max(1);
+        let mut ahead: Vec<((Id, u32), u32, u64)> = self
+            .frames
+            .iter()
+            .filter_map(|(key, k)| {
+                k.ahead.map(|at| (*key, (at + length - now % length) % length, k.pixels.painted_bytes()))
+            })
+            .collect();
+        let mut bytes: u64 = ahead.iter().map(|a| a.2).sum();
+        ahead.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+        for (key, distance, size) in ahead {
+            if bytes <= most || distance == 0 {
+                break;
+            }
+            if self.frames.remove(&key).is_some() {
+                self.frames_bytes = self.frames_bytes.saturating_sub(size);
+                bytes -= size;
+            }
+        }
+    }
+
+    /// Whether the last pass had a layer of the shown clip past the frames' budget (drawn on the
+    /// processor, or owed).
+    pub fn past_budget(&self) -> bool {
+        self.past_budget
+    }
+
+    /// Takes in clip frame `key` as `k` holds it, drawn elsewhere (`ahead`: ahead of need): kept as
+    /// if the last pass had used it, or, kept already, with the cuts to other canvases `k` holds
+    /// beside its own.
+    fn merge_frame(&mut self, key: (Id, u32), k: &KeptFrame, ahead: Option<u32>) {
+        if self.fresh_for.contains(&key.0) {
+            return;
+        }
+        if let Some(mine) = self.frames.get_mut(&key) {
+            for (canvas, cut) in &k.cuts {
+                if !mine.cuts.iter().any(|(c, _)| c == canvas) {
+                    if mine.cuts.len() >= CUTS_KEPT {
+                        mine.cuts.remove(0);
+                    }
+                    mine.cuts.push((*canvas, cut.clone()));
+                }
+            }
+            return;
+        }
+        self.frames_bytes += k.pixels.painted_bytes();
+        self.frames.insert(key, KeptFrame { used: self.pass, ahead, ..k.clone() });
+    }
+
+    /// The bytes of frames drawn ahead and not read since.
+    pub fn ahead_bytes(&self) -> u64 {
+        self.frames.values().filter(|k| k.ahead.is_some()).map(|k| k.pixels.painted_bytes()).sum()
+    }
+
+    /// The clips with frames kept (drawn on the processor or laid out).
+    pub fn kept_clips(&self) -> HashSet<Id> {
+        self.frames.keys().map(|k| k.0).chain(self.laid.keys().map(|k| k.0)).collect()
+    }
+
+    /// What another copy takes in of these (see [`SymbolPictures::take_ahead`]): the frames drawn
+    /// on the processor, sharing their pixels with these (the frames laid out for the GPU it lays
+    /// out itself when it shows them: those of the frames ahead would hold the pictures made for
+    /// them alone).
+    pub fn handed_over(&self) -> SymbolPictures {
+        SymbolPictures { frames: self.frames.clone(), ..SymbolPictures::default() }
+    }
+
+    /// The bytes the frames `keys` names take, as kept drawn on the processor.
+    pub fn bytes_of(&self, keys: &[(Id, u32)]) -> u64 {
+        keys.iter().filter_map(|k| self.frames.get(k)).map(|k| k.pixels.painted_bytes()).sum()
+    }
+
+    /// The frames kept drawn on the processor, by clip and frame, with the bytes each takes.
+    pub fn frames_made(&self) -> Vec<((Id, u32), u64)> {
+        self.frames.iter().map(|(key, k)| (*key, k.pixels.painted_bytes())).collect()
+    }
+
+    /// Whether clip `clip`'s frame `frame` is kept drawn on the processor (as drawn ahead).
+    pub fn has_frame(&self, clip: Id, frame: u32) -> bool {
+        self.frames.contains_key(&(clip, frame))
+    }
+
+    /// Forgets the pictures of the clips `gone` names (clips changed and every clip holding one
+    /// of them: see [`with_holders`]) and what the shown clip's layers were given from them; every
+    /// other clip's frames stay kept. How many frames (drawn and laid out) went.
+    pub fn forget_clips(&mut self, gone: &HashSet<Id>) -> usize {
+        if gone.is_empty() {
+            return 0;
+        }
+        let before = self.frames.len() + self.laid.len();
+        self.frames.retain(|(c, _), _| !gone.contains(c));
+        self.frames_bytes = self.frames.values().map(|k| k.pixels.painted_bytes()).sum();
+        self.laid.retain(|(c, _, _), _| !gone.contains(c));
+        self.laid_bytes = self.laid.values().map(|k| k.nested.as_ref().map_or(0, |n| n.made)).sum();
+        self.shown.retain(|_, (c, _, _)| !gone.contains(c));
+        self.ready.clear();
+        self.drawn.clear();
+        self.owed.clear();
+        before - self.frames.len() - self.laid.len()
+    }
+
     /// Whether frame `n`, laid out for a layer of the shown clip, fits the frames' budget with
     /// those of this pass before it, the frames inside it counted too (the GPU makes them before
     /// it); `taken`: counted whatever it takes, it shows already. Counted when it fits (a frame
@@ -451,6 +655,7 @@ impl SymbolPictures {
         self.shown.clear();
         self.ready.clear();
         self.drawn.clear();
+        self.owed.clear();
     }
 
     /// How many clip frames are kept laid out, and the bytes of the pictures they made themselves.
@@ -461,6 +666,9 @@ impl SymbolPictures {
     /// Clip `clip`'s frame `frame` laid out for a holder's canvas `canvas`, with its picture, if
     /// kept (marked used by this pass).
     fn kept_layout(&mut self, clip: Id, frame: u32, canvas: (u32, u32)) -> Option<(Option<Arc<Nested>>, Raster)> {
+        if self.fresh_for.contains(&clip) {
+            return None;
+        }
         let pass = self.pass;
         self.laid.get_mut(&(clip, frame, canvas)).map(|k| {
             k.used = pass;
@@ -471,6 +679,9 @@ impl SymbolPictures {
     /// Keeps clip `clip`'s frame `frame` laid out for `canvas`, with its picture; past
     /// [`FRAMES_MOST`] (or [`LAID_MOST`] of them) those before this pass are let go.
     fn keep_layout(&mut self, clip: Id, frame: u32, canvas: (u32, u32), nested: Option<Arc<Nested>>, picture: Raster) {
+        if self.fresh_for.contains(&clip) {
+            return;
+        }
         let bytes = nested.as_ref().map_or(0, |n| n.made);
         let kept = KeptLayout { nested, picture, used: self.pass };
         if let Some(old) = self.laid.insert((clip, frame, canvas), kept) {
@@ -544,9 +755,13 @@ impl SymbolPictures {
 
     /// Clip `clip`'s frame `frame` as drawn, if it is kept (marked read by this pass).
     fn kept_frame(&mut self, clip: Id, frame: u32) -> Option<Raster> {
+        if self.fresh_for.contains(&clip) {
+            return None;
+        }
         let pass = self.pass;
         self.frames.get_mut(&(clip, frame)).map(|k| {
             k.used = pass;
+            k.ahead = None;
             k.pixels.clone()
         })
     }
@@ -554,15 +769,22 @@ impl SymbolPictures {
     /// Clip `clip`'s frame `frame` cut to a holder's canvas `canvas`, if it is kept cut so (marked
     /// read by this pass).
     fn kept_cut(&mut self, clip: Id, frame: u32, canvas: (u32, u32)) -> Option<Raster> {
+        if self.fresh_for.contains(&clip) {
+            return None;
+        }
         let pass = self.pass;
         let k = self.frames.get_mut(&(clip, frame))?;
         let cut = k.cuts.iter().find(|(c, _)| *c == canvas).map(|(_, r)| r.clone())?;
         k.used = pass;
+        k.ahead = None;
         Some(cut)
     }
 
     /// Keeps `cut` as clip `clip`'s frame `frame` cut to `canvas`, while that frame is kept.
     fn keep_cut(&mut self, clip: Id, frame: u32, canvas: (u32, u32), cut: &Raster) {
+        if self.fresh_for.contains(&clip) {
+            return;
+        }
         if let Some(k) = self.frames.get_mut(&(clip, frame))
             && (k.pixels.width(), k.pixels.height()) != canvas
             && !k.cuts.iter().any(|(c, _)| *c == canvas)
@@ -579,6 +801,7 @@ impl SymbolPictures {
         let pass = self.pass;
         if let Some(k) = self.frames.get_mut(&(clip, frame)) {
             k.used = pass;
+            k.ahead = None;
         }
     }
 
@@ -586,17 +809,23 @@ impl SymbolPictures {
     /// [`FRAMES_MOST`] only those before it are let go (it needs its own to draw what holds them;
     /// see [`SymbolPictures::trim_frames`]).
     fn keep_frame(&mut self, clip: Id, frame: u32, pixels: Raster) {
+        if self.fresh_for.contains(&clip) {
+            return;
+        }
         let bytes = pixels.painted_bytes();
-        if let Some(old) = self.frames.insert((clip, frame), KeptFrame { pixels, used: self.pass, cuts: Vec::new() }) {
+        let kept = KeptFrame { pixels, used: self.pass, ahead: None, cuts: Vec::new() };
+        if let Some(old) = self.frames.insert((clip, frame), kept) {
             self.frames_bytes = self.frames_bytes.saturating_sub(old.pixels.painted_bytes());
         }
         self.frames_bytes += bytes;
         self.frames_peak = self.frames_peak.max(self.frames_bytes);
+        // (those drawn ahead keep within a budget of their own)
+        let ahead = if self.ahead_most.is_some() { self.ahead_bytes() } else { 0 };
         match self.most {
             // (each frame made goes to its holder as a copy sharing its tiles: letting it go here
             // costs only drawing it again should another holder show it)
-            Some(most) if self.frames_bytes > most => self.let_go_down_to(most, false),
-            _ if self.frames_bytes > FRAMES_MOST => self.let_go_down_to(FRAMES_MOST, true),
+            Some(most) if self.frames_bytes > most + ahead => self.let_go_down_to(most + ahead, false),
+            _ if self.frames_bytes > FRAMES_MOST + ahead => self.let_go_down_to(FRAMES_MOST + ahead, true),
             _ => {}
         }
     }
@@ -607,10 +836,17 @@ impl SymbolPictures {
     /// it).
     fn trim_frames(&mut self) {
         let pass = self.pass;
-        let recent: u64 = self.frames.values().filter(|k| k.used >= pass).map(|k| k.pixels.painted_bytes()).sum();
-        let target = FRAMES_BUDGET.saturating_add(recent).min(FRAMES_MOST);
-        if self.frames_bytes > target {
-            self.let_go_down_to(target, false);
+        // (those drawn ahead aside: they keep within a budget of their own)
+        let ahead = self.ahead_bytes();
+        let recent: u64 = self
+            .frames
+            .values()
+            .filter(|k| k.used >= pass && k.ahead.is_none())
+            .map(|k| k.pixels.painted_bytes())
+            .sum();
+        let target = FRAMES_BUDGET.saturating_add(recent).min(FRAMES_MOST).min(self.processor_most.unwrap_or(u64::MAX));
+        if self.frames_bytes > target + ahead {
+            self.let_go_down_to(target + ahead, false);
         }
     }
 
@@ -618,10 +854,11 @@ impl SymbolPictures {
     /// the least recently used first, then (unless `older_only`) this pass's, the largest first.
     fn let_go_down_to(&mut self, target: u64, older_only: bool) {
         let pass = self.pass;
+        // (frames drawn ahead aren't among them: see `let_ahead_go`)
         let mut order: Vec<((Id, u32), bool, u64, u64)> = self
             .frames
             .iter()
-            .filter(|(_, k)| !(older_only && k.used >= pass))
+            .filter(|(_, k)| k.ahead.is_none() && !(older_only && k.used >= pass))
             .map(|(key, k)| (*key, k.used >= pass, k.used, k.pixels.painted_bytes()))
             .collect();
         order.sort_unstable_by(|a, b| a.1.cmp(&b.1).then(if a.1 { b.3.cmp(&a.3) } else { a.2.cmp(&b.2) }));
@@ -1026,15 +1263,21 @@ pub(crate) fn show_drawing(
                 // (the shown clip's layers past the frames' budget: drawn on the processor)
                 match nested {
                     Some(n) if top && !pictures.frame_fits(&n, false) => {
-                        // (giving only what is made: a frame not drawn yet is left for the next pass)
+                        pictures.past_budget = true;
+                        // (giving only what is made: a frame not drawn yet is left for the next pass;
+                        // one drawn ahead on a thread is left as it is until that thread has drawn it)
                         let drawn = pictures.kept_cut(s.clip.id, at, canvas).is_some()
                             || pictures
                                 .frames
                                 .get(&(s.clip.id, at))
                                 .is_some_and(|k| (k.pixels.width(), k.pixels.height()) == canvas);
-                        if pictures.only_kept && !drawn {
+                        if !drawn && (pictures.only_kept || pictures.drawn_ahead) {
                             pictures.pending = was;
-                            pictures.skipped = true;
+                            if pictures.drawn_ahead {
+                                pictures.owed.push((s.clip.id, at));
+                            } else {
+                                pictures.skipped = true;
+                            }
                             continue;
                         }
                         (clip_frame_cut(symbols, s, at, canvas, pictures, chain), None)
@@ -1199,14 +1442,14 @@ impl Sources {
 
 /// The packed pictures the frames laid out for the symbol layers `clip` shows at frame `frame`
 /// lay, unpacked now on the workers (the frame shows whole: as drawing them would).
-fn unpack_laid(clip: &Clip, frame: u32) {
+fn unpack_laid(clip: &Clip, frame: u32, mark: bool) {
     let mut packed = Vec::new();
     let mut seen = HashSet::new();
     for (row, time) in clip.layers.iter().zip(clip.row_times(frame)) {
         let Some(time) = time else { continue };
         let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { continue };
         for n in d.layers.iter().filter_map(|l| l.symbol.as_ref().and_then(|u| u.nested.as_ref())) {
-            n.packed(&mut packed, &mut seen);
+            n.packed_marking(&mut packed, &mut seen, mark);
         }
     }
     crate::unpack::unpack_now(packed);
@@ -1378,7 +1621,7 @@ impl Project {
                 if let Some(clip) = scenes.get_mut(scene) {
                     show_symbols(symbols, clip, frame, canvas, pictures);
                     if unpack {
-                        unpack_laid(clip, frame);
+                        unpack_laid(clip, frame, !pictures.ahead_of_shown);
                     }
                 }
             }
@@ -1387,7 +1630,7 @@ impl Project {
                     && let Some(s) = self.symbol_mut(id)
                 {
                     if unpack {
-                        unpack_laid(&clip, frame);
+                        unpack_laid(&clip, frame, !pictures.ahead_of_shown);
                     }
                     s.clip = clip.into();
                 }
@@ -1406,9 +1649,63 @@ impl Project {
                 if let Some(clip) = self.open_symbol_shown(id, frame, pictures)
                     && pictures.gpu
                 {
-                    unpack_laid(&clip, frame);
+                    unpack_laid(&clip, frame, !pictures.ahead_of_shown);
                 }
             }
+        }
+    }
+
+    /// Draws on the processor the frames `owed` names (by clip and frame: those a pass of
+    /// `pictures` left owed, see [`SymbolPictures::owed`]) for the shown clip (scene `scene`, or
+    /// symbol clip `symbol` open), as that pass would have drawn them, one after another (side by
+    /// side, each thread would hold up to [`FRAMES_MOST`] of frames of its own), and keeps them
+    /// (and the frames inside them) in `pictures`. What was called off part way (see
+    /// [`drawn_until_called_off`]) isn't kept.
+    pub fn draw_owed(&self, scene: usize, symbol: Option<Id>, owed: &[(Id, u32)], pictures: &mut SymbolPictures) {
+        let (shown, canvas, open) = match symbol {
+            Some(id) => {
+                let Some(s) = self.symbol(id) else { return };
+                let open = Symbol { clip: empty_clip(id).into(), width: s.width, height: s.height };
+                (id, (s.width, s.height), Some(open))
+            }
+            None => {
+                let Some(c) = self.scenes.get(scene) else { return };
+                (c.id, (self.width, self.height), None)
+            }
+        };
+        let mut owed: Vec<(Id, u32)> = owed.to_vec();
+        owed.sort_unstable();
+        owed.dedup();
+        let mut p = SymbolPictures {
+            ids: self.file.clone(),
+            videos: self.videos.clone(),
+            wait: true,
+            pending: false,
+            frames: pictures.frames.clone(),
+            frames_bytes: pictures.frames_bytes,
+            pass: pictures.pass,
+            most: pictures.most,
+            ..SymbolPictures::default()
+        };
+        if let Some(open) = open {
+            p.fresh_for = with_holders(&self.symbols, &HashSet::from([open.clip.id]));
+            p.open = Some(open);
+        }
+        for (clip, at) in owed {
+            let found = match p.open.as_ref() {
+                Some(o) if o.clip.id == clip => None,
+                _ => self.symbols.iter().find(|s| s.clip.id == clip),
+            };
+            if let Some(s) = found {
+                clip_frame_cut(&self.symbols, s, at, canvas, &mut p, &mut vec![shown]);
+            }
+        }
+        for (key, k) in &p.frames {
+            pictures.merge_frame(*key, k, None);
+        }
+        pictures.frames_peak = pictures.frames_peak.max(pictures.frames_bytes);
+        if pictures.frames_bytes > FRAMES_MOST {
+            pictures.let_go_down_to(FRAMES_MOST, true);
         }
     }
 
@@ -1424,6 +1721,8 @@ impl Project {
         pictures.pending = false;
         pictures.frames_taken = 0;
         pictures.frames_counted.clear();
+        pictures.owed.clear();
+        pictures.past_budget = false;
         if !pictures.only_kept {
             pictures.trim_frames();
             pictures.trim_layouts();
@@ -1449,11 +1748,14 @@ impl Project {
         let canvas = (s.width, s.height);
         let mut clip = (*s.clip).clone();
         pictures.open = Some(Symbol { clip: empty_clip(id).into(), width: s.width, height: s.height });
+        // (the frames of it and of the clips holding it show it otherwise inside it)
+        pictures.fresh_for = with_holders(&self.symbols, &HashSet::from([id]));
         if pictures.gpu && !pictures.only_kept {
             pictures.sources = Some(self.sources(pictures.open.clone()));
         }
         show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
         pictures.open = None;
+        pictures.fresh_for.clear();
         Some(clip)
     }
 
@@ -1530,6 +1832,24 @@ impl Project {
         c
     }
 
+    /// As [`Project::with_symbols_at`], the frames drawn on the way taken from and kept in
+    /// `pictures` (drawn on the processor; videos' pictures decoded at once), so that drawing
+    /// another frame (or the same again) draws only what isn't kept there.
+    pub fn with_symbols_kept(
+        &self,
+        clip: &Clip,
+        frame: u32,
+        canvas: (u32, u32),
+        pictures: &mut SymbolPictures,
+    ) -> Clip {
+        pictures.gpu = false;
+        self.prepare_pass(pictures);
+        pictures.wait = true;
+        let mut c = clip.clone();
+        show_symbols(&self.symbols, &mut c, frame, canvas, pictures);
+        c
+    }
+
     /// As [`Project::with_symbols_at`], the frames drawn on the way kept within `bytes` (a
     /// thumbnail made on a device short of memory).
     pub fn with_symbols_within(&self, clip: &Clip, frame: u32, canvas: (u32, u32), bytes: u64) -> Clip {
@@ -1546,8 +1866,25 @@ impl Project {
 
     /// Every symbol clip `clip` holds symbol layers of, and those they hold, in turn (each once).
     pub fn symbols_in(&self, clip: &Clip) -> Vec<Id> {
+        self.symbols_from(uses(clip))
+    }
+
+    /// As [`Project::symbols_in`], symbol layer `except` left out (a symbol entered through it).
+    pub fn symbols_in_except(&self, clip: &Clip, except: Id) -> Vec<Id> {
+        let top = clip
+            .layers
+            .iter()
+            .flat_map(|r| &r.drawings)
+            .flat_map(|d| &d.layers)
+            .filter(|l| l.id != except)
+            .filter_map(|l| l.symbol.as_ref().map(|u| u.clip))
+            .collect();
+        self.symbols_from(top)
+    }
+
+    /// The clips `pending` names and those they hold, in turn (each once).
+    fn symbols_from(&self, mut pending: Vec<Id>) -> Vec<Id> {
         let mut out = Vec::new();
-        let mut pending: Vec<Id> = uses(clip);
         while let Some(id) = pending.pop() {
             if out.contains(&id) {
                 continue;
@@ -1569,6 +1906,27 @@ impl Project {
         pictures.wait = true;
         show_symbols(&self.symbols, clip, frame, (self.width, self.height), pictures);
     }
+}
+
+/// The clips `ids` names and every clip of `symbols` holding one of them: a symbol layer of it
+/// showing one, or showing a clip that holds one, in turn.
+pub fn with_holders(symbols: &[Symbol], ids: &HashSet<Id>) -> HashSet<Id> {
+    let mut held_by: HashMap<Id, Vec<Id>> = HashMap::new();
+    for s in symbols {
+        for u in uses(&s.clip) {
+            held_by.entry(u).or_default().push(s.clip.id);
+        }
+    }
+    let mut out = ids.clone();
+    let mut todo: Vec<Id> = ids.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        for &h in held_by.get(&id).into_iter().flatten() {
+            if out.insert(h) {
+                todo.push(h);
+            }
+        }
+    }
+    out
 }
 
 /// The clips the symbol layers of `clip` show.
@@ -2248,6 +2606,61 @@ mod tests {
         again.show_symbols(0, None, 1, &mut more);
         let m = again.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().and_then(|u| u.nested.clone());
         assert!(m.is_some_and(|m| Arc::ptr_eq(&m, &n)));
+    }
+
+    /// Frames drawn ahead taken in within their budget (half the processor's): past it those
+    /// farthest ahead of the frame shown are let go of first, playing round the clip's end.
+    #[test]
+    fn frames_drawn_ahead_stay_within_their_budget_the_farthest_let_go_first() {
+        let mut p = Project::new("a", 128, 128, 24);
+        let mut row = p.new_animation_layer("Frames");
+        let mut drawings = Vec::new();
+        for f in 1..=8u32 {
+            let mut d = p.new_drawing(f, 1);
+            d.layers[0].pixels = Raster::new(128, 128);
+            d.layers[0].pixels.paste(0, 0, 64, 64, &[(f * 30) as u8, 0, 0, 255].repeat(64 * 64));
+            drawings.push(d);
+        }
+        row.drawings = drawings;
+        let id = p.new_symbol("Eight", (128, 128), 24, vec![row]);
+        let s = p.symbol(id).cloned().unwrap();
+        let mut made = SymbolPictures::of(&p.file);
+        let mut owed = HashMap::new();
+        for f in 1..=8 {
+            let _ = clip_frame_cut(&p.symbols, &s, f, (128, 128), &mut made, &mut vec![p.scenes[0].id]);
+            owed.insert((id, f), f);
+        }
+        let one = made.bytes_of(&[(id, 1)]);
+        assert!(one > 0);
+        let mut here = SymbolPictures::of(&p.file);
+        // room for three frames drawn ahead; the frame shown is 6, the clip plays round
+        here.set_processor_budget(6 * one);
+        here.take_ahead(&made, &owed, 6, 8);
+        let kept: HashSet<u32> = here.frames_made().into_iter().map(|((_, f), _)| f).collect();
+        assert_eq!(kept, [6, 7, 8].into(), "the nearest ahead kept");
+        assert!(here.ahead_bytes() <= 3 * one);
+        assert_eq!(here.ahead_room(), 0);
+        // on to frame 8: what comes after it (1 and 2) is nearer than what lies behind (6, 7)
+        here.take_ahead(&made, &owed, 8, 8);
+        let kept: HashSet<u32> = here.frames_made().into_iter().map(|((_, f), _)| f).collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.contains(&8) && !kept.contains(&5), "{kept:?}");
+    }
+
+    /// A frame drawn elsewhere (ahead of need) taken in with its cut to a holder's canvas, also
+    /// where the frame itself is kept already without that cut: the layer showing it finds it.
+    #[test]
+    fn frames_taken_in_bring_their_cuts_to_the_canvas() {
+        let p = rig();
+        let s = p.symbols[1].clone();
+        let mut here = SymbolPictures::of(&p.file);
+        let _ = clip_frame(&p.symbols, &s, 1, &mut here, &mut vec![p.scenes[0].id]);
+        let mut there = here.clone();
+        let cut = clip_frame_cut(&p.symbols, &s, 1, (120, 80), &mut there, &mut vec![p.scenes[0].id]);
+        assert!(here.kept_cut(s.clip.id, 1, (120, 80)).is_none());
+        here.take_ahead(&there, &[((s.clip.id, 1), 1)].into(), 1, 3);
+        let taken = here.kept_cut(s.clip.id, 1, (120, 80)).unwrap();
+        assert_eq!(taken.read_rect(taken.bounds()), cut.read_rect(cut.bounds()));
     }
 
     /// With a frames' budget smaller than the shown symbol's frames take on the GPU (its own and

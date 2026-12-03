@@ -79,6 +79,7 @@ pub(crate) mod sound;
 pub mod step_name;
 pub(crate) mod svg_import;
 mod symbols;
+pub(crate) mod symbols_ahead;
 pub(crate) mod text;
 pub mod text_edit;
 pub(crate) mod timeline_drag;
@@ -965,10 +966,22 @@ pub struct Editor {
     /// The symbols' pictures a frame's made ones took the place of: let go of once the session is
     /// (see [`Editor::take_let_go`]).
     let_go: Option<tooncraft_engine::symbol::SymbolPictures>,
+    /// The thread drawing symbol layers' frames past the GPU's budget ahead of need (see
+    /// `symbols_ahead`), and whether the canvas leaves them to it (else it draws them itself).
+    ahead: symbols_ahead::SymbolsAhead,
+    drawn_ahead: bool,
+    /// The scene, symbol clip and frame of the last frame drawn that owed symbols' frames to the
+    /// thread; and one the thread drew that still owed them, drawn by the canvas itself next.
+    owed_at: Option<((usize, Option<Id>), u32)>,
+    ahead_inline: Option<((usize, Option<Id>), u32)>,
+    /// The frame whose owed symbols' frames were last asked of the thread by name.
+    owed_named: Option<((usize, Option<Id>), u32)>,
     /// Settings' symbol context (the clips a symbol was entered from, drawn behind it): shown,
-    /// and how strongly; and its picture, made when it is first drawn.
+    /// and how strongly; its picture, made when it is first drawn; and the frames of the symbols in
+    /// it drawn on the way, kept for the next time it is made.
     symbol_context: (bool, f32),
     context_picture: Option<Raster>,
+    context_symbols: tooncraft_engine::symbol::SymbolPictures,
     /// The Library sheet's tab, select mode and search.
     clip_library: clip_library::LibraryState,
     /// The smudge tool's Liquify: its settings, its session and its stroke.
@@ -1193,8 +1206,14 @@ impl Editor {
             kept: frame_work::Kept::default(),
             symbol_pictures: tooncraft_engine::symbol::SymbolPictures::default().with_gpu(true),
             let_go: None,
+            ahead: symbols_ahead::SymbolsAhead::default(),
+            drawn_ahead: false,
+            owed_at: None,
+            ahead_inline: None,
+            owed_named: None,
             symbol_context: (true, 0.5),
             context_picture: None,
+            context_symbols: tooncraft_engine::symbol::SymbolPictures::default().within(symbols::CONTEXT_FRAMES_MOST),
             clip_library: clip_library::LibraryState::default(),
             lq: liquify::LiquifyState::default(),
             vsmudge: None,
@@ -1484,11 +1503,9 @@ impl Editor {
             self.tidy_secondary();
             // redone, the step brings back the rows and keys selected after it
             before.keys_other = Some(self.keys_now());
-            let symbols_changed = self.symbols_changed_since(&before.project);
+            let changed = self.symbols_changed(&before.project);
             self.record_step(name, before);
-            if symbols_changed {
-                self.forget_symbol_pictures();
-            }
+            self.forget_changed_symbols(changed);
             self.merging = None;
             self.changed();
             true
@@ -1520,7 +1537,8 @@ impl Editor {
         if changed {
             self.settle_groups();
             if !self.project.symbols.shares(&symbols) {
-                self.forget_symbol_pictures();
+                let clips = symbols::changed_clips(&symbols, &self.project.symbols);
+                self.forget_changed_symbols(symbols::SymbolsChange::Clips(clips));
             }
             let project = &self.project;
             if let Some(last) = self.history.last_undo_mut() {
@@ -3369,8 +3387,9 @@ impl Editor {
                 let id = l.id;
                 self.recentre_holders(id);
             }
+            let changed = self.symbols_changed(&before.project);
             self.record_step(Step::Fill, before);
-            self.forget_symbol_pictures();
+            self.forget_changed_symbols(changed);
             self.changed();
         }
         // a shape that followed the pen is laid as it is now, and kept for Edit Shape
@@ -3445,11 +3464,12 @@ impl Editor {
         }
         // and so do the groups holding it
         self.recentre_holders(layer);
+        let changed = self.symbols_changed(&before.project);
         self.record_step(name, before);
         if let Some(shape) = shaped {
             self.keep_shape(shape, edited);
         }
-        self.forget_symbol_pictures();
+        self.forget_changed_symbols(changed);
         self.changed();
     }
 

@@ -125,6 +125,17 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;
                 }
+                // symbols' frames the frame owes drawn ahead: drawn again as they come (looked for
+                // every 16 ms while it owes them)
+                if st.editor.symbols_owed() {
+                    let ahead = crate::editor::symbols_ahead::made_count();
+                    if st.ahead_seen != ahead {
+                        st.ahead_seen = ahead;
+                        break;
+                    }
+                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
+                    continue;
+                }
                 if st.editor.has_selection() {
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;

@@ -35,11 +35,11 @@ impl log::Log for SlowFrames {
 
 static SLOW: SlowFrames = SlowFrames;
 
-/// Waits (10 s at most) until the current frame's pictures are all unpacked.
+/// Waits (60 s at most) until the current frame's pictures are all there to draw it whole.
 fn wait_for_frame(s: &Session) -> bool {
     let started = Instant::now();
     while !s.frame_pictures_ready() {
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > Duration::from_secs(60) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -85,6 +85,8 @@ fn the_named_project_draws_in_time() {
     let _ = log::set_logger(&SLOW).map(|()| log::set_max_level(log::LevelFilter::Warn));
     let s = Session::new();
     s.set_memory(TOTAL, FREE, APP);
+    // (`TC_DRAWN_AHEAD=1`: symbol layers past the GPU's budget drawn ahead on a thread)
+    s.set_symbols_drawn_ahead(std::env::var_os("TC_DRAWN_AHEAD").is_some());
     let (w, h) = SCREEN;
     s.set_viewport(w as f32, h as f32, 2.0, 100.0, 100.0, 100.0, 120.0);
     let started = Instant::now();
@@ -171,11 +173,23 @@ fn the_named_project_draws_in_time() {
     let mut hashes = Vec::new();
     let mut memory = Vec::new();
     let mut gpu_bytes = Vec::new();
+    let mut whole = Vec::new();
     let frames: Vec<f64> = (2..=49)
         .map(|frame| {
+            let stepped = Instant::now();
             s.go_to_frame(frame);
             assert!(wait_for_frame(&s), "frame {frame}");
-            let took = draw(&mut renderer);
+            let mut took = draw(&mut renderer);
+            // (what it owed the thread drawing ahead waited for, then drawn again)
+            // (100 draws at most)
+            for _ in 0..100 {
+                if s.frame_drawn_whole() {
+                    break;
+                }
+                assert!(wait_for_frame(&s), "frame {frame}");
+                took = draw(&mut renderer);
+            }
+            whole.push(stepped.elapsed().as_secs_f64() * 1000.0);
             held.push(s.last_frame_times().held.as_secs_f64() * 1000.0);
             hashes.push(screen_hash());
             memory.push(s.symbol_frames_memory());
@@ -190,6 +204,9 @@ fn the_named_project_draws_in_time() {
         .collect();
     report("frames 2 to 49, one a draw", &frames);
     let each: Vec<String> = frames.iter().map(|t| format!("{t:.0}")).collect();
+    println!("  each, ms: {}", each.join(" "));
+    report("  from the step to the frame drawn whole", &whole);
+    let each: Vec<String> = whole.iter().map(|t| format!("{t:.0}")).collect();
     println!("  each, ms: {}", each.join(" "));
     report("  of which holding the session", &held);
     let all = hashes.iter().fold(FNV_START, |h, x| fnv(h, &x.to_le_bytes()));
@@ -224,6 +241,59 @@ fn the_named_project_draws_in_time() {
         "  symbols' frames kept between frames: {lo:.0}–{hi:.0} MB counted ({olo:.0}–{ohi:.0} MB with shared tiles once),          {} frames at most; the most counted while a frame was made: {:.0} MB",
         memory.iter().map(|m| m.frames).max().unwrap_or(0),
         mb(peak)
+    );
+    // played from frame 1 as the app plays: the playhead ticked every 16 ms on a thread of its own
+    // while the canvas draws one frame after another; each draw told whole when it owed no symbol
+    // layer's frame to the thread drawing ahead (the onion skin hides while playing, so the
+    // screens aren't the steps')
+    s.go_to_frame(1);
+    assert!(wait_for_frame(&s));
+    draw(&mut renderer);
+    // (100 draws at most)
+    for _ in 0..100 {
+        if s.frame_drawn_whole() {
+            break;
+        }
+        assert!(wait_for_frame(&s));
+        draw(&mut renderer);
+    }
+    let playing = std::sync::atomic::AtomicBool::new(true);
+    let mut played: Vec<(u32, f64, bool)> = Vec::new();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            s.play_pause();
+            while playing.load(std::sync::atomic::Ordering::Relaxed) {
+                s.tick();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            s.play_pause();
+        });
+        while started.elapsed() < Duration::from_secs(30) {
+            let frame = s.timeline().frame;
+            if frame > 49 || (frame < 2 && started.elapsed() > Duration::from_secs(1)) {
+                break;
+            }
+            let took = draw(&mut renderer);
+            played.push((frame, took, !s.symbols_owed()));
+        }
+        playing.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    let took: Vec<f64> = played.iter().map(|p| p.1).collect();
+    let mut shown: Vec<u32> = played.iter().filter(|p| p.0 >= 2).map(|p| p.0).collect();
+    shown.dedup();
+    let whole_frames: std::collections::BTreeSet<u32> = played.iter().filter(|p| p.2).map(|p| p.0).collect();
+    report("played frames 1 to 49 (ticked every 16 ms)", &took);
+    println!(
+        "  {:.1} s; frames 2 to 49 shown: {}, {} of them drawn whole at least once; the draws, frame:ms (* whole): {}",
+        started.elapsed().as_secs_f64(),
+        shown.len(),
+        whole_frames.len(),
+        played
+            .iter()
+            .map(|p| format!("{}:{:.0}{}", p.0, p.1, if p.2 { "*" } else { "" }))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
 }
 
@@ -296,6 +366,21 @@ impl Screen {
         Screen { renderer: within_the_tablets_budgets(Renderer::new(&gpu.device, format)), target, readback }
     }
 
+    /// As [`Screen::draw`], drawn again until it shows everything (a symbol layer's frame owed to
+    /// the thread drawing ahead waited for).
+    fn draw_whole(&mut self, gpu: &Gpu, s: &Session) -> Vec<u8> {
+        let mut out = self.draw(gpu, s);
+        // (100 draws at most)
+        for _ in 0..100 {
+            if s.frame_drawn_whole() {
+                break;
+            }
+            assert!(wait_for_frame(s));
+            out = self.draw(gpu, s);
+        }
+        out
+    }
+
     /// `s`'s canvas drawn, waited for and read back (the rows 256-byte aligned: 1920 × 4 is).
     fn draw(&mut self, gpu: &Gpu, s: &Session) -> Vec<u8> {
         let (w, h) = SCREEN;
@@ -357,7 +442,7 @@ fn the_named_projects_screens_match_the_processors_drawing() {
             s.go_to_frame(frame);
             assert!(wait_for_frame(s), "frame {frame}");
         }
-        let (x, y) = (a.draw(&gpu, &on_gpu), b.draw(&gpu, &on_cpu));
+        let (x, y) = (a.draw_whole(&gpu, &on_gpu), b.draw_whole(&gpu, &on_cpu));
         let (m, n) =
             x.iter().zip(&y).fold((0u8, 0usize), |(m, n), (p, q)| (m.max(p.abs_diff(*q)), n + usize::from(p != q)));
         if n > worst.1 {

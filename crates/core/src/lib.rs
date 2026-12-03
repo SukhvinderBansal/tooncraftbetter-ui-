@@ -948,12 +948,22 @@ impl MemoryFacts {
     fn gpu_frames_budget(&self) -> u64 {
         tooncraft_gpu::frames_budget_for(self.gpu_total())
     }
+
+    /// The most bytes of symbol frames drawn on the processor kept at once (see
+    /// `editor::symbols_ahead::processor_budget_for`).
+    fn processor_frames_budget(&self) -> u64 {
+        editor::symbols_ahead::processor_budget_for(self.gpu_total())
+    }
 }
 
-/// An editor on `project`, its symbol frames on the GPU within the budget `memory` gives.
+/// An editor on `project`, its symbol frames on the GPU within the budget `memory` gives, those
+/// past it drawn on the processor within its own. (Drawing those ahead on a thread of their own,
+/// `Editor::set_symbols_drawn_ahead`, stays off until it keeps within a tablet's memory: on the
+/// big rig it held some 0.7 GB more than drawing them in turn.)
 fn editor_within(project: Project, memory: &MemoryFacts) -> Editor {
     let mut e = Editor::new(project);
     e.set_symbol_frames_budget(Some(memory.gpu_frames_budget()));
+    e.set_symbol_processor_budget(memory.processor_frames_budget());
     e
 }
 
@@ -1034,6 +1044,8 @@ pub(crate) struct State {
     /// How many pictures had been unpacked when the screen was last drawn (one unpacked since: it
     /// is drawn again, in place of the clear one shown meanwhile).
     pub(crate) unpacked_seen: u64,
+    /// How many symbols' frames had been drawn ahead when the screen was last drawn for them.
+    pub(crate) ahead_seen: u64,
     /// What the system said of the device's memory (see [`Session::set_memory`]).
     pub(crate) memory: MemoryFacts,
     /// How often unpacking a picture had been refused for want of memory when the screen was last
@@ -1276,6 +1288,13 @@ impl Session {
     /// processor as an export draws them: for comparing the two.
     pub fn set_gpu_symbols(&self, on: bool) {
         self.edit(|e| e.set_gpu_symbols(on));
+    }
+
+    /// Whether symbol layers past the GPU's budget are drawn ahead on a thread of their own, a
+    /// frame showing what is made meanwhile (off: the canvas draws them itself, as it does by
+    /// default): for measuring.
+    pub fn set_symbols_drawn_ahead(&self, on: bool) {
+        self.edit(|e| e.set_symbols_drawn_ahead(on));
     }
 
     /// The memory free now (bytes): the least of what the system says now and what it last told.
@@ -1849,6 +1868,7 @@ impl Session {
             stop: false,
             drawn: 0,
             unpacked_seen: 0,
+            ahead_seen: 0,
             memory,
             refusals_seen: tooncraft_engine::unpack::short_of_memory(),
             opens: 0,
@@ -2286,12 +2306,20 @@ impl Session {
         })
     }
 
-    /// Whether pictures the project's file left packed are being unpacked (the screen is drawn
-    /// again as they come), or one came since this was last asked.
+    /// Whether pictures the project's file left packed are being unpacked, or symbols' frames
+    /// the frame shown owes are being drawn ahead (the screen is drawn again as they come), or
+    /// one came since this was last asked.
     pub fn pictures_unpacking(&self) -> bool {
         let count = tooncraft_engine::raster::unpacked_count();
-        let came = self.with(|st| std::mem::replace(&mut st.unpacked_seen, count) != count);
-        came || tooncraft_engine::unpack::unpacking()
+        let ahead = editor::symbols_ahead::made_count();
+        let (came, owed) = self.with(|st| {
+            let owed = st.editor.symbols_owed();
+            let unpacked = std::mem::replace(&mut st.unpacked_seen, count) != count;
+            let drawn = owed && std::mem::replace(&mut st.ahead_seen, ahead) != ahead;
+            let came = unpacked || drawn;
+            (came, owed)
+        });
+        came || owed || tooncraft_engine::unpack::unpacking()
     }
 
     /// Layer `index`'s thumbnail, `width` x `height` pixels.
@@ -3060,6 +3088,7 @@ impl Session {
         self.with(|st| {
             st.memory = facts;
             st.editor.set_symbol_frames_budget(Some(facts.gpu_frames_budget()));
+            st.editor.set_symbol_processor_budget(facts.processor_frames_budget());
         });
         tooncraft_engine::unpack::set_budget(budget);
         log::info!(
@@ -3072,12 +3101,25 @@ impl Session {
     }
 
     /// Whether every picture the current frame shows is unpacked (those that aren't are asked for
-    /// first: a clear picture shows in their place meanwhile).
+    /// first: a clear picture shows in their place meanwhile), and the symbols' frames it owed to
+    /// the thread drawing ahead are drawn.
     pub fn frame_pictures_ready(&self) -> bool {
-        let now = self.with(|st| st.editor.pictures_now());
+        let (now, symbols) = self.with(|st| (st.editor.pictures_now(), st.editor.symbols_ready_now()));
         let ready = now.is_empty();
         tooncraft_engine::unpack::unpack_soon(now, true);
-        ready
+        ready && symbols
+    }
+
+    /// Whether the last frame drawn showed everything the current frame holds (a symbol layer it
+    /// owed the thread drawing ahead, or a picture not made yet, is drawn again as it comes).
+    pub fn frame_drawn_whole(&self) -> bool {
+        self.with(|st| st.editor.frame_drawn_whole())
+    }
+
+    /// Whether the last frame drawn left symbol layers showing what they showed, their frames
+    /// owed to the thread drawing ahead (to measure: see `editor::symbols_ahead`).
+    pub fn symbols_owed(&self) -> bool {
+        self.with(|st| st.editor.symbols_owed())
     }
 
     /// Whether a frame of the project opened last has been drawn: until then an open isn't over

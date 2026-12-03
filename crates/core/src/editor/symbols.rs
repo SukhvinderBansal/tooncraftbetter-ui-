@@ -6,6 +6,8 @@
 //! at the frame the symbol showed, and the breadcrumb leads back to where the editor was. Undo
 //! steps are the project's: undoing one taken in another clip opens that clip alone.
 
+use std::collections::HashSet;
+
 use crate::editor::Step;
 use tooncraft_engine::export::render::{self, Resampling};
 use tooncraft_engine::geom::Affine;
@@ -21,6 +23,45 @@ use super::{Editor, LayerList, open_clip};
 
 /// The id the clips a symbol was entered from are drawn behind it with.
 pub(crate) const CONTEXT_ID: u64 = u64::MAX - 4;
+
+/// The most bytes of symbols' frames kept from drawing the clips a symbol was entered from, for
+/// the next time they are drawn (another symbol entered there, an edit, a symbol left).
+pub(crate) const CONTEXT_FRAMES_MOST: u64 = 128 << 20;
+
+/// What a change did to what the symbols' frames are drawn from (see
+/// [`Editor::symbols_changed`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SymbolsChange {
+    /// Nothing they are drawn from.
+    None,
+    /// These symbol clips (each changed, made or taken away), the rest as they were.
+    Clips(HashSet<Id>),
+    /// The videos or the file's ids: every frame may draw otherwise.
+    All,
+}
+
+/// The symbol clips `after` holds otherwise than `before` (changed, of another size, new) or no
+/// longer holds: each clip shared by both lists is the same.
+pub(crate) fn changed_clips(
+    before: &tooncraft_engine::project::Symbols,
+    after: &tooncraft_engine::project::Symbols,
+) -> HashSet<Id> {
+    if after.shares(before) {
+        return HashSet::new();
+    }
+    let mut out = HashSet::new();
+    for s in after.iter() {
+        let same = before
+            .iter()
+            .find(|b| b.clip.id == s.clip.id)
+            .is_some_and(|b| b.clip.shares(&s.clip) && (b.width, b.height) == (s.width, s.height));
+        if !same {
+            out.insert(s.clip.id);
+        }
+    }
+    out.extend(before.iter().map(|b| b.clip.id).filter(|id| !after.iter().any(|s| s.clip.id == *id)));
+    out
+}
 
 /// A symbol clip entered to edit, and where the editor was in the clip it was entered from.
 #[derive(Clone, Debug)]
@@ -76,20 +117,28 @@ fn loop_place(u: &SymbolUse) -> u32 {
     }
 }
 
-/// `clip` with layer `id` hidden (the symbol layer a clip was entered through).
+/// `clip` with layer `id` hidden (the symbol layer a clip was entered through), and no longer a
+/// symbol layer: its frame isn't drawn for a picture that doesn't show it.
 fn without(clip: &Clip, id: Id) -> Clip {
     let mut c = clip.clone();
     for l in c.layers.iter_mut().flat_map(|r| r.drawings.iter_mut()).flat_map(|d| d.layers.iter_mut()) {
         if l.id == id {
             l.visible = false;
+            l.symbol = None;
         }
     }
     c
 }
 
 /// Frame `frame` of `clip` (on `canvas`) as a picture, its symbol layers showing.
-fn clip_picture(p: &Project, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Raster {
-    let shown = p.with_symbols_at(clip, frame, canvas);
+fn clip_picture(
+    p: &Project,
+    clip: &Clip,
+    frame: u32,
+    canvas: (u32, u32),
+    pictures: &mut tooncraft_engine::symbol::SymbolPictures,
+) -> Raster {
+    let shown = p.with_symbols_kept(clip, frame, canvas, pictures);
     let cap = tooncraft_engine::effects::render::cap(tooncraft_engine::effects::render::DEFAULT_QUALITY);
     let bytes = render::frame(&shown, &p.file, frame, canvas, canvas.0, canvas.1, Resampling::Standard, cap);
     let mut r = Raster::new(canvas.0, canvas.1);
@@ -100,12 +149,14 @@ fn clip_picture(p: &Project, clip: &Clip, frame: u32, canvas: (u32, u32)) -> Ras
 
 /// The picture of the clips a symbol open on a canvas `canvas` was entered from (`entered`, the
 /// innermost last; the outermost from scene `scene` of `project`), each without the symbol layer
-/// entered through, at the frame they were left on, where they lie around it.
+/// entered through, at the frame they were left on, where they lie around it; the symbols' frames
+/// in them taken from and kept in `pictures`.
 pub(crate) fn context_picture(
     project: &Project,
     entered: &[Entered],
     scene: usize,
     canvas: (u32, u32),
+    pictures: &mut tooncraft_engine::symbol::SymbolPictures,
 ) -> Option<Raster> {
     let top = entered.last()?;
     top.through?;
@@ -127,7 +178,7 @@ pub(crate) fn context_picture(
     }
     let mut out = Raster::new(canvas.0, canvas.1);
     for (clip, size, layer, map) in levels.into_iter().rev() {
-        let picture = clip_picture(project, &without(clip, layer), frame, size);
+        let picture = clip_picture(project, &without(clip, layer), frame, size, pictures);
         out.composite_over(&place(&picture, map, canvas.0, canvas.1, false), 1.0);
     }
     Some(out)
@@ -161,15 +212,59 @@ impl Editor {
         self.symbol_pictures.frames_memory()
     }
 
-    /// Whether what the symbols' frames are drawn from changed since `before` (a copy of the
-    /// project): the symbol clips (shared with it until one of them changes them), the videos and
-    /// the file's ids. A step changing only the scene keeps every frame drawn.
-    pub(crate) fn symbols_changed_since(&self, before: &tooncraft_engine::project::Project) -> bool {
+    /// What changed since `before` (a copy of the project) of what the symbols' frames are drawn
+    /// from: the symbol clips (shared with it until one of them changes them), the videos and the
+    /// file's ids. A step changing only the scene keeps every frame drawn, one changing a clip
+    /// every frame but that clip's and its holders'.
+    pub(crate) fn symbols_changed(&self, before: &tooncraft_engine::project::Project) -> SymbolsChange {
         let videos =
             |p: &tooncraft_engine::project::Project| p.videos.iter().map(|v| (v.id, v.bytes.len())).collect::<Vec<_>>();
-        !self.project.symbols.shares(&before.symbols)
-            || videos(&self.project) != videos(before)
-            || self.project.file != before.file
+        if videos(&self.project) != videos(before) || self.project.file != before.file {
+            return SymbolsChange::All;
+        }
+        let clips = changed_clips(&before.symbols, &self.project.symbols);
+        if clips.is_empty() { SymbolsChange::None } else { SymbolsChange::Clips(clips) }
+    }
+
+    /// Forgets the symbols' pictures `change` may have changed: every one, or those of the clips
+    /// changed and of the clips holding them (the picture behind an open symbol with them, when it
+    /// shows one), the rest kept.
+    pub(crate) fn forget_changed_symbols(&mut self, change: SymbolsChange) {
+        let clips = match change {
+            SymbolsChange::None => return,
+            SymbolsChange::All => {
+                self.forget_symbol_pictures();
+                return;
+            }
+            SymbolsChange::Clips(clips) => clips,
+        };
+        let gone = tooncraft_engine::symbol::with_holders(&self.project.symbols, &clips);
+        self.symbol_pictures.forget_clips(&gone);
+        self.context_symbols.forget_clips(&gone);
+        if self.context_shows_any(&clips, &gone) {
+            self.context_picture = None;
+        }
+        // (pictures made away from the editor before now aren't taken in)
+        self.kept.symbols = super::frame_work::fresh();
+        self.ahead.call_off();
+    }
+
+    /// Whether the picture of the clips the open symbol was entered from shows any change: one of
+    /// those clips changed (`changed`), or a symbol layer in them (the layer each was entered
+    /// through left out) showing a clip changed or holding one (`gone`).
+    fn context_shows_any(&self, changed: &HashSet<Id>, gone: &HashSet<Id>) -> bool {
+        for (k, e) in self.entered.iter().enumerate() {
+            let Some((layer, _)) = e.through else { continue };
+            let parent = match k.checked_sub(1).and_then(|j| self.entered.get(j)) {
+                Some(outer) if changed.contains(&outer.clip) => return true,
+                Some(outer) => self.project.symbol(outer.clip).map(|s| &*s.clip),
+                None => self.project.scenes.get(self.scene),
+            };
+            if parent.is_some_and(|c| self.project.symbols_in_except(c, layer).iter().any(|id| gone.contains(id))) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether symbols are laid out for the screen's GPU (else drawn on the processor, as before):
@@ -189,12 +284,22 @@ impl Editor {
         self.symbol_pictures.set_frames_budget(bytes);
     }
 
+    /// The most bytes of symbols' frames drawn on the processor kept at once (half of it for
+    /// those drawn ahead of need), and of those kept from drawing the picture behind an open
+    /// symbol (see `SymbolPictures::set_processor_budget`).
+    pub(crate) fn set_symbol_processor_budget(&mut self, bytes: u64) {
+        self.symbol_pictures.set_processor_budget(bytes);
+        self.context_symbols.set_processor_budget(bytes.min(CONTEXT_FRAMES_MOST));
+    }
+
     /// What symbols hold may have changed: their pictures are made again.
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();
+        self.context_symbols.forget();
         self.context_picture = None;
         // (pictures made away from the editor before now aren't taken in)
         self.kept.symbols = super::frame_work::fresh();
+        self.ahead.call_off();
     }
 
     /// Gives the symbol layers showing at the current frame their pictures, and makes the
@@ -209,11 +314,34 @@ impl Editor {
 
     /// The picture of the clips the open symbol was entered from (see [`context_picture`]), when
     /// Settings show it.
-    fn make_context(&self) -> Option<Raster> {
+    fn make_context(&mut self) -> Option<Raster> {
         if !self.symbol_context.0 {
             return None;
         }
-        context_picture(&self.project, &self.entered, self.scene, self.canvas_size())
+        let canvas = self.canvas_size();
+        context_picture(&self.project, &self.entered, self.scene, canvas, &mut self.context_symbols)
+    }
+
+    /// A copy of the symbols' frames kept from drawing the picture behind an open symbol, to draw
+    /// it away from the editor (see [`Editor::take_context_symbols`]).
+    pub(crate) fn context_symbols(&self) -> tooncraft_engine::symbol::SymbolPictures {
+        self.context_symbols.clone()
+    }
+
+    /// Takes back the symbols' frames kept from drawing the picture behind an open symbol away
+    /// from the editor (made from what it holds still).
+    pub(crate) fn take_context_symbols(&mut self, pictures: tooncraft_engine::symbol::SymbolPictures) {
+        self.context_symbols = pictures;
+    }
+
+    /// The open clip changed (a symbol entered or left): its picture behind is made again; the
+    /// symbols' frames stay kept (inside a symbol those of it and of its holders are neither taken
+    /// nor kept: see `SymbolPictures::fresh_for`).
+    fn open_clip_changed(&mut self) {
+        self.context_picture = None;
+        // (pictures made away from the editor for the clip open before aren't taken in)
+        self.kept.symbols = super::frame_work::fresh();
+        self.ahead.call_off();
     }
 
     /// Whether the clips the open symbol was entered from are drawn faintly behind it (Settings
@@ -322,7 +450,7 @@ impl Editor {
         self.drawing_layer = 0;
         self.clamp_place();
         self.clear_secondary_in_step();
-        self.forget_symbol_pictures();
+        self.open_clip_changed();
         self.fit();
         self.changed();
     }
@@ -350,7 +478,7 @@ impl Editor {
         self.drawing_layer = e.parent_drawing_layer;
         self.clamp_place();
         self.clear_secondary_in_step();
-        self.forget_symbol_pictures();
+        self.open_clip_changed();
         self.view = e.parent_view;
         self.fitted = e.parent_fitted;
         if self.fitted {
@@ -845,6 +973,108 @@ mod tests {
         assert!(e.copy_layers(0));
         assert!(e.paste_layers());
         assert_eq!(e.project.symbols.len(), 2);
+    }
+
+    /// Inner, Outer holding it and Other beside them; the scene's drawing showing Outer
+    /// (`outer_twice`: on two layers) and Other, their frames laid out for the GPU and kept.
+    fn three_symbols(outer_twice: bool) -> (Editor, [tooncraft_engine::project::Id; 3]) {
+        let mut p = Project::new("t", 40, 20, 24);
+        let painted = |p: &mut Project, name: &str| {
+            let mut row = p.new_animation_layer(name);
+            let mut d = p.new_drawing(1, 4);
+            d.layers[0].pixels.paste(2, 2, 6, 6, &[0, 0, 255, 255].repeat(36));
+            row.drawings = vec![d];
+            row
+        };
+        let row = painted(&mut p, "In");
+        let inner = p.new_symbol("Inner", (30, 20), 24, vec![row]);
+        let mut row = p.new_animation_layer("Out");
+        let mut d = p.new_drawing(1, 4);
+        d.layers = vec![p.new_symbol_layer("Inner", inner, Vec2::new(15.0, 10.0))];
+        row.drawings = vec![d];
+        let outer = p.new_symbol("Outer", (30, 20), 24, vec![row]);
+        let row = painted(&mut p, "Ot");
+        let other = p.new_symbol("Other", (30, 20), 24, vec![row]);
+        let mut layers = vec![
+            p.new_symbol_layer("Outer", outer, Vec2::new(15.0, 10.0)),
+            p.new_symbol_layer("Other", other, Vec2::new(25.0, 10.0)),
+        ];
+        if outer_twice {
+            layers.push(p.new_symbol_layer("Outer again", outer, Vec2::new(5.0, 10.0)));
+        }
+        let d = &mut p.scenes[0].layers[0].drawings[0];
+        d.length = 4;
+        d.layers = layers;
+        let mut e = Editor::new(p);
+        e.set_viewport(Viewport { width: 300.0, height: 200.0, density: 1.0, insets: [0.0; 4] });
+        let _ = e.render_frame();
+        (e, [inner, outer, other])
+    }
+
+    /// Clip `id` painted a little more: one step.
+    fn paint(e: &mut Editor, id: tooncraft_engine::project::Id) -> bool {
+        e.step(crate::editor::Step::Stroke, |e| {
+            let Some(s) = e.project.symbol_mut(id) else { return false };
+            s.clip.layers[0].drawings[0].layers[0].pixels.paste(20, 10, 2, 2, &[255, 0, 0, 255].repeat(4));
+            true
+        })
+    }
+
+    /// An edit in a symbol clip lets go of the frames of that clip and of the clips holding it
+    /// alone (every other clip's stay kept, nothing of them drawn again); a step in the scene, and
+    /// entering a symbol and leaving it, keep every frame.
+    #[test]
+    fn an_edit_in_a_symbol_lets_go_of_its_frames_and_its_holders_alone() {
+        use std::collections::HashSet;
+        let (mut e, [inner, outer, other]) = three_symbols(false);
+        let all: HashSet<_> = [inner, outer, other].into();
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        assert!(paint(&mut e, other));
+        assert_eq!(e.symbol_pictures.kept_clips(), [inner, outer].into(), "Other alone let go");
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        assert!(paint(&mut e, inner));
+        assert_eq!(e.symbol_pictures.kept_clips(), [other].into(), "Inner and Outer, holding it, let go");
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        // shown as it now is: Outer's picture holds Inner's new red
+        let l = &e.current_drawing().unwrap().layers[0];
+        let px = l.pixels.read_rect(l.pixels.bounds());
+        assert!(px.as_chunks::<4>().0.contains(&[255, 0, 0, 255]), "Inner's red in Outer");
+        // entering Outer and leaving it keeps every frame
+        assert!(e.edit_clip(0));
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        assert!(e.leave_symbol());
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        let _ = e.render_frame();
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+        // a step in the scene alone keeps every frame
+        assert!(e.add_drawing_layer());
+        assert_eq!(e.symbol_pictures.kept_clips(), all);
+    }
+
+    /// The picture behind an open symbol stays through an edit inside it that it doesn't show (the
+    /// symbol entered through its only layer there), and is made again after one it shows (the
+    /// scene showing the symbol on another layer too); made again, the frames of the symbols in it
+    /// that didn't change are taken from those kept, not drawn again.
+    #[test]
+    fn the_picture_behind_an_open_symbol_stays_through_an_edit_it_doesnt_show() {
+        for twice in [false, true] {
+            let (mut e, [inner, outer, other]) = three_symbols(twice);
+            assert!(e.edit_clip(0));
+            let _ = e.render_frame();
+            assert!(e.context_picture.is_some());
+            let kept = e.context_symbols.kept_clips();
+            assert!(kept.contains(&other) && kept.contains(&inner) == twice, "{kept:?}");
+            assert!(paint(&mut e, outer));
+            assert_eq!(e.context_picture.is_some(), !twice, "kept unless it shows the symbol");
+            let _ = e.render_frame();
+            assert!(e.context_picture.is_some());
+            assert!(e.context_symbols.kept_clips().contains(&other));
+            assert!(paint(&mut e, other));
+            assert!(e.context_picture.is_none(), "made again: it shows Other");
+        }
     }
 
     #[test]

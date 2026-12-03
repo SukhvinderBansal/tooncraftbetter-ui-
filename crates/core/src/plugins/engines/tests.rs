@@ -743,7 +743,15 @@ fn brush_sets_come_in_through_the_brush_engine_plugin_and_draw_as_procraft_draws
     assert_eq!(plugins.set_on(BRUSH_ENGINE.into(), true), None);
     assert!(wait_for(Duration::from_secs(60), || !plugins.engines.engines().is_empty()), "its door opened");
     let card = plugins.plugins().into_iter().find(|p| p.id == BRUSH_ENGINE).unwrap();
-    assert!(card.adds.iter().any(|a| a == "a brush engine for .brush, .brushset files"), "{:?}", card.adds);
+    assert!(
+        card.adds.iter().any(|a| a == "a brush engine for .brush, .brushset, .brushlibrary files"),
+        "{:?}",
+        card.adds
+    );
+    // the files it reads offered where brush files are picked
+    for ending in ["brush", "brushset", "brushlibrary"] {
+        assert!(plugins.brush_endings().iter().any(|e| e == ending), "{ending}: {:?}", plugins.brush_endings());
+    }
     // each set: the app reads it too, the engine's brushes join its own by name
     for (name, file) in SETS {
         assert!(session.import_brushes(file.to_vec(), name.into()).is_ok(), "{name}");

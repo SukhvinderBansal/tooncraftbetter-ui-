@@ -575,7 +575,7 @@ them.
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 | `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
-| `brush-engine` | Brushes from `.brush` and `.brushset` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |
+| `brush-engine` | Brushes from `.brush`, `.brushset` and `.brushlibrary` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |
 | `storage-folder` | Keeps the projects in a folder you pick (one a sync app keeps the same on your other devices, say), puts exported videos there too, and brings in what changed there as the projects screen opens: each a switch on its card. Universal, taken in as it is (`storage-folder.made`). | folders, projects, events, timers |
 
 ## Add only

@@ -1592,8 +1592,10 @@ impl ProjectLibrary {
         if crate::psd_import::is_psd(&file_name, &bytes) {
             return self.import_psd(session, &file_name, &bytes, picked == 1, progress);
         }
+        // brush files: the app's own kinds, and those the brush engines of the plugins on read
+        let engines_read = || session.plugins().is_some_and(|p| p.brush_endings().contains(&ending));
         match ending.as_str() {
-            e if crate::library_import::BRUSH_ENDINGS.contains(&e) => {
+            e if crate::library_import::BRUSH_ENDINGS.contains(&e) || engines_read() => {
                 return session
                     .import_brushes(bytes, file_name)
                     .map(|()| ProjectImport::Brushes)

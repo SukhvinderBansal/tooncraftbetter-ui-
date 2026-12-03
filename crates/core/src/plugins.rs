@@ -1686,13 +1686,15 @@ impl Plugins {
         self.look_now()
     }
 
-    /// The endings of the brush files the brush engines of the plugins running read.
+    /// The endings of the brush files the brush engines of the plugins running read: those they
+    /// registered, and those behind their brush engine doors.
     pub fn brush_endings(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .hosts()
             .iter()
             .flat_map(|h| h.registry().engines.iter().flat_map(|e| e.accepts.clone()).collect::<Vec<_>>())
             .collect();
+        out.extend(self.engines.engines().into_iter().flat_map(|(_, engines)| engines).flat_map(|e| e.accepts));
         out.sort();
         out.dedup();
         out

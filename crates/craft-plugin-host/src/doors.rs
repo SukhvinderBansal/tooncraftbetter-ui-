@@ -77,19 +77,34 @@ pub fn may_open(name: &str, answered: &[&str]) -> Result<&'static Door, (&'stati
     }
 }
 
-/// What a door copy's store keeps: whose copy it is, for the log.
-pub trait DoorData: Send + 'static {
+/// What a door copy's store keeps: whose copy it is, for the log, and what its last utility made.
+pub trait DoorData: crate::utilities::UtilityData {
     /// The plugin's id.
     fn owner(&self) -> &str;
 }
 
-/// The plugin's id, as a door copy's whole data.
+/// A door copy's whole data: the plugin's id, and what its last utility made.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Owner(pub String);
+pub struct Owner {
+    pub id: String,
+    pub answer: Vec<u8>,
+}
+
+impl Owner {
+    pub fn new(id: impl Into<String>) -> Owner {
+        Owner { id: id.into(), answer: Vec::new() }
+    }
+}
+
+impl crate::utilities::UtilityData for Owner {
+    fn answer(&mut self) -> &mut Vec<u8> {
+        &mut self.answer
+    }
+}
 
 impl DoorData for Owner {
     fn owner(&self) -> &str {
-        &self.0
+        &self.id
     }
 }
 
@@ -125,10 +140,13 @@ impl Default for Limits {
 
 /// The interface's functions as a door copy has them, under each of its names: a door is called on
 /// the app's own paths, so it reaches nothing of the app's. `call` answers an error (of no
-/// bytes), `reply` and the pixel and mask functions nothing; `log` writes to the app's log.
+/// bytes), `reply` and the pixel and mask functions nothing; `log` writes to the app's log; the
+/// utilities work as anywhere (they reach nothing of the app's either).
 pub fn link<T: DoorData>(linker: &mut Linker<T>) -> Result<(), Error> {
     for family in FAMILIES {
-        link_as(linker, &interface(family, abi::API))?;
+        let module = interface(family, abi::API);
+        link_as(linker, &module)?;
+        crate::utilities::link(linker, &module)?;
     }
     Ok(())
 }
@@ -440,7 +458,7 @@ mod tests {
         for engine in engines() {
             let kind = engine.kind();
             for family in FAMILIES {
-                let owner = Owner("jane.test".into());
+                let owner = Owner::new("jane.test");
                 let mut copy = DoorCopy::start_on(&engine, &module(family), owner, Limits::default(), &[1.5])
                     .unwrap_or_else(|stop| panic!("{family} on {kind:?}: {stop:?}"));
                 assert_eq!(copy.export("view_look"), format!("{family}_view_look"));
@@ -464,8 +482,7 @@ mod tests {
         for engine in engines() {
             let kind = engine.kind();
             let limits = Limits { memory: 4 << 16, ..Limits::default() };
-            let mut copy =
-                DoorCopy::start_on(&engine, &module("craft"), Owner("jane.test".into()), limits, &[]).unwrap();
+            let mut copy = DoorCopy::start_on(&engine, &module("craft"), Owner::new("jane.test"), limits, &[]).unwrap();
             let spin = copy.func::<(), ()>("spin").unwrap();
             assert_eq!(copy.call(&spin, (), 100_000), Err(Stop::TooSlow), "{kind:?}");
             let mut left = 1_000_000;
@@ -479,6 +496,41 @@ mod tests {
                 DoorCopy::start(b"nonsense", Owner::default(), Limits::default(), &[]).err(),
                 Some(Stop::Damaged)
             );
+        }
+    }
+
+    #[test]
+    fn a_copy_has_the_utilities_which_reach_nothing_of_the_app_s() {
+        crate::utilities::set_decoder(|bytes| (bytes == b"PIC").then(|| (1, 1, vec![1, 2, 3, 4])));
+        let packed = miniz_oxide::deflate::compress_to_vec(b"hello door", 6);
+        let escaped: String = packed.iter().map(|b| format!("\\{b:02x}")).collect();
+        let text = format!(
+            r#"(module
+                (import "craft@1" "inflate" (func $inflate (param i32 i32 i32) (result i32)))
+                (import "craft@1" "decode_image" (func $decode (param i32 i32) (result i64)))
+                (import "craft@1" "read_answer" (func $read (param i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 100) "{escaped}")
+                (data (i32.const 50) "PIC")
+                (func (export "craft_alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "craft_start") (result i32) (i32.const 0))
+                (func (export "craft_message") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "craft_unpack") (result i32) (local i32)
+                    (local.set 0 (call $inflate (i32.const 100) (i32.const {len}) (i32.const 0)))
+                    (drop (call $read (i32.const 2000)))
+                    (local.get 0))
+                (func (export "craft_picture") (result i64) (call $decode (i32.const 50) (i32.const 3))))"#,
+            len = packed.len()
+        );
+        let bytes = wat::parse_str(&text).unwrap();
+        for engine in engines() {
+            let mut copy =
+                DoorCopy::start_on(&engine, &bytes, Owner::new("jane.test"), Limits::default(), &[]).unwrap();
+            let unpack = copy.func::<(), i32>("unpack").unwrap();
+            assert_eq!(copy.call(&unpack, (), 1_000_000), Ok(10));
+            assert_eq!(copy.read(2000, 10).as_deref(), Some(&b"hello door"[..]));
+            let picture = copy.func::<(), i64>("picture").unwrap();
+            assert_eq!(copy.call(&picture, (), 1_000_000), Ok(1 | (1 << 32)));
         }
     }
 

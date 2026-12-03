@@ -475,13 +475,34 @@ pub(crate) struct HostState {
     reply: Vec<u8>,
     /// What it changes in the project goes into one step, from its first change in a message.
     step: Step,
+    /// What its last utility made (`craft_plugin_host::utilities`), until it reads it.
+    answer: Vec<u8>,
+}
+
+impl craft_plugin_host::utilities::UtilityData for HostState {
+    fn answer(&mut self) -> &mut Vec<u8> {
+        &mut self.answer
+    }
+}
+
+/// A picture decoded for the utilities' `decode_image`: PNG, JPEG and the others the project
+/// reads, straight RGBA8.
+fn decode_for_plugins(bytes: &[u8]) -> Option<craft_plugin_host::utilities::Decoded> {
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some((w, h, rgba.into_raw()))
+}
+
+/// The app's picture decoder given to the shared host's utilities, once.
+pub(crate) fn give_decoder() {
+    craft_plugin_host::utilities::set_decoder(decode_for_plugins);
 }
 
 impl HostState {
     /// A state for calling the API with no module around it.
     #[cfg(test)]
     pub(crate) fn bare(shared: Arc<HostShared>) -> HostState {
-        HostState { shared, reply: Vec::new(), step: Step::default() }
+        HostState { shared, reply: Vec::new(), step: Step::default(), answer: Vec::new() }
     }
 
     /// Who it is, and the step what it changes goes into.
@@ -559,7 +580,9 @@ fn rect_count(w: i32, h: i32) -> Option<usize> {
 /// `tooncraft@1`'s functions, put in `linker`.
 fn link_1(linker: &mut Linker<HostState>) -> Result<(), runtime::Error> {
     for family in craft_plugin_host::format::FAMILIES {
-        link_1_as(linker, &craft_plugin_host::format::interface(family, craft_plugin_host::abi::API))?;
+        let interface = craft_plugin_host::format::interface(family, craft_plugin_host::abi::API);
+        link_1_as(linker, &interface)?;
+        craft_plugin_host::utilities::link(linker, &interface)?;
     }
     Ok(())
 }
@@ -689,7 +712,11 @@ impl Running {
             .tables(1)
             .trap_on_grow_failure(true)
             .build();
-        let mut store = Store::new(engine, HostState { shared, reply: Vec::new(), step: Step::default() }, limits);
+        let mut store = Store::new(
+            engine,
+            HostState { shared, reply: Vec::new(), step: Step::default(), answer: Vec::new() },
+            limits,
+        );
         store.set_fuel(START_FUEL).map_err(|_| Stop::Damaged)?;
         let mut linker = Linker::new(engine);
         link_1(&mut linker).map_err(|_| Stop::Damaged)?;

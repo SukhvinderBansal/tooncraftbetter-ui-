@@ -143,7 +143,7 @@ fn an_engine_behind_the_door_makes_loads_and_draws_alike_on_each_engine() {
             let mut copy = DoorCopy::start_on(
                 &engine,
                 &module(family),
-                Owner("jane.pens".into()),
+                Owner::new("jane.pens"),
                 Limits { memory: 1 << 20, ..Limits::default() },
                 &[],
             )

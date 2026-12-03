@@ -362,6 +362,8 @@ impl Plugins {
     /// The plugins kept in `store` (none: kept nowhere), the app's own `bundled` added the first time
     /// it comes with each.
     pub(crate) fn kept_in(store: Option<PathBuf>, bundled: &[(&str, &[u8])]) -> Arc<Plugins> {
+        // the app's picture decoder for plugins' `decode_image`
+        host::give_decoder();
         if let Some(store) = &store
             && let Err(e) = std::fs::create_dir_all(store)
         {

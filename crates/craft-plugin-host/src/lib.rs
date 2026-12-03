@@ -22,4 +22,5 @@ pub mod runtime;
 pub mod stop;
 pub mod text;
 pub mod trust;
+pub mod utilities;
 pub mod zip;

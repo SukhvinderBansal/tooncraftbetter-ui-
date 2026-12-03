@@ -293,6 +293,8 @@ yours.
   licence, is in [ATTRIBUTION.md](ATTRIBUTION.md).
 - **Icons** drawn using vector outlines ([`tools/icons/draw_icons.py`](tools/icons/draw_icons.py),
   to the [style guide](docs/icons/STYLE_GUIDE.md)).
+- **The app icon**, the narwhal, was drawn for ToonCraft by **drones14s**
+  ([Instagram](https://www.instagram.com/drones14s/), [TikTok](https://www.tiktok.com/@drones.14s)).
 - **The demo animation**, *Hop*, is our own, made in the app.
 
 <br>

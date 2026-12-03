@@ -280,7 +280,7 @@ fun EditorScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val density = LocalDensity.current.density
         // a split or floating window too small for the editor holds it in fullscreen (the core's rule)
-        val activity = LocalContext.current as? Activity
+        val activity = androidx.activity.compose.LocalActivity.current
         val forced = forcedFullscreen(w, h, activity?.isInMultiWindowMode == true)
         val full = fullscreen || forced
         var tooSmall by remember { mutableStateOf(false) }

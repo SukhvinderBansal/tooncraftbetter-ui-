@@ -40,6 +40,11 @@ impl ShapeCell {
         self.n
     }
 
+    /// Its bordered square's values (`size + 2` on a side), row by row (white = paint).
+    pub fn bordered(&self) -> &[u8] {
+        &self.px
+    }
+
     fn side(&self) -> usize {
         self.n + 2
     }

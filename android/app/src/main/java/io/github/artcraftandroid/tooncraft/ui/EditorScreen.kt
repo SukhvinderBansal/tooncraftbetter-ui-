@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -279,6 +280,13 @@ fun EditorScreen(vm: CanvasViewModel) {
             s.setViewport(w * density, h * density, density, side * density, bar * density, side * density, timelineH * density)
             if (s.viewMap() != before) vm.changed()
         }
+        // the keyboard over the text being typed into: the canvas moves up to keep it in sight
+        val keyboard = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(LocalDensity.current)
+        SideEffect {
+            val before = s.viewMap()
+            s.setKeyboardCover(keyboard.toFloat())
+            if (s.viewMap() != before) vm.changed()
+        }
         // the side bars scroll when they don't fit between the top bar and the timeline
         val barH = (h - bar - timelineH).coerceAtLeast(0f)
         var toolScroll by remember { mutableFloatStateOf(0f) }
@@ -429,9 +437,16 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         // both open, they share the column: the layers part as tall as its rows, at most half
         // (left-handed, the panel takes no room for the tool options' tab)
-        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !sides.leftHanded) z.labelsTab else 0f
+        val panelTop = z.topBar + if (labels && tools.tool.hasOptions() && !tools.resting && !sides.leftHanded) z.labelsTab else 0f
         val panelShift = sides.panelX - (w - z.sideBar - z.panelWidth)
         val panelBottom = h - timelineH
+        // the canvas moves to the middle of the room beside the docked panel (while it fits there)
+        val panelColumn = if ((layersOpen || propertiesOpen) && !fullscreen) z.panelWidth * density else 0f
+        SideEffect {
+            val before = s.viewMap()
+            if (sides.leftHanded) s.setPanelColumn(panelColumn, 0f) else s.setPanelColumn(0f, panelColumn)
+            if (s.viewMap() != before) vm.changed()
+        }
         val split = if (layersOpen && propertiesOpen) {
             val rows = remember(vm.version) { s.drawingLayers().size }
             panelTop + minOf(z.panelRow * rows + z.panelHeader, (panelBottom - panelTop) / 2f)

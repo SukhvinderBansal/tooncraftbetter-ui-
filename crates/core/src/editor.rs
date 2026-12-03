@@ -755,6 +755,12 @@ pub struct Editor {
     screen_ppi: Option<f32>,
     /// The view is the fitted one, and follows the screen's changes.
     fitted: bool,
+    /// The Layers or Properties panel's column docked over the canvas's area (screen units, at
+    /// its left and right): a fitted canvas is fitted beside it (see [`Editor::set_panel_column`]).
+    panel: [f32; 2],
+    /// The screen's height the keyboard covers at its bottom (screen units; see
+    /// [`Editor::set_keyboard_cover`]).
+    keyboard: f32,
     /// The view gliding to where a two-finger gesture's end put it (see [`VIEW_GLIDE`]).
     glide: Option<Glide>,
     /// The screen changed while a press was on the canvas: the fit waits for the press to end, so a
@@ -1063,6 +1069,8 @@ impl Editor {
             viewport: Viewport::default(),
             screen_ppi: None,
             fitted: true,
+            panel: [0.0; 2],
+            keyboard: 0.0,
             glide: None,
             refit_after_press: false,
             stroke: None,
@@ -2399,13 +2407,34 @@ impl Editor {
         let vp = self.viewport;
         let m = FIT_MARGIN * vp.density;
         let [l, t, r, b] = vp.insets;
+        // a docked panel's column is no room for the canvas
+        let [pl, pr] = self.panel;
         let screen = (vp.width.round().max(1.0) as u32, vp.height.round().max(1.0) as u32);
         self.glide = None;
-        self.view = View::fit_inside(self.canvas_size(), screen, [l + m, t + m, r + m, b + m]);
+        self.view = View::fit_inside(self.canvas_size(), screen, [l + pl + m, t + m, r + pr + m, b + m]);
         let (fx, fy) = self.flip;
         self.mirror(fx, fy);
         self.fitted = true;
         self.changed();
+    }
+
+    /// The Layers or Properties panel's column now covers `left` and `right` of the canvas's area
+    /// (screen units; 0 for none): a fitted canvas is fitted again in the room beside it (smaller
+    /// when the room is narrower, centred in it) and again in the whole area as the panel goes; a
+    /// canvas moved or zoomed by hand stays where it is, under the panel.
+    pub fn set_panel_column(&mut self, left: f32, right: f32) {
+        let clean = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let panel = [clean(left), clean(right)];
+        if panel != self.panel {
+            self.panel = panel;
+            if self.fitted {
+                if self.canvas_pressed() {
+                    self.refit_after_press = true;
+                } else {
+                    self.fit();
+                }
+            }
+        }
     }
 
     /// Mirrors the view across and/or up and down, about the middle of the canvas's area.
@@ -5603,6 +5632,55 @@ mod tests {
         let moved = e.view();
         e.set_viewport(Viewport { width: 700.0, height: 983.0, density: 1.0, insets: [0.0; 4] });
         assert_eq!(e.view(), moved);
+    }
+
+    /// The measured landscape screen (1133 × 744): a 1920 × 1080 canvas fitted 932 wide in the
+    /// middle (566.5) with the timeline folded; the Layers panel's 300 column docked: fitted again
+    /// beside it, 633 wide in the middle of the room (416.5); as measured, and back as the panel
+    /// goes. With the timeline open (244 tall) it keeps its 622 and moves to 416.5. In portrait
+    /// (744 wide) 544 becomes 244 (middle 222). A view zoomed by hand stays where it is.
+    #[test]
+    fn a_docked_panel_refits_a_fitted_canvas_in_the_room_beside_it() {
+        let middle = |e: &Editor| {
+            let m = e.view().to_screen();
+            (m.apply(Vec2::ZERO).x + m.apply(Vec2::new(1920.0, 1080.0)).x) / 2.0
+        };
+        let wide = |e: &Editor| {
+            e.view().to_screen().apply(Vec2::new(1920.0, 0.0)).x - e.view().to_screen().apply(Vec2::ZERO).x
+        };
+        let mut e = Editor::new(Project::new("t", 1920, 1080, 24));
+        e.set_viewport(Viewport { width: 1133.0, height: 744.0, density: 1.0, insets: [50.0, 50.0, 50.0, 70.0] });
+        assert!((middle(&e) - 566.5).abs() < 0.01 && (wide(&e) - 932.0).abs() < 0.5, "{}", wide(&e));
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01 && (wide(&e) - 633.0).abs() < 0.5, "{}", wide(&e));
+        // Layers to Properties: the same column, nothing moves
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01);
+        e.set_panel_column(0.0, 0.0);
+        assert!((middle(&e) - 566.5).abs() < 0.01 && (wide(&e) - 932.0).abs() < 0.5);
+        // left-handed: the column on the left, the canvas beside it on the right
+        e.set_panel_column(300.0, 0.0);
+        assert!((middle(&e) - 716.5).abs() < 0.01);
+        e.set_panel_column(0.0, 0.0);
+        // the timeline open: height-bound, 622 wide either way, moved beside the column
+        e.set_viewport(Viewport { width: 1133.0, height: 744.0, density: 1.0, insets: [50.0, 50.0, 50.0, 244.0] });
+        assert!((wide(&e) - 622.0).abs() < 1.0);
+        e.set_panel_column(0.0, 300.0);
+        assert!((middle(&e) - 416.5).abs() < 0.01 && (wide(&e) - 622.0).abs() < 1.0);
+        e.set_panel_column(0.0, 0.0);
+        // zoomed by hand: the panel leaves it where it is
+        e.gesture(Vec2::new(566.0, 300.0), Vec2::ZERO, 1.3, 0.0);
+        let before = e.view();
+        e.set_panel_column(0.0, 300.0);
+        assert_eq!(e.view(), before);
+        e.set_panel_column(0.0, 0.0);
+        assert_eq!(e.view(), before);
+        // portrait: 544 wide fitted becomes 244 in the room beside the column (middle 222)
+        let mut p = Editor::new(Project::new("t", 1920, 1080, 24));
+        p.set_viewport(Viewport { width: 744.0, height: 1133.0, density: 1.0, insets: [50.0, 50.0, 50.0, 100.0] });
+        assert!((wide(&p) - 544.0).abs() < 0.5);
+        p.set_panel_column(0.0, 300.0);
+        assert!((middle(&p) - 222.0).abs() < 0.01 && (wide(&p) - 244.0).abs() < 0.5, "{}", wide(&p));
     }
 
     #[test]

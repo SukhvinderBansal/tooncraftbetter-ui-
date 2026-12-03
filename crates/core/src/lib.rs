@@ -1880,6 +1880,13 @@ impl Session {
         self.edit(|e| e.set_viewport(Viewport { width, height, density, insets: [left, top, right, bottom] }));
     }
 
+    /// The Layers or Properties panel's column docked over the canvas's area, `left` and `right`
+    /// (screen units; 0 when none shows): the canvas moves to the middle of the room beside it
+    /// while it fits there.
+    pub fn set_panel_column(&self, left: f32, right: f32) {
+        self.edit(|e| e.set_panel_column(left, right));
+    }
+
     /// The canvas-to-screen map `[a, b, c, d, e, f]`: `(a·x + c·y + e, b·x + d·y + f)`.
     pub fn view_map(&self) -> Vec<f32> {
         self.edit(|e| {

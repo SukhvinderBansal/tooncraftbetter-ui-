@@ -567,8 +567,16 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
         );
         Rect::from_min_size(pos2(screen.left() + sides.panel_x, r.top()), r.size())
     };
-    if (state.layers_open || state.properties_open) && !state.fullscreen {
+    let docked = (state.layers_open || state.properties_open) && !state.fullscreen;
+    if docked {
         covered.push(panel);
+    }
+    // the canvas moves to the middle of the room beside the docked panel (while it fits there)
+    let column = if docked { chrome::PANEL_WIDTH * ppp } else { 0.0 };
+    if sides.left_handed {
+        session.set_panel_column(column, 0.0);
+    } else {
+        session.set_panel_column(0.0, column);
     }
     covered.extend(state.transform_menu);
     covered.extend(state.text_menu);

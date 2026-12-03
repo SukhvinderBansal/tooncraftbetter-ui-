@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import androidx.core.net.toUri
 import io.github.artcraftandroid.tooncraft.core.FolderAccess
 import io.github.artcraftandroid.tooncraft.core.FolderEntry
 import io.github.artcraftandroid.tooncraft.core.FolderException
@@ -133,7 +134,7 @@ class SystemFolders(context: Context) : FolderAccess {
 
     /** [work] on the folder at [location] while the app may still reach it; a folder it can't is unreachable, anything else failed. */
     private fun <T> reaching(location: String, work: (Uri) -> T): T {
-        val tree = runCatching { Uri.parse(location) }.getOrNull() ?: throw FolderException.Unreachable("$location isn't a folder")
+        val tree = runCatching { location.toUri() }.getOrNull() ?: throw FolderException.Unreachable("$location isn't a folder")
         val kept = resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission && it.isWritePermission }
         if (!kept) throw FolderException.Unreachable("the app's permission to the folder was taken back")
         return try {

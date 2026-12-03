@@ -790,8 +790,9 @@ pub(crate) mod tests {
     use super::*;
 
     /// Idle means what was posted is done, however the threads fall: its thread taking a message
-    /// as idle is asked (busy threads beside them, as a build's load) never reads as idle with the
-    /// message not yet done.
+    /// as idle is asked (two busy threads beside them, as a build's load; never every core, which
+    /// would starve the timed tests running beside it) never reads as idle with the message not
+    /// yet done.
     #[test]
     fn a_plugin_is_never_idle_while_a_message_posted_to_it_is_still_to_be_done() {
         let shared = HostShared::new(
@@ -815,7 +816,7 @@ pub(crate) mod tests {
             })
         };
         let spinning = Arc::new(AtomicBool::new(true));
-        let load: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get()))
+        let load: Vec<_> = (0..2)
             .map(|_| {
                 let spinning = Arc::clone(&spinning);
                 std::thread::spawn(move || {

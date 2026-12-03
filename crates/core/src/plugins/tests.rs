@@ -723,6 +723,8 @@ fn a_plugin_is_told_the_events_it_listens_for_and_never_its_own_changes() {
         json!({ "type": "event", "event": "colour.change", "rgb": 0x123456 })
     );
     let host = plugins.host("jane.events").unwrap();
+    // (the colour's message counted once it is done)
+    assert!(wait_for(Duration::from_secs(5), || host.handled.load(std::sync::atomic::Ordering::Relaxed) == 1));
     let before = host.handled.load(std::sync::atomic::Ordering::Relaxed);
     // its own change sets off nothing
     let mut state = host::HostState::bare(Arc::clone(&host));

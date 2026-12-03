@@ -202,11 +202,14 @@ pub struct ToolBrush {
     /// The other brushes' own size and strength as the tool last left them, by id (never the
     /// brush held's: its own are the two above).
     pub others: std::collections::BTreeMap<String, (f32, f32)>,
+    /// The collection the library shows for this tool (its id): the one last shown in it, kept
+    /// between runs; none (or one gone) shows the held brush's.
+    pub collection: Option<String>,
 }
 
 impl ToolBrush {
     fn new(id: &str) -> ToolBrush {
-        ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0, others: Default::default() }
+        ToolBrush { brush: id.to_owned(), size: 0.1, strength: 1.0, others: Default::default(), collection: None }
     }
 
     /// The tool takes brush `id` (its default size `default_size`): the brush it held leaves its
@@ -721,8 +724,6 @@ pub struct Editor {
     /// The brushes, and the one each brush tool holds.
     library: BrushLibrary,
     tool_brushes: [ToolBrush; 3],
-    /// The collection the brush library popover shows.
-    shown_collection: usize,
     /// The brush being edited in the brush editor.
     editing: Option<BrushEdit>,
     /// The library changed since it was last kept.
@@ -1081,7 +1082,6 @@ impl Editor {
             pen_button: PenButtonAction::EraserAndBack,
             library: BrushLibrary::defaults(),
             tool_brushes: DEFAULT_HELD.map(ToolBrush::new),
-            shown_collection: 0,
             editing: None,
             library_changed: false,
             strokes: 0,
@@ -1879,6 +1879,7 @@ impl Editor {
             nearest: self.resizing_filter().nearest(),
             mesh_mode: self.mt.mode.raw(),
             brushes: self.tool_brushes.each_ref().map(ToolBrush::infos),
+            collections: self.tool_brushes.each_ref().map(|t| t.collection.clone()),
         }
     }
 
@@ -1894,7 +1895,8 @@ impl Editor {
         let filter = if p.nearest { tooncraft_engine::lift::ResizingFilter::Nearest } else { Default::default() };
         self.set_resizing_filter(filter);
         self.mt.mode = mesh_tool::MeshMode::from_raw(p.mesh_mode);
-        for (t, infos) in self.tool_brushes.iter_mut().zip(&p.brushes) {
+        for ((t, infos), collection) in self.tool_brushes.iter_mut().zip(&p.brushes).zip(&p.collections) {
+            t.collection.clone_from(collection);
             t.others = infos.clone();
             if let Some((size, strength)) = t.others.remove(&t.brush) {
                 t.size = size.clamp(0.0, 1.0);
@@ -1923,23 +1925,37 @@ impl Editor {
         self.library.find(&self.tool_brush().brush)
     }
 
-    /// The library popover opens: it shows the collection of the tool's brush.
+    /// The library popover opens: it shows the tool's own collection, the one last shown for it
+    /// (each brush tool keeps its own), or the held brush's the first time.
     pub fn open_library(&mut self) {
-        if let Some((c, _)) = self.brush_place() {
-            self.shown_collection = c;
-        }
         self.changed();
     }
 
+    /// The collection the library shows for the current tool.
     pub fn shown_collection(&self) -> usize {
-        self.shown_collection.min(self.library.collections.len().saturating_sub(1))
+        self.shown_collection_of(Editor::slot(self.tool))
     }
 
+    /// The collection the library shows for brush tool `slot` (0 brush, 1 eraser, 2 smudge): its
+    /// own, else the collection of the brush it holds, else the first.
+    pub(crate) fn shown_collection_of(&self, slot: usize) -> usize {
+        let lib = &self.library;
+        let Some(t) = self.tool_brushes.get(slot) else { return 0 };
+        t.collection
+            .as_deref()
+            .and_then(|id| lib.collections.iter().position(|c| c.id == id))
+            .or_else(|| lib.find(&t.brush).map(|(c, _)| c))
+            .unwrap_or(0)
+            .min(lib.collections.len().saturating_sub(1))
+    }
+
+    /// The current tool's library shows collection `index` from now on.
     pub fn show_collection(&mut self, index: usize) {
-        if index < self.library.collections.len() {
-            self.shown_collection = index;
-            self.changed();
+        let Some(id) = self.library.collections.get(index).map(|c| c.id.clone()) else { return };
+        if let Some(t) = self.tool_brush_mut() {
+            t.collection = Some(id);
         }
+        self.changed();
     }
 
     /// The tool takes brush `index` of the shown collection; its size slider goes to the
@@ -1948,12 +1964,14 @@ impl Editor {
         let c = self.shown_collection();
         let Some(b) = self.library.get(c, index) else { return };
         let (id, size) = (b.id.clone(), b.default_size);
+        let collection = self.library.collections.get(c).map(|c| c.id.clone());
         let mut was = None;
-        if let Some(t) = self.tool_brush_mut()
-            && t.brush != id
-        {
-            was = Some(t.brush.clone());
-            t.take(&id, size);
+        if let Some(t) = self.tool_brush_mut() {
+            t.collection = collection;
+            if t.brush != id {
+                was = Some(t.brush.clone());
+                t.take(&id, size);
+            }
         }
         // a brush picked in place of another starts with its paint load whole
         if let Some(was) = was {
@@ -1970,7 +1988,6 @@ impl Editor {
         let held = self.held_brushes();
         let library = std::mem::replace(&mut self.library, BrushLibrary { collections: Vec::new() });
         self.set_library(library, &held);
-        self.shown_collection = self.shown_collection();
         self.library_changed = true;
         self.changed();
     }
@@ -1988,7 +2005,7 @@ impl Editor {
     /// New Collection: an empty one at the top of the library, shown. Its place.
     pub fn new_collection(&mut self) -> usize {
         let c = self.library.new_collection();
-        self.shown_collection = c;
+        self.show_collection(c);
         self.library_edited();
         c
     }
@@ -2029,17 +2046,24 @@ impl Editor {
     pub fn duplicate_collection(&mut self, collection: usize) -> bool {
         let done = self.library.duplicate_collection(collection).is_some();
         if done {
-            self.shown_collection += 1;
             self.library_edited();
         }
         done
     }
 
+    /// Deletes collection `collection`; a tool whose library showed it shows the one after it
+    /// (the one before when it was the last).
     pub fn delete_collection(&mut self, collection: usize) -> bool {
+        let cols = &self.library.collections;
+        let gone = cols.get(collection).map(|c| c.id.clone());
+        let next = cols.get(collection + 1).or_else(|| collection.checked_sub(1).and_then(|c| cols.get(c)));
+        let next = next.map(|c| c.id.clone());
         let done = self.library.delete_collection(collection);
         if done {
-            if self.shown_collection > collection {
-                self.shown_collection -= 1;
+            for t in &mut self.tool_brushes {
+                if t.collection.is_some() && t.collection == gone {
+                    t.collection.clone_from(&next);
+                }
             }
             self.library_edited();
         }
@@ -2092,7 +2116,7 @@ impl Editor {
     /// Takes in what a brush file held (see [`BrushLibrary::import`]) and shows where it landed.
     pub fn import_brushes(&mut self, held: tooncraft_engine::brush::pack::Pack, file_stem: &str, at_top: bool) -> bool {
         let Some((c, _)) = self.library.import(held, file_stem, self.shown_collection(), at_top) else { return false };
-        self.shown_collection = c;
+        self.show_collection(c);
         self.library_edited();
         true
     }

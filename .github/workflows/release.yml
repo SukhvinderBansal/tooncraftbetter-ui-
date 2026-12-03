@@ -33,12 +33,12 @@
 #                      <stem>-linux-x86_64.tar.gz               the plain tree (ToonCraft/bin)
 #   Linux on ARM       <stem>-linux-aarch64.AppImage, .deb,     the same three for Raspberry Pi 4
 #                      .tar.gz                                  and 5, ARM laptops and boards
-#   Mac                <stem>-macos-universal.dmg               a release's: Apple silicon and Intel
+#   Mac                <stem>-macos-universal.dmg               Apple silicon and Intel
 #                                                               (packaging/macos), signed with a
 #                                                               Developer ID and notarized when the
-#                                                               APPLE_* secrets exist, else ad hoc
-#                      <stem>-macos-arm64.zip                   a test build's: Apple silicon, only
-#                                                               when asked for (macos: true), ad hoc
+#                                                               APPLE_* secrets exist, else ad hoc;
+#                                                               a test build's only when asked for
+#                                                               (macos: true)
 #   SHA256SUMS.txt     each file's SHA-256 (in a test build a portable folder's files, under the
 #                      folder's name)
 #
@@ -81,7 +81,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: macOS, Apple silicon, in a test build (10x the minutes)
+        description: macOS (Apple silicon and Intel, signed and notarized) in a test build
         type: boolean
         default: false
 
@@ -614,85 +614,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # a test build's Mac: Apple silicon alone, zipped, ad hoc signed
-  macos:
-    name: macOS (Apple silicon)
-    if: ${{ inputs.macos && !inputs.release }}
-    runs-on: macos-15
-    timeout-minutes: 50
-    outputs:
-      sums: ${{ steps.sums.outputs.sums }}
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
-      - uses: actions/checkout@v4
-
-      - id: name
-        name: Name
-        run: bash packaging/release-name.sh "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-macos-arm64
-          cache-on-failure: true
-
-      - name: Build
-        run: cargo build --release --locked -p tooncraft-desktop
-
-      - name: Pack
-        env:
-          STEM: ${{ steps.name.outputs.stem }}
-        run: |
-          version="$(sed -n 's/^tooncraft\.version=//p' android/gradle.properties | tr -d '\r')"
-          app="$RUNNER_TEMP/ToonCraft.app"
-          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" dist
-          cp target/release/tooncraft "$app/Contents/MacOS/tooncraft"
-          strip -x "$app/Contents/MacOS/tooncraft"
-          cp LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md "$app/Contents/Resources/"
-          sed -e "s|@VERSION@|${version%%-*}|g" -e "s|@BUILD@|${version%%-*}|g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
-          plutil -lint "$app/Contents/Info.plist"
-          python3 packaging/macos/icns.py assets/app-icon/tooncraft-1024.png "$app/Contents/Resources/tooncraft.icns"
-          # ad hoc: an Apple silicon Mac runs nothing unsigned
-          codesign --force --sign - "$app"
-          codesign --verify --strict --verbose=2 "$app"
-          ditto -c -k --keepParent "$app" "dist/$STEM-macos-arm64.zip"
-          {
-            echo "**$STEM-macos-arm64.zip** ($(du -h "dist/$STEM-macos-arm64.zip" | cut -f1))"
-            echo
-            echo "Ad hoc signed: open it once by System Settings › Privacy & Security › Open Anyway (or \`xattr -dr com.apple.quarantine ToonCraft.app\`). Movies and sounds need ffmpeg on the PATH."
-          } >>"$GITHUB_STEP_SUMMARY"
-
-      - id: sums
-        name: Checksums
-        run: |
-          {
-            echo 'sums<<EOF'
-            (cd dist && shasum -a 256 -b -- *.zip | sed 's/ \*/  /')
-            echo EOF
-          } >>"$GITHUB_OUTPUT"
-
-      # the zip itself (an app bundle keeps its links and modes only zipped), not zipped again
-      - uses: actions/upload-artifact@v7
-        with:
-          path: dist/${{ steps.name.outputs.stem }}-macos-arm64.zip
-          archive: false
-          if-no-files-found: error
-          retention-days: 7
-
-  # a release's Mac: Apple silicon and Intel in one app, in a .dmg, on the public repository alone
-  # (a private one pays ten times Linux's minutes). Signed with the team's Developer ID and
-  # notarized when the APPLE_* secrets exist (Apple's first notarization of a team can take
-  # hours), else ad hoc.
+  # the Mac: Apple silicon and Intel in one app, in a .dmg, on the public repository alone (a
+  # private one pays ten times Linux's minutes); a release's always, a test build's when asked for
+  # (macos: true). Signed with the team's Developer ID and notarized when the APPLE_* secrets
+  # exist, else ad hoc.
   macos-release:
     name: macOS (universal)
-    if: ${{ (github.event_name == 'push' || inputs.release) && !github.event.repository.private }}
+    if: ${{ (github.event_name == 'push' || inputs.release || inputs.macos) && !github.event.repository.private }}
     runs-on: macos-15
     continue-on-error: true
     timeout-minutes: 330
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     env:
       DIST: ${{ github.workspace }}/dist
     steps:
@@ -740,7 +673,26 @@ jobs:
           (cd dist && for f in *.dmg; do echo "**$f** ($(du -h "$f" | cut -f1))"; echo; done) >>"$GITHUB_STEP_SUMMARY"
           echo "Movies and sounds need ffmpeg on the PATH." >>"$GITHUB_STEP_SUMMARY"
 
+      - id: sums
+        name: Checksums
+        run: |
+          {
+            echo 'sums<<EOF'
+            (cd dist && shasum -a 256 -b -- *.dmg | sed 's/ \*/  /')
+            echo EOF
+          } >>"$GITHUB_OUTPUT"
+
+      # a test build's: the .dmg itself, not zipped again
+      - uses: actions/upload-artifact@v7
+        if: ${{ env.RELEASE != 'true' }}
+        with:
+          path: dist/${{ steps.name.outputs.stem }}-macos-universal.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
+        if: ${{ env.RELEASE == 'true' }}
         with:
           name: release-macos-universal
           path: dist/*.dmg
@@ -751,7 +703,7 @@ jobs:
   # failed adds none)
   checksums:
     name: SHA256SUMS.txt
-    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos]
+    needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos-release]
     if: ${{ !cancelled() && github.event_name != 'push' && !inputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -763,7 +715,7 @@ jobs:
           WINDOWS_ARM64: ${{ needs.windows-arm64.outputs.sums }}
           LINUX_X86_64: ${{ needs.linux.outputs.sums }}
           LINUX_AARCH64: ${{ needs.linux-aarch64.outputs.sums }}
-          MACOS: ${{ needs.macos.outputs.sums }}
+          MACOS: ${{ needs.macos-release.outputs.sums }}
         run: |
           printf '%s\n' "$APK" "$WINDOWS_X64" "$WINDOWS_ARM64" "$LINUX_X86_64" "$LINUX_AARCH64" "$MACOS" | grep . >SHA256SUMS.txt || {
             echo "::error::no job built anything"

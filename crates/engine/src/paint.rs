@@ -29,6 +29,18 @@ pub enum PaintMode {
 
 const MASK_LEN: usize = (TILE * TILE) as usize;
 
+/// How a stroke's stamps build up where they cross.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildUp {
+    /// Each laid over what the stroke has, held to its opacity (the app's own brushes).
+    #[default]
+    Capped,
+    /// None over another: each pixel keeps the strongest stamp laid on it.
+    Strongest,
+    /// Each adds less the more is there: by its opacity of what is left, squared.
+    Gradual,
+}
+
 /// How one brush's stamps look: its shape and its grain.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
@@ -37,6 +49,8 @@ pub(crate) struct Look {
     /// A set of pictures of the stroke's own (a brush engine's tips), each stamp laying the one it
     /// names: none, the shape alone.
     tips: &'static [&'static BrushTexture],
+    /// How its stamps build up.
+    build: BuildUp,
     /// The round's own picture, which a smooth round stamp reads drawn at its size as other shapes
     /// are (its edge a pixel of that size in; none without anti-aliasing: the exact round).
     round: Option<&'static BrushTexture>,
@@ -64,6 +78,7 @@ impl Look {
         Look {
             shape: (shape.id != crate::brush::ROUND_SHAPE).then_some(shape),
             tips: &[],
+            build: BuildUp::Capped,
             round: (shape.id == crate::brush::ROUND_SHAPE && b.anti_aliasing).then_some(shape),
             inverted: b.shape_inverted,
             flip_x: b.shape_flip_x,
@@ -84,6 +99,11 @@ impl Look {
     /// [`Dab::tip`], the last for one past them); none: its shape.
     pub(crate) fn with_tips(self, tips: &'static [&'static BrushTexture]) -> Look {
         Look { tips, ..self }
+    }
+
+    /// The same look, its stamps building up as `build` says.
+    pub(crate) fn building(self, build: BuildUp) -> Look {
+        Look { build, ..self }
     }
 
     /// The picture `dab` is laid from: the one of the stroke's tips it names, else the shape (none
@@ -379,6 +399,15 @@ impl StrokePaint {
             && !second.is_empty()
         {
             *look = look.with_tips(second);
+        }
+        self
+    }
+
+    /// The same stroke, its stamps building up as `first` says, its second brush's as `second`.
+    pub fn building(mut self, first: BuildUp, second: BuildUp) -> StrokePaint {
+        self.look = self.look.building(first);
+        if let Some((_, look, _)) = self.second.as_mut() {
+            *look = look.building(second);
         }
         self
     }
@@ -1133,7 +1162,11 @@ fn lay_tile(tile: &mut TileWork, ready: &[Ready], every_pixel: bool) {
                 let i = row + (x - ox) as usize;
                 let Some(m) = mask.get_mut(i) else { continue };
                 let was = *m;
-                let now = (add + was * (1.0 - add)).min(was.max(cap));
+                let now = match look.build {
+                    BuildUp::Capped => (add + was * (1.0 - add)).min(was.max(cap)),
+                    BuildUp::Strongest => was.max(add.min(cap)),
+                    BuildUp::Gradual => (was + add * (1.0 - was) * (1.0 - was)).min(was.max(cap)),
+                };
                 if add <= 0.0 || now <= was {
                     continue;
                 }
@@ -2057,5 +2090,27 @@ mod tests {
         p.apply(&mut target, r);
         let rgba = target.read_rect(target.bounds());
         assert!(rgba[(20 * 40 + 14) * 4 + 3] > 200 && rgba[(20 * 40 + 25) * 4 + 3] > 200);
+    }
+
+    /// Two stamps over the same pixel: capped they build up over each other, the strongest keeps
+    /// the stronger, gradual adds its alpha of what is left, squared.
+    #[test]
+    fn stamps_build_up_over_each_other_as_the_strongest_or_gradually() {
+        let laid = |build: BuildUp, flows: [f32; 2]| {
+            let mut target = Raster::new(20, 20);
+            let mut p = StrokePaint::new(&target, Rgba::BLACK, 1.0, &BrushSettings::new_brush(), PaintMode::Paint)
+                .building(build, BuildUp::Capped);
+            for flow in flows {
+                let r = p.add_dabs(&[Dab { flow, ..Dab::round(10.0, 10.0, 6.0) }]);
+                p.apply(&mut target, r);
+            }
+            f32::from(target.read_rect(target.bounds())[(10 * 20 + 10) * 4 + 3]) / 255.0
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.5 / 255.0;
+        assert!(near(laid(BuildUp::Capped, [0.5, 0.5]), 0.75));
+        assert!(near(laid(BuildUp::Strongest, [0.5, 0.3]), 0.5));
+        assert!(near(laid(BuildUp::Strongest, [0.3, 0.5]), 0.5));
+        // 0.5, then 0.5 of what is left squared: 0.5 + 0.5 · 0.25
+        assert!(near(laid(BuildUp::Gradual, [0.5, 0.5]), 0.625));
     }
 }

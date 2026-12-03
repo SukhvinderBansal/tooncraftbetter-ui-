@@ -2,7 +2,8 @@
 //!
 //! The pen's samples are smoothed (less while the pen moves fast, when the brush adjusts with
 //! speed), then stamps are laid along the smoothed path, one every `spacing` of the mean of two
-//! neighbouring stamps' sizes, a pixel apart at least; a pen standing still lays none. At each
+//! neighbouring stamps' sizes, a pixel apart at least; a pen standing still lays none, one nearly
+//! still lays more only as its size grows by a quarter of the brush's at a time. At each
 //! place the brush's controls set the stamps: how many and where (stamp count and scatter, only
 //! with a scatter), how big (size with its jitter, pressure and speed controls, held between the
 //! least and greatest size, then grown by tilt), how strong (flow and opacity), turned how
@@ -786,7 +787,9 @@ impl StrokeBuilder {
 
     /// Stamps from `from` to `to`, each a step on from the last: the spacing of the mean of the
     /// last stamp's size and its own, a pixel at least (carried over from stretch to stretch). A
-    /// stretch of no length lays none.
+    /// stretch of no length lays none; a pen that ends the stretch under [`GROWING_REACH`] from the
+    /// last stamp lays one where it is when its size there has grown by [`GROWING_SHARE`] of the
+    /// brush's size or more (pressing harder on a nearly still pen keeps adding stamps).
     fn walk_own(&mut self, from: Sample, to: Sample) -> Vec<Dab> {
         let mut out = Vec::new();
         let length = from.at().distance(to.at());
@@ -803,6 +806,7 @@ impl StrokeBuilder {
             let guess = at + ((spacing * last).max(LEAST_STEP) - self.since_dab).max(0.0);
             if guess > length {
                 self.since_dab += length - at;
+                out.extend(self.grown_at(to, last));
                 break;
             }
             let shape = self.shape_at(from.lerp(to, guess / length));
@@ -811,6 +815,7 @@ impl StrokeBuilder {
             let next = at + (step - self.since_dab).max(0.0);
             if next > length {
                 self.since_dab += length - at;
+                out.extend(self.grown_at(to, last));
                 break;
             }
             at = next;
@@ -820,7 +825,31 @@ impl StrokeBuilder {
         }
         out
     }
+
+    /// The stamp a nearly still pen at `to` lays as its size grows (see [`StrokeBuilder::walk_own`]):
+    /// none unless `to` lies under [`GROWING_REACH`] from the last stamp (`last` its size) and the
+    /// size there is [`GROWING_SHARE`] of the brush's size past it. Asking takes nothing from the
+    /// stroke's random numbers when no stamp is laid.
+    fn grown_at(&mut self, to: Sample, last: f32) -> Vec<Dab> {
+        if self.last_size.is_none() || !(self.since_dab > 0.0 && self.since_dab < GROWING_REACH) {
+            return Vec::new();
+        }
+        let random = self.random.clone();
+        let shape = self.shape_at(to);
+        if !(shape.size - last >= GROWING_SHARE * self.size) {
+            self.random = random;
+            return Vec::new();
+        }
+        self.since_dab = 0.0;
+        self.last_size = Some(shape.size);
+        self.stamps(to, shape)
+    }
 }
+
+/// A pen ending a stretch nearer than this to the last stamp (pixels) lays a stamp where it is
+/// when its size has grown by [`GROWING_SHARE`] of the brush's size.
+const GROWING_REACH: f32 = 3.0;
+const GROWING_SHARE: f32 = 0.25;
 
 /// The most stamps the stamp count's jitter draws at a place (before its weight).
 const COUNT_JITTER_MOST: f32 = 10.0;
@@ -973,6 +1002,42 @@ mod tests {
         let steps: Vec<f32> = dabs.windows(2).map(|w| w[1].x - w[0].x).collect();
         assert!(steps.windows(2).all(|w| w[1] >= w[0] - 1e-4), "{steps:?}");
         assert!(steps.first().is_some_and(|s| *s > 1.0 && *s < 1.5) && steps.iter().all(|s| *s <= 3.0 + 1e-4));
+    }
+
+    #[test]
+    fn a_nearly_still_pen_pressing_harder_lays_a_stamp_each_time_its_size_grows_a_quarter() {
+        // a 40 px brush sized by pressure, spaced half its size: the pen creeps 0.2 px a sample
+        // while the pressure climbs 0.1 a sample, the size 4 px a sample
+        let b = brush(|b| {
+            b.spacing = 0.5;
+            b.size_pressure = 1.0;
+        });
+        let creep = |step: f32, pressures: &[f32]| {
+            let mut s = StrokeBuilder::new(&b, 40.0, INK, 3);
+            let mut dabs = Vec::new();
+            for (i, p) in pressures.iter().enumerate() {
+                dabs.extend(s.add(Sample::new(i as f32 * step, 0.0, *p)));
+            }
+            dabs
+        };
+        let growing: Vec<f32> = (1..=10).map(|i| i as f32 / 10.0).collect();
+        let dabs = creep(0.2, &growing);
+        // the first, then one each time the size is 10 px (a quarter of 40) past the last stamp's
+        let xs: Vec<f32> = dabs.iter().map(|d| d.x).collect();
+        assert_eq!(xs.len(), 4, "{xs:?}");
+        for (x, want) in xs.iter().zip([0.0, 0.6, 1.2, 1.8]) {
+            assert!((x - want).abs() < 1e-4, "{xs:?}");
+        }
+        let sizes: Vec<f32> = dabs.iter().map(|d| d.radius * 2.0).collect();
+        assert!(sizes.windows(2).all(|w| w[1] - w[0] >= 10.0 - 1e-3), "{sizes:?}");
+        // the same pressure all along lays the first alone; so does a pen that doesn't move at all
+        assert_eq!(creep(0.2, &[0.5; 10]).len(), 1);
+        assert_eq!(creep(0.0, &growing).len(), 1);
+        // a pen moving 4 px a sample is spaced as before: each stamp half the mean of its and the
+        // last one's sizes on
+        let moving = creep(4.0, &growing);
+        let spaced = |w: &[Dab]| w[1].x - w[0].x >= 0.5 * (w[0].radius + w[1].radius) - 1e-3;
+        assert!(moving.len() > 1 && moving.windows(2).all(spaced), "{moving:?}");
     }
 
     #[test]

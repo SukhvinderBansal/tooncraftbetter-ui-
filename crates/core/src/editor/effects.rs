@@ -6,6 +6,7 @@
 
 use crate::editor::Step;
 use tooncraft_engine::colour::Rgba;
+use tooncraft_engine::effects::turbulence::{self, EvolutionMode};
 use tooncraft_engine::effects::{self, Effect, EffectKind, Operation, StrokeAlign};
 use tooncraft_engine::keyframes::{self, FLOAT, INT, KeyValue, RGB, RGBA};
 use tooncraft_engine::project::Id;
@@ -51,6 +52,7 @@ const GROUPS: [(&str, &[i64]); 4] = [
             effects::CHROMA_KEY,
             effects::SHARPNESS,
             effects::HALFTONE,
+            effects::TURBULENT_DISPLACE,
         ],
     ),
     ("Rigging", &[effects::BONES, effects::MESH, effects::PERSPECTIVE, effects::WARP]),
@@ -91,6 +93,14 @@ pub enum EffectControl {
     MinValue,
     MaxValue,
     Seed,
+    /// A Turbulent Displace's own: Intensity, Complexity, the Evolution card's rows and its
+    /// Animation Mode (it shares Size, the offsets, Seed and Anti-Aliasing).
+    Intensity,
+    Complexity,
+    Evolution,
+    EvolutionCycle,
+    FramesPerEvolution,
+    AnimationMode,
     /// A path layer's cards (see `paths`).
     PathFill,
     PathStroke,
@@ -284,6 +294,8 @@ pub(super) enum Format {
     Whole,
     /// A plain number with up to this many decimals.
     Plain(usize),
+    /// A plain number with exactly this many decimals.
+    Fixed(usize),
 }
 
 fn decimals(v: f32, most: usize) -> String {
@@ -299,6 +311,7 @@ pub(super) fn text(v: f32, f: Format) -> String {
         Format::Turns => format!("{} turns per second", decimals(v, 1)),
         Format::Whole => format!("{}", v.round() as i64),
         Format::Plain(d) => decimals(v, d),
+        Format::Fixed(d) => format!("{v:.d$}"),
     }
 }
 
@@ -359,6 +372,7 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
             slider(C::Rotation, "Rotation", *rotation, (0.0, std::f32::consts::FRAC_PI_2), Format::Angle),
             slider(C::Bleed, "Bleed", *bleed, (0.0, 1.0), pc),
         ],
+        EffectKind::TurbulentDisplace(t) => turbulence_rows(t),
         EffectKind::Stroke { width, align, colour: c, anti_alias } => vec![
             slider(C::Width, "Width", *width, (0.0, 100.0), Format::Px(1)),
             row(
@@ -409,6 +423,52 @@ fn rows(k: &EffectKind) -> Vec<EffectRow> {
     }
 }
 
+/// A Turbulent Displace's rows, its three cards' one after another (see [`TURBULENCE_CARDS`]):
+/// its sliders fill from their left end, the bipolar ones too.
+fn turbulence_rows(t: &turbulence::Turbulence) -> Vec<EffectRow> {
+    use EffectControl as C;
+    let plain = |control, label: &str, v: f32, range: (f32, f32), f: Format| {
+        let mut r = slider(control, label, v, range, f);
+        if let EffectRowKind::Slider { bipolar, .. } = &mut r.kind {
+            *bipolar = false;
+        }
+        r
+    };
+    let off = (-turbulence::OFFSET, turbulence::OFFSET);
+    let whole = |(a, b): (i64, i64)| (a as f32, b as f32);
+    let chosen = EvolutionMode::LISTED.iter().position(|m| *m == t.mode).unwrap_or(1) as u32;
+    vec![
+        plain(C::Intensity, "Intensity", t.intensity, turbulence::INTENSITY, Format::Percent(0)),
+        plain(C::Size, "Size", t.size, turbulence::SIZE, Format::Whole),
+        plain(C::OffsetX, "Offset X", t.offset.x, off, Format::Px(0)),
+        plain(C::OffsetY, "Offset Y", t.offset.y, off, Format::Px(0)),
+        plain(C::Complexity, "Complexity", t.complexity, turbulence::COMPLEXITY, Format::Whole),
+        plain(C::Seed, "Seed", t.seed as f32, whole(turbulence::SEED), Format::Whole),
+        plain(C::Evolution, "Evolution", t.evolution, turbulence::EVOLUTION, Format::Fixed(2)),
+        plain(C::EvolutionCycle, "Evolution Cycle Length", t.cycle as f32, whole(turbulence::CYCLE), Format::Whole),
+        plain(
+            C::FramesPerEvolution,
+            "Frames per Evolution",
+            t.frames_per_step as f32,
+            whole(turbulence::FRAMES_PER_STEP),
+            Format::Whole,
+        ),
+        row(
+            C::AnimationMode,
+            "Animation Mode",
+            EffectRowKind::Choice {
+                options: EvolutionMode::LISTED.iter().map(|m| m.label().to_owned()).collect(),
+                chosen,
+            },
+        ),
+        row(C::AntiAliasing, "Anti-Aliasing", EffectRowKind::Toggle { on: t.anti_alias }),
+    ]
+}
+
+/// How many of a Turbulent Displace's rows each of its cards holds: the titled one (the field),
+/// then two untitled ones (its evolution; anti-aliasing).
+const TURBULENCE_CARDS: [usize; 3] = [6, 4, 1];
+
 /// A stroke's alignments in its list's order (outside first) and their names.
 const STROKE_ALIGNS: [(StrokeAlign, &str); 3] =
     [(StrokeAlign::Outside, "Outside"), (StrokeAlign::Center, "Center"), (StrokeAlign::Inside, "Inside")];
@@ -441,6 +501,10 @@ fn channel(k: &EffectKind, c: EffectControl) -> Option<(&'static str, u8)> {
         (EffectKind::Halftone { .. }, C::Size) => ("cs", FLOAT),
         (EffectKind::Halftone { .. }, C::Rotation) => ("ro", FLOAT),
         (EffectKind::Halftone { .. }, C::Bleed) => ("bl", FLOAT),
+        (EffectKind::TurbulentDisplace(_), C::Intensity) => ("i", FLOAT),
+        (EffectKind::TurbulentDisplace(_), C::Size) => ("s", FLOAT),
+        (EffectKind::TurbulentDisplace(_), C::OffsetX) => ("o.x", FLOAT),
+        (EffectKind::TurbulentDisplace(_), C::OffsetY) => ("o.y", FLOAT),
         (EffectKind::Stroke { .. }, C::Width) => ("sw", FLOAT),
         (EffectKind::Noise { .. }, C::MinValue) => ("min", FLOAT),
         (EffectKind::Noise { .. }, C::MaxValue) => ("max", FLOAT),
@@ -475,6 +539,22 @@ fn set_number(k: &mut EffectKind, c: EffectControl, v: f32) -> bool {
         (EffectKind::Halftone { size, .. }, C::Size) => *size = v.clamp(4.0, 256.0),
         (EffectKind::Halftone { rotation, .. }, C::Rotation) => *rotation = v.clamp(0.0, std::f32::consts::FRAC_PI_2),
         (EffectKind::Halftone { bleed, .. }, C::Bleed) => *bleed = v.clamp(0.0, 1.0),
+        (EffectKind::TurbulentDisplace(t), c) => {
+            let whole = |(a, b): (i64, i64)| v.round().clamp(a as f32, b as f32) as i64;
+            match c {
+                C::Intensity => t.intensity = v,
+                C::Size => t.size = v,
+                C::OffsetX => t.offset.x = v,
+                C::OffsetY => t.offset.y = v,
+                C::Complexity => t.complexity = v,
+                C::Seed => t.seed = whole(turbulence::SEED),
+                C::Evolution => t.evolution = v,
+                C::EvolutionCycle => t.cycle = whole(turbulence::CYCLE),
+                C::FramesPerEvolution => t.frames_per_step = whole(turbulence::FRAMES_PER_STEP),
+                _ => return false,
+            }
+            *t = t.clone().clamped();
+        }
         (EffectKind::Stroke { width, .. }, C::Width) => *width = v.clamp(0.0, 100.0),
         (EffectKind::Spin { speed, .. }, C::Speed) => *speed = v.clamp(0.0, 5.0),
         (EffectKind::Parallax { depth }, C::Depth) => *depth = v.clamp(0.0, 1.0),
@@ -507,6 +587,10 @@ fn key_value(k: &EffectKind, c: EffectControl) -> Option<KeyValue> {
         (EffectKind::Halftone { size, .. }, C::Size) => KeyValue::Float(*size),
         (EffectKind::Halftone { rotation, .. }, C::Rotation) => KeyValue::Float(*rotation),
         (EffectKind::Halftone { bleed, .. }, C::Bleed) => KeyValue::Float(*bleed),
+        (EffectKind::TurbulentDisplace(t), C::Intensity) => KeyValue::Float(t.intensity),
+        (EffectKind::TurbulentDisplace(t), C::Size) => KeyValue::Float(t.size),
+        (EffectKind::TurbulentDisplace(t), C::OffsetX) => KeyValue::Float(t.offset.x),
+        (EffectKind::TurbulentDisplace(t), C::OffsetY) => KeyValue::Float(t.offset.y),
         (EffectKind::Stroke { width, .. }, C::Width) => KeyValue::Float(*width),
         (EffectKind::Noise { min, .. }, C::MinValue) => KeyValue::Float(*min),
         (EffectKind::Noise { max, .. }, C::MaxValue) => KeyValue::Float(*max),
@@ -776,6 +860,20 @@ impl Editor {
         let rig = self.effect_pick.and_then(|id| self.effect_list(row)?.iter().find(|x| x.id == id));
         match rig {
             Some(e) if matches!(e.kind, EffectKind::Bones(_)) => self.bone_cards(),
+            // a Turbulent Displace's rows over its three cards, the first titled
+            Some(e) if matches!(e.kind, EffectKind::TurbulentDisplace(_)) => {
+                let Some(card) = self.effect_card(row) else { return Vec::new() };
+                let mut rows = card.rows.into_iter();
+                TURBULENCE_CARDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| EffectCard {
+                        id: card.id,
+                        title: if i == 0 { card.title.clone() } else { String::new() },
+                        rows: rows.by_ref().take(*n).collect(),
+                    })
+                    .collect()
+            }
             _ => self.effect_card(row).into_iter().collect(),
         }
     }
@@ -852,6 +950,7 @@ impl Editor {
                 (EffectKind::GaussianBlur { clip_to_bounds, .. }, C::ClipToBounds) => clip_to_bounds,
                 (EffectKind::DropShadow { global, .. }, C::GlobalSpace) => global,
                 (EffectKind::Stroke { anti_alias, .. }, C::AntiAliasing) => anti_alias,
+                (EffectKind::TurbulentDisplace(t), C::AntiAliasing) => &mut t.anti_alias,
                 (EffectKind::Spin { clockwise, .. }, C::Clockwise) => clockwise,
                 _ => return false,
             };
@@ -898,6 +997,10 @@ impl Editor {
                 (EffectKind::Noise { target, .. }, C::Target) => {
                     let Some((channel, _)) = TARGETS.get(index) else { return false };
                     *target = (*channel).to_owned();
+                }
+                (EffectKind::TurbulentDisplace(t), C::AnimationMode) => {
+                    let Some(m) = EvolutionMode::LISTED.get(index) else { return false };
+                    t.mode = *m;
                 }
                 _ => return false,
             }
@@ -1219,7 +1322,7 @@ mod tests {
         let layer = e.effect_groups(false);
         assert_eq!(available(&layer, "Spin"), Some(true));
         assert_eq!(available(&layer, "Orient Along Motion Path"), Some(true));
-        assert_eq!(layer.iter().map(|g| g.items.len()).sum::<usize>(), 16);
+        assert_eq!(layer.iter().map(|g| g.items.len()).sum::<usize>(), 17);
         assert_eq!(available(&layer, "Gaussian Blur"), Some(true));
         let mut e = e;
         assert!(!e.add_effect(true, effects::SPIN));

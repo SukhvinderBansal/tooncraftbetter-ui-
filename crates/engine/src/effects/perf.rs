@@ -101,6 +101,15 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<EffectKind>)> {
         ),
         ("sharpness (default)", vec![EffectKind::new(super::SHARPNESS)]),
         ("halftone (default)", vec![EffectKind::Halftone { size: 10.0, rotation: 0.3, bleed: 0.7 }]),
+        ("turbulent displace (default)", vec![EffectKind::new(super::TURBULENT_DISPLACE)]),
+        (
+            "turbulent displace 100%, complexity 5",
+            vec![EffectKind::TurbulentDisplace(super::turbulence::Turbulence {
+                intensity: 1.0,
+                complexity: 5.0,
+                ..Default::default()
+            })],
+        ),
         ("warp", vec![EffectKind::Warp(warp)]),
         ("mesh", vec![EffectKind::Mesh(mesh_over(0.0))]),
         ("perspective", vec![EffectKind::Perspective(keystone)]),

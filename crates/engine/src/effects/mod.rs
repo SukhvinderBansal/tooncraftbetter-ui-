@@ -22,6 +22,7 @@ mod quick_tests;
 pub mod render;
 mod stroke;
 pub mod timeline;
+pub mod turbulence;
 pub mod warp;
 
 pub use cache::{EffectCache, KEPT_BYTES};
@@ -55,10 +56,11 @@ pub const ORIENT: i64 = 125;
 pub const SPIN: i64 = 126;
 pub const PARALLAX: i64 = 127;
 pub const STROKE: i64 = 128;
+pub const TURBULENT_DISPLACE: i64 = 129;
 
 /// Whether a record of kind `kind` is an effect.
 pub fn is_effect(kind: i64) -> bool {
-    (GAUSSIAN_BLUR..=HALFTONE).contains(&kind) || (NOISE..=STROKE).contains(&kind)
+    (GAUSSIAN_BLUR..=HALFTONE).contains(&kind) || (NOISE..=TURBULENT_DISPLACE).contains(&kind)
 }
 
 /// An effect's name as the app first gives it.
@@ -80,6 +82,7 @@ pub fn default_name(kind: i64) -> &'static str {
         SPIN => "Spin",
         PARALLAX => "Parallax",
         STROKE => "Stroke",
+        TURBULENT_DISPLACE => "Turbulent Displace",
         _ => "Effect",
     }
 }
@@ -144,6 +147,8 @@ pub enum EffectKind {
     /// Black dots in a grid of `size` pixels turned by `rotation` (radians), as big as the colour
     /// under them is dark and opaque; `bleed` (0..1) lets the darkest reach the cell's corners.
     Halftone { size: f32, rotation: f32, bleed: f32 },
+    /// Each pixel taken from a little way off along a smooth random field (see [`turbulence`]).
+    TurbulentDisplace(turbulence::Turbulence),
     /// A random value in `min..max` each frame (the same for a frame each time), from `seed`,
     /// changing the property `target` (a channel id) by `operation`.
     Noise { target: String, operation: Operation, min: f32, max: f32, seed: i64 },
@@ -185,6 +190,7 @@ impl EffectKind {
             ADJUSTMENTS => EffectKind::Adjustments { hue: 0.0, saturation: 0.0, brightness: 0.0, contrast: 0.0 },
             SHARPNESS => EffectKind::Sharpness { amount: 0.2 },
             HALFTONE => EffectKind::Halftone { size: 10.0, rotation: 0.0, bleed: 0.7 },
+            TURBULENT_DISPLACE => EffectKind::TurbulentDisplace(turbulence::Turbulence::default()),
             NOISE => EffectKind::Noise {
                 target: crate::keyframes::POSITION_Y.to_owned(),
                 operation: Operation::Add,
@@ -216,6 +222,7 @@ impl EffectKind {
             EffectKind::Adjustments { .. } => ADJUSTMENTS,
             EffectKind::Sharpness { .. } => SHARPNESS,
             EffectKind::Halftone { .. } => HALFTONE,
+            EffectKind::TurbulentDisplace(_) => TURBULENT_DISPLACE,
             EffectKind::Noise { .. } => NOISE,
             EffectKind::Stroke { .. } => STROKE,
             EffectKind::Spin { .. } => SPIN,
@@ -240,6 +247,7 @@ impl EffectKind {
                 | EffectKind::Adjustments { .. }
                 | EffectKind::Sharpness { .. }
                 | EffectKind::Halftone { .. }
+                | EffectKind::TurbulentDisplace(_)
                 | EffectKind::Stroke { .. }
                 | EffectKind::Warp(_)
                 | EffectKind::Mesh(_)
@@ -258,6 +266,7 @@ impl EffectKind {
             EffectKind::Sharpness { amount } => *amount == 0.0,
             EffectKind::Pixelate { cell_size, .. } => *cell_size < 1,
             EffectKind::Halftone { size, .. } => !positive(*size),
+            EffectKind::TurbulentDisplace(t) => t.is_identity(),
             EffectKind::Warp(w) => w.is_flat(),
             // under three points or without a triangle the picture passes as it is
             EffectKind::Mesh(m) => !m.draws(),
@@ -279,6 +288,7 @@ impl EffectKind {
             EffectKind::Adjustments { .. } => &[("h", FLOAT), ("sa", FLOAT), ("b", FLOAT), ("c", FLOAT)],
             EffectKind::Sharpness { .. } => &[("sh", FLOAT)],
             EffectKind::Halftone { .. } => &[("cs", FLOAT), ("ro", FLOAT), ("bl", FLOAT)],
+            EffectKind::TurbulentDisplace(_) => &[("i", FLOAT), ("s", FLOAT), ("o.x", FLOAT), ("o.y", FLOAT)],
             EffectKind::Noise { .. } => &[("min", FLOAT), ("max", FLOAT)],
             EffectKind::Stroke { .. } => &[("sw", FLOAT), ("co", RGBA)],
             EffectKind::Spin { .. } => &[("sp", FLOAT)],
@@ -376,6 +386,7 @@ impl EffectKind {
             EffectKind::Halftone { size, rotation, bleed } => {
                 EffectKind::Halftone { size: f("cs", size), rotation: f("ro", rotation), bleed: f("bl", bleed) }
             }
+            EffectKind::TurbulentDisplace(_) => EffectKind::TurbulentDisplace(turbulence::Turbulence::read(v)),
             EffectKind::Noise { target, operation, min, max, seed } => EffectKind::Noise {
                 target: str_at(v, "t").map_or(target, str::to_owned),
                 operation: i64_at(v, "op").map_or(operation, Operation::from_file),
@@ -432,6 +443,7 @@ impl EffectKind {
             EffectKind::Halftone { size, rotation, bleed } => {
                 vec![("cs", Some(num(*size))), ("ro", Some(num(*rotation))), ("bl", Some(num(*bleed)))]
             }
+            EffectKind::TurbulentDisplace(t) => t.keys(),
             EffectKind::Noise { target, operation, min, max, seed } => vec![
                 ("t", Some(json!(target))),
                 ("op", Some(json!(*operation as i64))),
@@ -588,6 +600,16 @@ impl EffectKind {
                 rotation: finite(fl("ro", *rotation), 0.0),
                 bleed: finite(fl("bl", *bleed), 0.0),
             },
+            // its keyed settings, then the field's phase for the frame
+            EffectKind::TurbulentDisplace(t) => {
+                let keyed = turbulence::Turbulence {
+                    intensity: finite(fl("i", t.intensity), 0.0),
+                    size: finite(fl("s", t.size), t.size),
+                    offset: Vec2::new(finite(fl("o.x", t.offset.x), 0.0), finite(fl("o.y", t.offset.y), 0.0)),
+                    ..t.clone()
+                };
+                EffectKind::TurbulentDisplace(keyed.clamped().at_frame(frame))
+            }
             EffectKind::Noise { target, operation, min, max, seed } => EffectKind::Noise {
                 target: target.clone(),
                 operation: *operation,

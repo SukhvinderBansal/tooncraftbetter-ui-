@@ -88,6 +88,11 @@ impl EffectKind {
             }
             EffectKind::Sharpness { .. } => leaves(&[("sh", "Sharpness")]),
             EffectKind::Halftone { .. } => leaves(&[("cs", "Size"), ("ro", "Rotation"), ("bl", "Bleed")]),
+            EffectKind::TurbulentDisplace(_) => {
+                let mut rows: Vec<TimelineEntry> = leaves(&[("i", "Intensity"), ("s", "Size")]);
+                rows.push(TimelineEntry::group("o", "Offset", leaves(&[("o.x", "Offset X"), ("o.y", "Offset Y")])));
+                rows
+            }
             EffectKind::Stroke { .. } => leaves(&[("sw", "Width"), ("co", "Color")]),
             EffectKind::Noise { .. } => leaves(&[("min", "Min Value"), ("max", "Max Value")]),
             EffectKind::Spin { .. } => leaves(&[("sp", "Speed")]),
@@ -149,6 +154,10 @@ impl EffectKind {
             (EffectKind::Halftone { size, .. }, "cs") => f(*size),
             (EffectKind::Halftone { rotation, .. }, "ro") => f(*rotation),
             (EffectKind::Halftone { bleed, .. }, "bl") => f(*bleed),
+            (EffectKind::TurbulentDisplace(t), "i") => f(t.intensity),
+            (EffectKind::TurbulentDisplace(t), "s") => f(t.size),
+            (EffectKind::TurbulentDisplace(t), "o.x") => f(t.offset.x),
+            (EffectKind::TurbulentDisplace(t), "o.y") => f(t.offset.y),
             (EffectKind::Noise { min, .. }, "min") => f(*min),
             (EffectKind::Noise { max, .. }, "max") => f(*max),
             (EffectKind::Stroke { width, .. }, "sw") => f(*width),

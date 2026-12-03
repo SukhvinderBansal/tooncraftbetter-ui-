@@ -8,6 +8,10 @@
 //! Kotlin hands over (`attach_window`); the desktop app draws it with its own device through
 //! [`Session::render`].
 
+// the session holds the GPU's types, deep for the check that what holds it (the plugins' list
+// among them) may go between threads
+#![recursion_limit = "256"]
+
 uniffi::setup_scaffolding!();
 
 pub mod alert;

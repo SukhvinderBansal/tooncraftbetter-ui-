@@ -92,6 +92,7 @@ pub mod vector;
 mod vector_smudge;
 pub mod video;
 pub mod warp_effect;
+pub mod well_opacity;
 
 pub use bone_bind::{BindingState, BoneBindingRow, BoneBindingsPage};
 pub use bone_tool::{BoneBar, BoneGizmo, BoneKite, BoneMode};

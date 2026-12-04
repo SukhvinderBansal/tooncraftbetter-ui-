@@ -123,7 +123,7 @@ pub use clips_api::{
     ClipAddItem, LIBRARY_SIZES, LibrarySizes, SheetTabs, clip_action_label, clip_add_label, clip_add_menu,
     library_sizes, library_sorts, library_tab_label, library_tabs, new_folder_name, sheet_tabs,
 };
-pub use colour_api::{ColourPickerView, PaletteView};
+pub use colour_api::{ColourPickerView, OpacitySlider, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::camera::{CameraOverlay, FieldInfo, RowAddItem, row_add_label};
 pub use editor::cell_strip::StripPicture;

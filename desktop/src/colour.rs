@@ -156,23 +156,31 @@ pub fn show(ui: &mut Ui, session: &Session, st: &mut ColourUi, place: Place) -> 
                 let at = Rect::from_min_size(card.min + vec2(z.left, z.top), vec2(z.width, 0.0));
                 crate::gradient::slider(ui, session, &mut st.gradient, &p, at, f);
             }
+            // a colour that takes an alpha: the opacity slider under the page, which gives up its foot
+            let opacity = session.colour_opacity();
+            let cut = if opacity.is_some() { z.opacity_room } else { 0.0 };
+            if let Some(o) = opacity.as_ref() {
+                let top = k::colour_opacity_top(z.floating, view.tab);
+                let bar = Rect::from_min_size(card.min + vec2(z.left, top), vec2(z.width, z.track));
+                opacity_slider(ui, session, &p, bar, &z, o);
+            }
             match view.tab {
                 ColourTab::Wheel => {
-                    wheel(ui, session, st, &p, card, &z, shift);
+                    wheel(ui, session, st, &p, card, &z, (shift, cut));
                     if z.lists {
                         recent(ui, session, &p, card, &state);
                         current_palette(ui, session, st, &p, card, &view);
                     }
                 }
                 ColourTab::Values => {
-                    values(ui, session, st, &p, card, &z, &view, shift);
+                    values(ui, session, st, &p, card, &z, &view, (shift, cut));
                     if z.lists {
                         current_palette(ui, session, st, &p, card, &view);
                     }
                 }
                 ColourTab::Palettes => palettes(ui, session, st, &p, card, &z),
                 ColourTab::Classic | ColourTab::Pick => {
-                    classic(ui, session, &p, card, &z, &state, shift);
+                    classic(ui, session, &p, card, &z, &state, (shift, cut));
                     if z.lists {
                         recent(ui, session, &p, card, &state);
                         current_palette(ui, session, st, &p, card, &view);
@@ -311,9 +319,10 @@ fn classic(
     card: Rect,
     z: &ColourSizes,
     state: &ColourState,
-    shift: f32,
+    (shift, cut): (f32, f32),
 ) {
-    let square = Rect::from_min_size(card.min + vec2(z.left, z.top + shift), vec2(z.width, z.square_height - shift));
+    let square =
+        Rect::from_min_size(card.min + vec2(z.left, z.top + shift), vec2(z.width, z.square_height - shift - cut));
     let hue = state.hue;
     // the corners rounded: the gradient drawn inset by them over a backing of its corner colours
     let r = k::SQUARE_RADIUS;
@@ -339,7 +348,7 @@ fn classic(
     );
     knob(p, knob_at, k::KNOB_RADIUS, state.primary);
     // the hue bar
-    let bar = Rect::from_min_size(card.min + vec2(z.left, z.hue_bar_top), vec2(z.width, z.track));
+    let bar = Rect::from_min_size(card.min + vec2(z.left, z.hue_bar_top - cut), vec2(z.width, z.track));
     let stops: Vec<u32> = (0..=6).map(|i| hsv_rgb(i as f32 * 60.0, 1.0, 1.0)).collect();
     track(p, bar, &stops);
     let response = ui.interact(bar.expand2(vec2(0.0, 6.0)), ui.scope_id().with("hue bar"), Sense::click_and_drag());
@@ -351,6 +360,80 @@ fn classic(
     }
     let x = bar.left() + k::track_knob_x(hue / 360.0, bar.width());
     knob(p, pos2(x, bar.center().y), k::KNOB_RADIUS, hsv_rgb(hue, 1.0, 1.0));
+}
+
+/// `stops` (`0xAARRGGBB`, evenly spaced) blended straight at `t` (0..1).
+fn argb_at(stops: &[u32], t: f32) -> Color32 {
+    let n = stops.len().saturating_sub(1);
+    let at = t.clamp(0.0, 1.0) * n as f32;
+    let i = (at.floor() as usize).min(n.saturating_sub(1));
+    let f = at - i as f32;
+    let a = stops.get(i).copied().unwrap_or(0);
+    let b = stops.get(i + 1).copied().unwrap_or(a);
+    let ch = |v: u32, s: u32| ((v >> s) & 0xFF) as f32;
+    let mix = |s: u32| (ch(a, s) + (ch(b, s) - ch(a, s)) * f).round() as u8;
+    Color32::from_rgba_unmultiplied(mix(16), mix(8), mix(0), mix(24))
+}
+
+/// The opacity slider in `bar`: the track from clear to the colour at full strength over a checker
+/// (round ends), the knob at the colour's alpha showing the colour at that alpha over white; a
+/// press along it sets the alpha.
+fn opacity_slider(
+    ui: &mut Ui,
+    session: &Session,
+    p: &egui::Painter,
+    bar: Rect,
+    z: &ColourSizes,
+    o: &tooncraft_core::OpacitySlider,
+) {
+    let radius = bar.height() / 2.0;
+    // the checker: white squares at a fifth between clear ones, those inside the round ends
+    let white = Color32::from_white_alpha((z.checker_alpha * 255.0).round() as u8);
+    let (cols, rows) = ((bar.width() / z.checker).ceil() as usize, (bar.height() / z.checker).ceil() as usize);
+    let inside = |q: Pos2| {
+        let x = q.x.clamp(bar.left() + radius, bar.right() - radius);
+        (q - pos2(x, bar.center().y)).length() <= radius
+    };
+    for row in 0..rows {
+        for col in (row % 2..cols).step_by(2) {
+            let sq =
+                Rect::from_min_size(bar.min + vec2(col as f32, row as f32) * z.checker, vec2(z.checker, z.checker));
+            if inside(sq.center()) {
+                p.rect_filled(sq.intersect(bar), 0, white);
+            }
+        }
+    }
+    // the track: the colours blended straight, many slices, the ends round
+    let inner = bar.shrink2(vec2(radius, 0.0));
+    p.circle_filled(pos2(bar.left() + radius, bar.center().y), radius, argb_at(&o.stops, 0.0));
+    p.circle_filled(pos2(bar.right() - radius, bar.center().y), radius, argb_at(&o.stops, 1.0));
+    let mut mesh = Mesh::default();
+    let slices = 48;
+    for i in 0..=slices {
+        let u = i as f32 / slices as f32;
+        let x = inner.left() + inner.width() * u;
+        let colour = argb_at(&o.stops, (x - bar.left()) / bar.width());
+        mesh.colored_vertex(pos2(x, inner.top()), colour);
+        mesh.colored_vertex(pos2(x, inner.bottom()), colour);
+        if i > 0 {
+            let k = (2 * i) as u32;
+            mesh.add_triangle(k - 2, k - 1, k);
+            mesh.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+    let response = ui.interact(bar.expand2(vec2(0.0, 6.0)), ui.scope_id().with("opacity bar"), Sense::click_and_drag());
+    if (response.dragged() || response.clicked())
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        session.set_colour_opacity(k::track_position(at.x - bar.left(), bar.width()));
+    }
+    let at = pos2(bar.left() + k::track_knob_x(o.position, bar.width()), bar.center().y);
+    p.circle_filled(at, k::KNOB_RADIUS, Color32::WHITE);
+    let [r, g, b] = [(o.colour >> 16) as u8, (o.colour >> 8) as u8, o.colour as u8];
+    let alpha = (o.position.clamp(0.0, 1.0) * 255.0).round() as u8;
+    p.circle_filled(at, k::KNOB_RADIUS, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+    p.circle_stroke(at, k::KNOB_RADIUS - k::KNOB_RING / 2.0, Stroke::new(k::KNOB_RING, Color32::WHITE));
 }
 
 /// A track with round ends showing `stops` (evenly spaced, blended straight) along its length.
@@ -491,10 +574,10 @@ fn wheel(
     p: &egui::Painter,
     card: Rect,
     z: &ColourSizes,
-    shift: f32,
+    (shift, cut): (f32, f32),
 ) {
-    let side = z.wheel_side - shift;
-    let origin = card.min + vec2(z.wheel_left + shift / 2.0, z.top + shift);
+    let side = z.wheel_side - shift - cut;
+    let origin = card.min + vec2(z.wheel_left + (shift + cut) / 2.0, z.top + shift);
     let l = session.wheel_layout(side);
     let pt = |w: tooncraft_core::WheelPoint| origin + vec2(w.x, w.y);
     // the triangle: the hue, white and black at its corners, blended between them
@@ -555,11 +638,11 @@ fn values(
     card: Rect,
     z: &ColourSizes,
     view: &ColourPickerView,
-    shift: f32,
+    (shift, cut): (f32, f32),
 ) {
     let font = FontId::proportional(k::VALUE_TEXT_SIZE);
     // with the gradient slider, each part lower by its share of the room given up
-    let down = |y: f32| if shift > 0.0 { y + k::colour_values_shift(z.floating, y) } else { y };
+    let down = |y: f32| k::colour_values_at(z.floating, shift > 0.0, cut > 0.0, y);
     if z.floating {
         let switch =
             Rect::from_min_size(card.min + vec2(z.left, down(z.selector_top)), vec2(z.width, z.selector_height));

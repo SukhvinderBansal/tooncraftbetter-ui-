@@ -191,7 +191,7 @@ fn transform_mode_moves_by_the_head_stretches_by_the_tail_and_turns_elsewhere_at
 }
 
 #[test]
-fn with_effects_shown_drags_key_the_pose_where_keys_are_kept_or_keyframe_mode_adds_them() {
+fn with_effects_shown_drags_key_the_pose_in_and_out_of_keyframe_mode() {
     let mut e = one_bone();
     for _ in 0..9 {
         e.extend_drawing();
@@ -213,11 +213,56 @@ fn with_effects_shown_drags_key_the_pose_where_keys_are_kept_or_keyframe_mode_ad
     assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 4, 7]);
     // turns wrap into one turn round
     assert!(keys[2].1.abs() < 1e-4 || (keys[2].1 - std::f32::consts::TAU).abs() < 1e-4, "{}", keys[2].1);
-    // while an unkeyed length is stretched at rest
+    // and so does an unkeyed length: a key at the frame, one on the first holding the rest length
     e.bt.scale_editing = true;
     drag(&mut e, &[(190.0, 100.0), (215.0, 100.0), (240.0, 100.0)]);
-    assert!((rig(&e).bones[0].length - 150.0).abs() < 1e-2, "{}", rig(&e).bones[0].length);
-    assert!(keys_of(&e, "bs,0").is_empty());
+    let keys = keys_of(&e, "bs,0");
+    assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 7]);
+    assert!((keys[0].1 - 100.0).abs() < 1e-3 && (keys[1].1 - 150.0).abs() < 1e-2, "{keys:?}");
+    assert!((rig(&e).bones[0].length - 100.0).abs() < 1e-4, "{}", rig(&e).bones[0].length);
+}
+
+#[test]
+fn with_effects_shown_a_drag_poses_an_unkeyed_bone_out_of_keyframe_mode_and_bends_the_art() {
+    let mut e = one_bone();
+    for _ in 0..9 {
+        e.extend_drawing();
+    }
+    e.pick_bone_mode(BoneMode::Transform);
+    // keyframe mode off and Automatically Add Keyframes off: the drag keys all the same
+    e.set_keyframe_mode(false);
+    e.set_keyframe_settings(false, true);
+    e.go_to_frame(5);
+    let _ = e.take_notice();
+    drag(&mut e, &[(188.0, 100.0), (150.0, 150.0), (100.0, 188.0)]);
+    assert_ne!(e.take_notice().as_deref(), Some(REST_NOTICE));
+    let keys = keys_of(&e, "brot,0");
+    assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 4]);
+    assert!(keys[0].1.abs() < 1e-6 && (keys[1].1 - FRAC_PI_2).abs() < 1e-4, "{keys:?}");
+    // the rest pose stays: the pose at the frame turns from it, which bends what the bone pulls
+    assert_eq!(rig(&e).bones[0].rotation, 0.0);
+    let host = e.rig_host().unwrap();
+    let pose = e.shown_pose(host).unwrap();
+    assert!((pose.posed[0].rotation - FRAC_PI_2).abs() < 1e-4, "{:?}", pose.posed[0]);
+    let pull = pose.skinning[0].unwrap();
+    assert!(pull.apply(Vec2::new(200.0, 100.0)).distance(Vec2::new(100.0, 200.0)) < 1e-2);
+    assert!(e.undo());
+    assert!(keys_of(&e, "brot,0").is_empty());
+    // the head moved by its spot keys x and y, the rest position kept
+    drag(&mut e, &[(112.0, 104.0), (130.0, 114.0), (142.0, 124.0)]);
+    let close = |got: Vec<(i64, f32)>, want: [(i64, f32); 2]| {
+        got.len() == 2 && got.iter().zip(want).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 1e-3)
+    };
+    assert!(close(keys_of(&e, "bx,0"), [(0, 100.0), (4, 130.0)]), "{:?}", keys_of(&e, "bx,0"));
+    assert!(close(keys_of(&e, "by,0"), [(0, 100.0), (4, 120.0)]), "{:?}", keys_of(&e, "by,0"));
+    assert!(near(rig(&e).bones[0].position, 100.0, 100.0));
+    // with effects hidden the same drag moves the rest pose and keys nothing
+    assert!(e.undo());
+    e.set_effects_enabled(false);
+    drag(&mut e, &[(112.0, 104.0), (130.0, 114.0), (142.0, 124.0)]);
+    assert!(near(rig(&e).bones[0].position, 130.0, 120.0));
+    assert!(keys_of(&e, "bx,0").is_empty() && keys_of(&e, "by,0").is_empty());
+    assert_eq!(e.take_notice().as_deref(), Some(REST_NOTICE));
 }
 
 #[test]

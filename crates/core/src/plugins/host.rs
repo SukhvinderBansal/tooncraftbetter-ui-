@@ -322,6 +322,11 @@ impl HostShared {
         self.ended.load(Ordering::Acquire)
     }
 
+    /// Whether its start is done (its code made ready, what it does as it starts done).
+    pub(crate) fn has_started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     /// Asks it to stop: it ends after the message it is on, which is cut short.
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);

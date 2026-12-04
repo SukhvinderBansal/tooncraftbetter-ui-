@@ -24,6 +24,8 @@ mod card;
 pub(crate) mod commands;
 mod documents;
 pub(crate) mod engines;
+#[cfg(test)]
+mod first_use;
 mod folders;
 mod host;
 mod package;
@@ -635,7 +637,13 @@ impl Plugins {
             return;
         };
         p.problem = None;
+        let opens_doors = !p.card.engines.is_empty();
         drop(list);
+        // its module is readied on its own thread; the copy behind the brush engine door it opens as
+        // it starts is compiled on the plugin compiler's meanwhile (nothing on this thread)
+        if opens_doors {
+            engines::warm(&bytes);
+        }
         // the exports handed to it last time, never taken: gone
         if let Some(store) = &self.store {
             let _ = std::fs::remove_dir_all(store.join(id).join(package::DATA).join(EXPORTS));
@@ -723,6 +731,7 @@ impl Plugins {
         let code = package::read_code(store, &host.id, &host.version).ok_or("its code couldn't be read again")?;
         let card = self.listed().files.iter().find(|p| p.manifest.id == host.id).map(|p| p.card.clone());
         let engines = card.map(|c| engines::engines_of(&c, &host.id)).unwrap_or_default();
+        // (on its own thread, which waits while the copy's code is compiled aside)
         self.engines.open(&host.id, doors, &code, controls, engines)?;
         // turned off while its copy started (compiling it takes a moment): closed again
         if host.stopping() || self.host(&host.id).is_none_or(|h| !Arc::ptr_eq(&h, host)) {

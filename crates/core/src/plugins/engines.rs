@@ -20,13 +20,19 @@
 //!   interface's thread through the copy of the plugin's code its doors go through, and the dabs it
 //!   answers are laid by the app's own stamp engine, so the sliders, the colour, the tools, undo and
 //!   every layer work as with any brush.
+//! - **Compiling.** Nothing of a plugin's code is ever compiled on the thread calling in. The copy
+//!   behind its doors is compiled on the plugin compiler's thread (from the moment the plugin is
+//!   turned on, [`warm`]) while the plugin's own thread waits for it; until its doors are open its
+//!   brushes draw as the app read them. A copy for one piece of work (an import, a look) runs on the
+//!   interpreter, which answers the same, if the code isn't compiled yet ([`engine_now`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use craft_plugin_host::brushes::{self as door, BrushCalls, Build, Engine, Look, TipKind, flag};
-use craft_plugin_host::doors::{DoorCopy, Limits, OpenDoors, Owner};
+use craft_plugin_host::doors::{self, DoorCopy, Limits, OpenDoors, Owner};
+use craft_plugin_host::runtime::{self, Config, EngineKind, Module};
 use craft_plugin_host::stop::Stop;
 use serde_json::{Value, json};
 use tooncraft_engine::brush::textures::{self, BrushTexture, TextureKind};
@@ -159,6 +165,53 @@ pub(crate) fn data_digest(data: &[u8]) -> String {
     digest(data)
 }
 
+/// Plugin code `code`'s copy for its doors compiled on the plugin compiler's thread from now (the
+/// plugin turned on, its card listing brush engines), while its own thread readies its module: its
+/// doors open as soon as it asks.
+pub(crate) fn warm(code: &[u8]) {
+    runtime::warm(&doors::engine(), Arc::from(code), || {});
+}
+
+/// `code` compiled for the copies behind a plugin's doors, waiting on this thread (the plugin's own,
+/// never the interface's) while it is compiled on the plugin compiler's thread, with any earlier ask
+/// for it ([`warm`]) compiled once: how long it waited.
+fn compiled_for_doors(code: &Arc<[u8]>) -> std::time::Duration {
+    let engine = doors::engine();
+    let started = std::time::Instant::now();
+    if !Module::ready(&engine, code) {
+        let (told, told_here) = std::sync::mpsc::channel();
+        if runtime::warm(&engine, Arc::clone(code), move || {
+            let _ = told.send(());
+        }) {
+            let _ = told_here.recv();
+        }
+    }
+    started.elapsed()
+}
+
+/// The engine a copy of `code` for one piece of work (an import, a look) starts on here, nothing
+/// compiled on this thread: the doors' compiler once the code is compiled for it (or where it isn't
+/// built in), else the interpreter, which gives the same answers, the code compiled aside for the
+/// copies after.
+pub(crate) fn engine_now(code: &Arc<[u8]>) -> runtime::Engine {
+    let engine = doors::engine();
+    if Module::ready(&engine, code) {
+        return engine;
+    }
+    runtime::warm(&engine, Arc::clone(code), || {});
+    runtime::Engine::new(
+        Config::default()
+            .consume_fuel(true)
+            .set_max_recursion_depth(doors::MOST_CALLS_DEEP)
+            .engine(EngineKind::Interpreter),
+    )
+}
+
+/// A copy of `code` for one piece of work, on [`engine_now`]'s engine.
+fn copy_now(code: &Arc<[u8]>, id: &str, controls: &[f32]) -> Result<DoorCopy<Owner>, Stop> {
+    DoorCopy::start_on(&engine_now(code), code, Owner::new(id), MAKING_LIMITS, controls)
+}
+
 /// The engines plugin `id`'s card lists (checked as its manifest was read), keys made
 /// `<id>.<key>`, their studios `<id>.<action>`.
 pub(crate) fn engines_of(card: &super::card::Card, id: &str) -> Vec<Engine> {
@@ -206,8 +259,15 @@ impl EngineDoors {
             self.close(id);
             return Ok(());
         }
-        let copy = DoorCopy::start(code, Owner::new(id), DRAWING_LIMITS, &controls)
+        // (on the plugin's own thread: its brushes draw as the app read them meanwhile)
+        let code: Arc<[u8]> = Arc::from(code);
+        let waited = compiled_for_doors(&code);
+        let copy = DoorCopy::start(&code, Owner::new(id), DRAWING_LIMITS, &controls)
             .map_err(|stop| format!("its doors couldn't start: {}", stop.text()))?;
+        log::info!(
+            "plugin {id}: its doors' copy ready, {} ms of it waiting on its code compiled aside",
+            waited.as_millis()
+        );
         let mut copy = Copy { copy, calls: None, loaded: Vec::new() };
         if doors.contains(&"brush_engine") {
             copy.calls = BrushCalls::of(&mut copy.copy);
@@ -219,7 +279,7 @@ impl EngineDoors {
         self.open.open(id, doors, copy);
         let mut opened = locked(&self.opened);
         opened.retain(|o| o.id != id);
-        opened.push(Opened { id: id.to_owned(), engines, code: Arc::from(code), controls });
+        opened.push(Opened { id: id.to_owned(), engines, code, controls });
         opened.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(())
     }
@@ -355,7 +415,8 @@ impl EngineDoors {
             let Some(engine) = o.engines.get(at).cloned() else { continue };
             let started = std::time::Instant::now();
             let made = (|| {
-                let mut copy = DoorCopy::start(&o.code, Owner::new(o.id.as_str()), MAKING_LIMITS, &o.controls)?;
+                // (on the thread importing: the interpreter's if the code isn't compiled yet)
+                let mut copy = copy_now(&o.code, &o.id, &o.controls)?;
                 let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
                 let record = door::file_record(name, bytes);
                 let answer = calls.import(&mut copy, at, &record, (door::IMPORT_FUEL, door::MOST_IMPORT_TIME))?;
@@ -458,8 +519,7 @@ impl EngineDoors {
                 return;
             };
             let made = (|| {
-                let mut copy =
-                    DoorCopy::start(&opened.code, Owner::new(opened.id.as_str()), MAKING_LIMITS, &opened.controls)?;
+                let mut copy = copy_now(&opened.code, &opened.id, &opened.controls)?;
                 let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
                 calls.load(&mut copy, at, &door::load_record(binding.id(), &data, false))
             })();
@@ -493,8 +553,7 @@ impl EngineDoors {
         let Some((opened, at)) = self.engine(key) else { return };
         let binding = Binding { key: key.to_owned(), data: digest(data) };
         let made = (|| {
-            let mut copy =
-                DoorCopy::start(&opened.code, Owner::new(opened.id.as_str()), MAKING_LIMITS, &opened.controls)?;
+            let mut copy = copy_now(&opened.code, &opened.id, &opened.controls)?;
             let calls = BrushCalls::of(&mut copy).ok_or(Stop::Damaged)?;
             calls.load(&mut copy, at, &door::load_record(binding.id(), data, false))
         })();

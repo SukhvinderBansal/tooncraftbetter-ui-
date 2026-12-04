@@ -1925,6 +1925,11 @@ impl SlowFrames {
             line.push_str("; ");
             line.push_str(&calls);
         }
+        // how hot the device runs (the system slows a hot one)
+        if let Some(heat) = applog::device::heat_said() {
+            line.push_str("; ");
+            line.push_str(&heat);
+        }
         Some(line)
     }
 }

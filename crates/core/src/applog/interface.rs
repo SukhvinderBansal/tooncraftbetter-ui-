@@ -144,6 +144,11 @@ impl Session {
             line.push_str("; ");
             line.push_str(&calls);
         }
+        // how hot the device runs (the system slows a hot one)
+        if let Some(heat) = super::device::heat_said() {
+            line.push_str("; ");
+            line.push_str(&heat);
+        }
         note_with(log::Level::Warn, SLOW, SLOW_FRAMES, &line);
     }
 }
@@ -279,7 +284,8 @@ mod tests {
             ),
             "{slow}"
         );
-        assert!(slow.ends_with("%, the brush in hand"), "{slow}");
+        // (a plugin test's calls may run meanwhile and be named after it)
+        assert!(slow.contains("%, the brush in hand"), "{slow}");
     }
 
     /// A slow frame's line without parts or a canvas to tell says what it can.

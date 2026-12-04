@@ -27,6 +27,7 @@ pub mod notes;
 mod runs;
 pub(crate) mod settings_told;
 pub mod share;
+pub(crate) mod stroke_lag;
 pub mod trail;
 pub(crate) mod work;
 

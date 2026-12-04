@@ -188,6 +188,11 @@ pub struct Touches {
 }
 
 impl Touches {
+    /// The strokes' lines in the log end with what `lag` (the session's) makes of them.
+    pub(crate) fn watch_lag(&mut self, lag: std::sync::Arc<parking_lot::Mutex<crate::applog::stroke_lag::StrokeLag>>) {
+        self.log.watch_lag(lag);
+    }
+
     /// Takes one event; returns what it did beyond drawing and moving the canvas.
     pub fn handle(&mut self, e: &mut Editor, ev: PointerEvent) -> Option<TouchOutcome> {
         self.log.event(&ev);
@@ -547,7 +552,10 @@ impl Touches {
         let tool = e.tool();
         let begun = e.stroke_begin(at, pressure);
         if begun {
-            self.log.began(ev, tool, e.view().screen_to_canvas(at), e.viewport().density);
+            // (a painting tool's brush and size, for the stroke's lag in the log)
+            let paints = matches!(tool, Tool::Brush | Tool::Eraser | Tool::Smudge);
+            let brush = paints.then(|| (e.brush().name.as_str(), e.brush_size_px()));
+            self.log.began(ev, tool, brush, e.view().screen_to_canvas(at), e.viewport().density);
         } else {
             self.log.not_taken(ev, tool);
         }

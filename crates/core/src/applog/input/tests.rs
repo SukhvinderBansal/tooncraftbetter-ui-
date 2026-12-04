@@ -270,7 +270,8 @@ fn odd_places_and_presses_not_taken_are_told() {
     );
 }
 
-/// Through the session, as the interfaces hand it events: a pen's stroke is told.
+/// Through the session, as the interfaces hand it events: a pen's stroke is told, its lag after
+/// how it ended (no frame drawn meanwhile here).
 #[test]
 fn the_session_tells_the_strokes_it_is_handed() {
     let s = crate::Session::new();
@@ -286,7 +287,13 @@ fn the_session_tells_the_strokes_it_is_handed() {
     });
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].starts_with("stroke: pen stroke with the brush: 3 samples in 0.20 s, "), "{}", lines[0]);
-    assert!(lines[0].ends_with(", pressure 0.30–0.60, lifted"), "{}", lines[0]);
+    let (name, size) = s.edit(|e| (e.brush().name.clone(), e.brush_size_px()));
+    let lag = format!(
+        ", pressure 0.30–0.60, lifted; “{name}” at {} px; pen to paint: no sample shown while it was laid; no \
+         frame drawn while it was laid; at most 0 samples waiting at once; stamps ",
+        short(size)
+    );
+    assert!(lines[0].contains(&lag), "{}", lines[0]);
 }
 
 /// A long run of strokes is bounded: a thousand strokes in quick succession tell their first
@@ -316,7 +323,7 @@ fn the_log_s_watch_of_the_pointers_is_quick() {
     let started = Instant::now();
     let ((), lines) = captured(|| {
         log.event(&pen(1, Phase::Down, 0.0, 0.5, 0.0));
-        log.began(&pen(1, Phase::Down, 0.0, 0.5, 0.0), Tool::Brush, Some(Vec2::new(0.0, 0.0)), 1.0);
+        log.began(&pen(1, Phase::Down, 0.0, 0.5, 0.0), Tool::Brush, None, Some(Vec2::new(0.0, 0.0)), 1.0);
         for i in 1..100_000u32 {
             let event = pen(1, Phase::Move, i as f32 * 0.01, 0.5, f64::from(i) * 0.001);
             log.event(&event);

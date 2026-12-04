@@ -4,13 +4,18 @@
 //! no tool took, and input that is odd: a pointer going down again without lifting, a lift that
 //! never came, a lift that never went down, a mouse's events in a pen's stroke, a pointer whose
 //! kind changes while it is down, a place that isn't a number. Each is a note of its own kind (see
-//! [`super::notes`]), so that a run of one doesn't keep the others out.
+//! [`super::notes`]), so that a run of one doesn't keep the others out. In a session, a stroke's
+//! line ends with what its frames made of it (see [`super::stroke_lag`]).
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use parking_lot::Mutex;
 
 use tooncraft_engine::geom::Vec2;
 
 use super::notes::{Limit, note_with};
+use super::stroke_lag::StrokeLag;
 use crate::editor::Tool;
 use crate::touch::{Phase, PointerEvent, PointerKind};
 
@@ -195,9 +200,17 @@ pub(crate) struct InputLog {
     down: Vec<Down>,
     stroke: Option<Stroke>,
     dots: Option<Dots>,
+    /// What the frames make of the stroke under way, kept with the session's (none for pointers
+    /// handled alone, as in tests): its line ends with it.
+    lag: Option<Arc<Mutex<StrokeLag>>>,
 }
 
 impl InputLog {
+    /// The strokes' lines end with what `lag` (the session's) makes of them.
+    pub(crate) fn watch_lag(&mut self, lag: Arc<Mutex<StrokeLag>>) {
+        self.lag = Some(lag);
+    }
+
     /// An event as the system gave it, before anything is done with it: what is odd about it is
     /// told.
     pub(crate) fn event(&mut self, ev: &PointerEvent) {
@@ -297,9 +310,16 @@ impl InputLog {
         }
     }
 
-    /// A stroke began with `ev` (at `canvas` on the canvas), the `tool` in hand; `unit` is an
-    /// interface unit on the screen.
-    pub(crate) fn began(&mut self, ev: &PointerEvent, tool: Tool, canvas: Option<Vec2>, unit: f32) {
+    /// A stroke began with `ev` (at `canvas` on the canvas), the `tool` in hand (painting with
+    /// `brush`: its name and size in pixels); `unit` is an interface unit on the screen.
+    pub(crate) fn began(
+        &mut self,
+        ev: &PointerEvent,
+        tool: Tool,
+        brush: Option<(&str, f32)>,
+        canvas: Option<Vec2>,
+        unit: f32,
+    ) {
         if self.stroke.is_some() {
             let time = self.stroke.map_or(0.0, |s| s.last);
             self.ended(StrokeEnd::AnotherPress, time);
@@ -322,6 +342,10 @@ impl InputLog {
         };
         s.sample(ev, canvas);
         self.stroke = Some(s);
+        if let Some(lag) = &self.lag {
+            let brush = brush.map(|(name, size)| (name.to_owned(), size));
+            lag.lock().began(ev.id, kind_name(ev.kind), brush, tooncraft_engine::paint::stamps_time());
+        }
     }
 
     /// The stroke under way went on to `ev` (at `canvas` on the canvas).
@@ -345,6 +369,7 @@ impl InputLog {
     /// with the run).
     pub(crate) fn ended(&mut self, how: StrokeEnd, time: f64) {
         let Some(mut s) = self.stroke.take() else { return };
+        let lag = self.lag.as_ref().and_then(|lag| lag.lock().ended(tooncraft_engine::paint::stamps_time()));
         if time.is_finite() && time > s.last {
             s.last = time;
         }
@@ -366,7 +391,11 @@ impl InputLog {
         } else {
             self.tell_dots();
         }
-        let line = s.line(how);
+        let mut line = s.line(how);
+        if let Some(lag) = lag {
+            line.push_str("; ");
+            line.push_str(&lag);
+        }
         match how {
             StrokeEnd::Lifted => note_with(log::Level::Info, STROKE, STROKES, &line),
             how if how.odd() => note_with(log::Level::Warn, NOT_LIFTED, STROKES, &line),

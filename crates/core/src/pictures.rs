@@ -1,4 +1,5 @@
-//! The timeline's and the Library's pictures, made one at a time away from the interface's thread.
+//! The timeline's, the Library's and Select From Markers' pictures, made one at a time away from
+//! the interface's thread.
 //!
 //! The interfaces keep the pictures they show, a bounded number of them ([`KEPT_PICTURES`], the
 //! least recently shown let go first). A cell whose picture is missing, or older than what it
@@ -8,7 +9,8 @@
 //! plays, and lets go of what was asked for long ago (a cell scrolled away). [`Session::take_pictures`]
 //! hands over those made for the timeline, [`Session::take_clip_pictures`] the Library's (its
 //! clips' pictures: a big rig's take long, so the Library asks for its cells' as they show and
-//! opens at once).
+//! opens at once), [`Session::take_marker_pictures`] Select From Markers' (a symbol clip at each
+//! of its markers: a face's dozens of mouths take seconds, so the picker opens at once too).
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -41,12 +43,26 @@ pub enum PictureKey {
     Group { row: u32, frame: u32 },
     /// The Library's picture of clip `clip`, cut to fill `width` × `height` pixels.
     Clip { clip: u64, width: u32, height: u32 },
+    /// Select From Markers' picture of marker `index` of the selected symbol layer's clip (the
+    /// clip at the marker's first frame), cut to fill `width` × `height` pixels.
+    Marker { index: u32, width: u32, height: u32 },
+}
+
+/// Which interface's pictures: each takes its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taker {
+    Timeline,
+    Library,
+    Markers,
 }
 
 impl PictureKey {
-    /// Whether it is one of the Library's pictures.
-    fn is_clip(&self) -> bool {
-        matches!(self, PictureKey::Clip { .. })
+    fn taker(&self) -> Taker {
+        match self {
+            PictureKey::Drawing { .. } | PictureKey::Group { .. } => Taker::Timeline,
+            PictureKey::Clip { .. } => Taker::Library,
+            PictureKey::Marker { .. } => Taker::Markers,
+        }
     }
 }
 
@@ -88,12 +104,18 @@ impl Pictures {
         }
     }
 
-    /// Whether pictures of the Library's (`clips`) or the timeline's are asked for, being made or
-    /// made and not yet taken.
-    fn pending(&self, clips: bool) -> bool {
-        self.wanted.iter().any(|(k, _)| k.is_clip() == clips)
-            || self.making.is_some_and(|(k, _)| k.is_clip() == clips)
-            || self.made.iter().any(|m| m.key.is_clip() == clips)
+    /// Whether `taker`'s pictures are asked for, being made or made and not yet taken.
+    fn pending(&self, taker: Taker) -> bool {
+        self.wanted.iter().any(|(k, _)| k.taker() == taker)
+            || self.making.is_some_and(|(k, _)| k.taker() == taker)
+            || self.made.iter().any(|m| m.key.taker() == taker)
+    }
+
+    /// `taker`'s pictures made, handed over; the others' stay.
+    fn take(&mut self, taker: Taker) -> Vec<MadePicture> {
+        let (theirs, others) = std::mem::take(&mut self.made).into_iter().partition(|m| m.key.taker() == taker);
+        self.made = others;
+        theirs
     }
 
     fn done(&mut self, made: MadePicture) {
@@ -114,6 +136,8 @@ enum Source {
     Group(Box<Clip>, usize, u32),
     /// The project's symbol clips (shared, not copied), clip `id` and the size to fill.
     Clip(Box<Project>, u64, (u32, u32)),
+    /// The same, clip `id`, the frame shown and the size to fill.
+    Marker(Box<Project>, u64, u32, (u32, u32)),
 }
 
 impl Source {
@@ -126,6 +150,9 @@ impl Source {
                 let (sw, sh, rgba) =
                     tooncraft_engine::projfile::symbol_thumbnail_within(project, *id, CLIP_PICTURE_FRAMES)?;
                 (w, h, crate::library::cover(sw, sh, &rgba, w, h))
+            }
+            Source::Marker(project, id, start, (w, h)) => {
+                return crate::editor::markers::marker_picture(project, *id, *start, *w, *h);
             }
         };
         Some(Thumbnail { width, height, pixels })
@@ -173,6 +200,9 @@ fn work(shared: &Weak<Shared>) {
                     let p = &st.editor.project;
                     p.symbol(clip).map(|_| Source::Clip(Box::new(p.frame_copy(usize::MAX)), clip, (width, height)))
                 }
+                PictureKey::Marker { index, width, height } => st.editor.marker_source(index).map(|(clip, start)| {
+                    Source::Marker(Box::new(st.editor.project.frame_copy(usize::MAX)), clip, start, (width, height))
+                }),
             }
         };
         drop(sh);
@@ -205,29 +235,34 @@ impl Session {
 
     /// The timeline's pictures made since the last call, to keep.
     pub fn take_pictures(&self) -> Vec<MadePicture> {
-        let mut q = self.shared.pictures.lock();
-        let (clips, others) = std::mem::take(&mut q.made).into_iter().partition(|m| m.key.is_clip());
-        q.made = clips;
-        others
+        self.shared.pictures.lock().take(Taker::Timeline)
     }
 
     /// The Library's pictures made since the last call (see [`PictureKey::Clip`]), to keep.
     pub fn take_clip_pictures(&self) -> Vec<MadePicture> {
-        let mut q = self.shared.pictures.lock();
-        let (clips, others) = std::mem::take(&mut q.made).into_iter().partition(|m| m.key.is_clip());
-        q.made = others;
-        clips
+        self.shared.pictures.lock().take(Taker::Library)
+    }
+
+    /// Select From Markers' pictures made since the last call (see [`PictureKey::Marker`]; their
+    /// version is [`Session::marker_picker_version`]'s), to keep.
+    pub fn take_marker_pictures(&self) -> Vec<MadePicture> {
+        self.shared.pictures.lock().take(Taker::Markers)
     }
 
     /// Whether the timeline's pictures are asked for or made and not yet taken (the interface
     /// looks again soon).
     pub fn pictures_pending(&self) -> bool {
-        self.shared.pictures.lock().pending(false)
+        self.shared.pictures.lock().pending(Taker::Timeline)
     }
 
     /// As [`Session::pictures_pending`], for the Library's pictures.
     pub fn clip_pictures_pending(&self) -> bool {
-        self.shared.pictures.lock().pending(true)
+        self.shared.pictures.lock().pending(Taker::Library)
+    }
+
+    /// As [`Session::pictures_pending`], for Select From Markers' pictures.
+    pub fn marker_pictures_pending(&self) -> bool {
+        self.shared.pictures.lock().pending(Taker::Markers)
     }
 }
 
@@ -360,7 +395,7 @@ mod tests {
         }
         assert!(asked < Duration::from_millis(20), "{asked:?}");
         assert_eq!(clips.len(), 1);
-        assert!(timeline.iter().all(|m| !m.key.is_clip()));
+        assert!(timeline.iter().all(|m| m.key.taker() == Taker::Timeline));
         assert_eq!((clips[0].key, clips[0].version), (key, item.version));
         assert_eq!(clips[0].picture, s.clip_thumbnail(id, 90, 60));
         assert!(clips[0].picture.as_ref().is_some_and(|p| p.pixels.iter().any(|v| *v < 255)));
@@ -373,6 +408,93 @@ mod tests {
         s.with(|st| st.editor.project.symbols[0].clip.name = "Walk".into());
         let renamed = s.clip_library().items.into_iter().find(|i| i.id == id).unwrap();
         assert_ne!(renamed.version, item.version);
+    }
+
+    /// A 1920 × 1080 session whose one row holds a symbol of `n` one-frame drawings (a face's
+    /// mouths: a black block of its own on each), a marker on each, the symbol layer selected.
+    fn mouths(n: u32) -> Arc<Session> {
+        let s = Session::with_canvas(1920, 1080, 24);
+        s.set_viewport(1200.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.with(|st| {
+            let e = &mut st.editor;
+            let d = e.current_drawing_id().unwrap();
+            assert!(e.create_symbol_from_drawing(0, d));
+            let drawings: Vec<_> = (0..n)
+                .map(|k| {
+                    let mut d = e.project.new_drawing(k + 1, 1);
+                    let px = &mut d.layers[0].pixels;
+                    let (w, h) = (px.width(), px.height());
+                    let (bw, bh) = (w / 4 + k * w / 60, h / 10 + k * h / 90);
+                    let (x, y) = ((w - bw) / 2, h / 2 + k * h / 80);
+                    px.paste(x as i32, y as i32, bw, bh, &[0, 0, 0, 255].repeat((bw * bh) as usize));
+                    d
+                })
+                .collect();
+            let sym = &mut e.project.symbols[0];
+            sym.clip.layers[0].drawings = drawings;
+            sym.clip.markers = (1..=n)
+                .map(|f| tooncraft_engine::markers::FrameMarker {
+                    comment: format!("mouth {f}"),
+                    ..tooncraft_engine::markers::FrameMarker::at(f)
+                })
+                .collect();
+        });
+        s
+    }
+
+    /// Select From Markers' pictures (each the symbol's clip drawn at a marker's first frame) are
+    /// made away from the picker, the session not held while each is drawn: its asks and its
+    /// other calls answer at once while they come, where it drew every cell's itself as it opened
+    /// before (seconds for a face's dozens of mouths on a tablet: the app stopped answering). Each
+    /// is the picture it drew, and they are taken apart from the timeline's and the Library's.
+    #[test]
+    fn select_from_markers_pictures_are_made_away_from_the_picker() {
+        let n = 12;
+        let s = mouths(n);
+        assert_eq!(s.marker_picker().len(), n as usize);
+        let version = s.marker_picker_version();
+        let (w, h) = (240, 240);
+        // as the picker drew them before: each in the call, the session held
+        let t = Instant::now();
+        let direct: Vec<_> = (0..n).map(|m| s.with(|st| st.editor.marker_thumbnail(m, w, h))).collect();
+        let before = t.elapsed();
+        assert!(direct.iter().all(Option::is_some));
+        // as it asks now: every cell's, then its other calls every few milliseconds until all came
+        let t = Instant::now();
+        for m in 0..n {
+            s.want_picture(PictureKey::Marker { index: m, width: w, height: h }, version);
+        }
+        let asked = t.elapsed();
+        assert!(s.marker_pictures_pending());
+        let (mut got, mut others) = (Vec::new(), Vec::new());
+        let mut worst = Duration::ZERO;
+        let started = Instant::now();
+        while got.len() < n as usize && started.elapsed() < Duration::from_secs(60) {
+            let t = Instant::now();
+            got.extend(s.take_marker_pictures());
+            let _ = s.marker_picker_matching(String::new());
+            let _ = s.marker_picker_version();
+            let _ = s.marker_pictures_pending();
+            worst = worst.max(t.elapsed());
+            others.extend(s.take_pictures());
+            others.extend(s.take_clip_pictures());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let all = started.elapsed();
+        println!("{n} marker pictures of 1920 × 1080 at {w} px: {before:?} drawn in the calls before");
+        println!("now asked in {asked:?}, the picker's calls {worst:?} at most while they came ({all:?} in all)");
+        assert_eq!(got.len(), n as usize);
+        assert!(others.is_empty(), "the timeline and the Library take none of them");
+        assert!(!s.marker_pictures_pending());
+        for m in &got {
+            let PictureKey::Marker { index, width, height } = m.key else { panic!("{:?}", m.key) };
+            assert_eq!((width, height, m.version), (w, h, version));
+            assert_eq!(m.picture, direct[index as usize], "marker {index}: the picture the picker drew");
+        }
+        // the picker never waits on a picture: under a picture's own time, and never long
+        let one = before / n;
+        assert!(asked < Duration::from_millis(20), "{asked:?}");
+        assert!(worst < Duration::from_millis(50) && worst < one, "{worst:?} (one picture drawn: {one:?})");
     }
 
     #[test]

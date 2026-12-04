@@ -1755,7 +1755,15 @@ fn the_marker_pickers_pictures_stay_while_the_scene_plays_and_come_again_when_it
     state.properties_open = true;
     state.markers.picker_page = true;
     let screen = (1440.0, 900.0);
-    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    // (the pictures are made away from the interface's thread: frames until they came)
+    let until = |state: &mut UiState, done: &dyn Fn(&UiState) -> bool| {
+        let started = std::time::Instant::now();
+        while !done(state) && started.elapsed() < std::time::Duration::from_secs(30) {
+            frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut *state));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    until(&mut state, &|st| st.markers.picture_textures().len() == 4);
     let first = state.markers.picture_textures();
     assert_eq!(first.len(), 4, "a picture for each marker");
     // each frame of the scene played and gone to (the scene's revision moving on each), then a pick
@@ -1771,7 +1779,7 @@ fn the_marker_pickers_pictures_stay_while_the_scene_plays_and_come_again_when_it
     assert_eq!(state.markers.picture_textures(), first, "no picture made again");
     // the symbol's mouths changed: each made again
     session.open_project(face_file("Face 2.tsproj", Some(1)).to_string_lossy().into_owned()).unwrap();
-    frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    until(&mut state, &|st| st.markers.picture_textures().iter().all(|(m, t)| first.get(m) != Some(t)));
     let again = state.markers.picture_textures();
     assert_eq!(again.len(), 4);
     assert!(again.iter().all(|(m, t)| first.get(m) != Some(t)), "{first:?} then {again:?}");

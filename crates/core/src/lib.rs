@@ -1203,6 +1203,32 @@ impl Shared {
         if let Some(line) = line {
             applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
         }
+        // what it showed, for the run's worst moments; a slow one among them?
+        applog::worst::shown(g.about);
+        let total = g.took + g.worked + drawn;
+        if total >= SLOW_FRAME {
+            let ms = u64::try_from(total.as_millis()).unwrap_or(u64::MAX);
+            applog::worst::offer(ms, applog::worst::Moment::Canvas, || self.canvas_moment(g, drawn));
+        }
+    }
+
+    /// What the app was doing in the slow frame `g` (drawn in `drawn`), for the run's worst
+    /// moments: where its time went, the tool and brush in hand (if the session is free to say),
+    /// what it showed, the effects it made and how hot the device ran.
+    fn canvas_moment(&self, g: &Gathered, drawn: std::time::Duration) -> String {
+        let brush = self.state.try_lock().and_then(|st| applog::interface::brush_in_hand(&st.editor));
+        let mut doing = format!(
+            "{} ms gathering, {} ms making its pictures, {} ms drawing; {}",
+            g.took.as_millis(),
+            g.worked.as_millis(),
+            drawn.as_millis(),
+            g.about.doing(brush.as_deref(), Some(g.pictures()))
+        );
+        if let Some(effects) = applog::frame_costs::effects_said(&g.effects) {
+            doing.push_str("; ");
+            doing.push_str(&effects);
+        }
+        applog::worst::with_heat(doing)
     }
 }
 

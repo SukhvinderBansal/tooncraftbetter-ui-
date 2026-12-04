@@ -15,6 +15,9 @@
 //! record of how far its start got ([`GPU_START_RECORD`]). Help's Share Log hands both runs' logs
 //! on as one text file (see [`share`]).
 //!
+//! The run's worst moments (its slowest frames and stalls, with what the app was doing) are told
+//! as one summary when the app goes to the background or closes ([`worst`]).
+//!
 //! What happens often goes in as notes, each kind bounded (see [`notes`]): each stroke and odd
 //! input from the pointers ([`input`]), what the interface opens and closes and its slow frames
 //! ([`interface`]). A slow frame's line names the effects it made and the plugin calls that ran
@@ -32,6 +35,7 @@ pub mod share;
 pub(crate) mod stroke_lag;
 pub mod trail;
 pub(crate) mod work;
+pub(crate) mod worst;
 
 pub use device::{
     AxisRange, DisplayFacts, InputDeviceChange, InputDeviceFacts, display_changed, log_input_device,
@@ -45,6 +49,7 @@ pub use runs::{
 };
 pub use share::{SHARED_LOG_FILE, share_log_failed, shared_log, shared_log_name, write_log_to_share, write_shared_log};
 pub use trail::{TRAIL_MOST, tell_trail, trail, trail_replacing};
+pub use worst::{WORST_MOST, log_app_in_background, tell_worst};
 
 use std::fs::File;
 use std::io::Write;
@@ -361,6 +366,10 @@ impl ThreadWatch {
             WatchTold::Answered { ms } => format!("the app's thread answered again after {ms} ms"),
         };
         note_with(log::Level::Warn, "stall", STALLS, &line);
+        // one of the run's worst moments? (with what the canvas showed when last drawn)
+        if let WatchTold::Answered { ms } = told {
+            worst::offer(ms, worst::Moment::Stall, || worst::with_heat(worst::last_shown()));
+        }
     }
 }
 

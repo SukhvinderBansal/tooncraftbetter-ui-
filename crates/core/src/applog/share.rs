@@ -52,6 +52,7 @@ pub fn write_log_to_share(to: String) -> bool {
 pub fn write_shared_log(dir: &Path, to: &Path) -> Result<(), String> {
     super::tell_left_out("so far");
     super::tell_trail("the log shared");
+    super::tell_worst("the log shared");
     let text = shared_log(dir);
     if let Some(folder) = to.parent().filter(|f| !f.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;

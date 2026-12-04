@@ -135,7 +135,8 @@ impl Session {
         }
         let open = self.shared.shown.lock().list();
         // (never waiting on the session: what a slow frame shows is told only if it is free)
-        let canvas = self.shared.state.try_lock().map(|st| CanvasAbout::of(&st.editor).to_string());
+        let held = self.shared.state.try_lock().map(|st| (CanvasAbout::of(&st.editor), brush_in_hand(&st.editor)));
+        let canvas = held.as_ref().map(|(about, _)| about.to_string());
         let mut line = slow_line(ms, &parts, &open, canvas.as_deref());
         // the plugins' calls while it was drawn (it is told a little after it ends)
         let now = std::time::Instant::now();
@@ -150,11 +151,20 @@ impl Session {
             line.push_str(&heat);
         }
         note_with(log::Level::Warn, SLOW, SLOW_FRAMES, &line);
+        // one of the run's worst moments?
+        super::worst::offer(ms, super::worst::Moment::Interface, || {
+            let doing = match &held {
+                Some((about, brush)) => about.doing(brush.as_deref(), None),
+                None => super::worst::last_shown(),
+            };
+            super::worst::with_heat(format!("{}; open: {open}; {doing}", parts.trim()))
+        });
     }
 }
 
 /// What the canvas shows, for a slow frame's line: its frame, the zoom, the tool in hand, whether
-/// it plays and whether a stroke is under way. Taken as each frame is gathered; told only for a slow
+/// it plays and whether a stroke is under way; and for the run's worst moments the rows, the
+/// canvas's size and whether effects show. Taken as each frame is gathered; told only for a slow
 /// one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CanvasAbout {
@@ -163,6 +173,9 @@ pub(crate) struct CanvasAbout {
     tool: crate::editor::Tool,
     playing: bool,
     stroking: bool,
+    rows: usize,
+    canvas: (u32, u32),
+    effects: bool,
 }
 
 impl CanvasAbout {
@@ -173,8 +186,46 @@ impl CanvasAbout {
             tool: e.tool(),
             playing: e.playing(),
             stroking: e.stroking(),
+            rows: e.clip().map_or(0, |c| c.layers.len()),
+            canvas: e.canvas_size(),
+            effects: e.effects_shown(),
         }
     }
+
+    /// What the app was doing, for one of the run's worst moments: `the brush ("Pencil") in hand,
+    /// 14 rows, 32 pictures on a 1920×1080 canvas, zoom 37%, frame 12, effects shown, playing`
+    /// (the brush named when it is told, the pictures counted when they are).
+    pub(crate) fn doing(&self, brush: Option<&str>, pictures: Option<usize>) -> String {
+        let mut out = format!("the {}", super::input::tool_name(self.tool));
+        if let Some(brush) = brush {
+            out.push_str(&format!(" ({brush:?})"));
+        }
+        let rows = if self.rows == 1 { "1 row".to_owned() } else { format!("{} rows", self.rows) };
+        let canvas = format!("{}\u{d7}{} canvas", self.canvas.0, self.canvas.1);
+        let canvas = match pictures {
+            Some(1) => format!("1 picture on a {canvas}"),
+            Some(n) => format!("{n} pictures on a {canvas}"),
+            None => format!("a {canvas}"),
+        };
+        out.push_str(&format!(
+            " in hand, {rows}, {canvas}, zoom {}%, frame {}, effects {}, {}",
+            super::input::short(self.zoom * 100.0),
+            self.frame,
+            if self.effects { "shown" } else { "hidden" },
+            if self.playing { "playing" } else { "not playing" }
+        ));
+        if self.stroking {
+            out.push_str(", a stroke under way");
+        }
+        out
+    }
+}
+
+/// The brush in hand by its name, while the tool in hand paints with one (the brush, the eraser,
+/// the smudge).
+pub(crate) fn brush_in_hand(e: &crate::editor::Editor) -> Option<String> {
+    use crate::editor::Tool;
+    matches!(e.tool(), Tool::Brush | Tool::Eraser | Tool::Smudge).then(|| e.brush().name.clone())
 }
 
 impl std::fmt::Display for CanvasAbout {

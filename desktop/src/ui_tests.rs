@@ -3320,7 +3320,10 @@ fn the_fill_tools_more_opens_settings_and_it_stays_until_a_click_beside_it() {
 }
 
 /// Pen drags on the canvas, each from its first point to its second (screen units) in four steps.
-fn pen_lines(session: &Session, lines: &[((f32, f32), (f32, f32))]) {
+/// A pen line from one point to another, in screen points.
+type PenLine = ((f32, f32), (f32, f32));
+
+fn pen_lines(session: &Session, lines: &[PenLine]) {
     use tooncraft_core::{Phase, PointerEvent, PointerKind};
     for &((x0, y0), (x1, y1)) in lines {
         for k in 0..=4 {

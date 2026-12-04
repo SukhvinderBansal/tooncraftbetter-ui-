@@ -731,6 +731,33 @@ fn the_colour_popover_turns_a_path_layer_to_a_gradient_and_its_slider_puts_stops
 }
 
 #[test]
+fn with_the_path_tool_on_a_path_layer_the_colour_button_offers_its_gradients() {
+    use tooncraft_core::editor::gradients::ColourKind;
+    let ctx = context();
+    let session = Session::new();
+    // a hexagon's path layer selected, the path tool in hand
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    session.tap_tool(tooncraft_core::editor::Tool::Path);
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    // the colour button opens the popover (its card from (966, 59.5), 400 wide) on the path's fill
+    let button = state.colour_anchor;
+    feed(&ctx, click_at(button), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.colour_fill().map(|f| f.kind), Some(ColourKind::Solid));
+    // Radial, the last of the three buttons at the top right: the gizmo shows on the canvas
+    feed(&ctx, click_at(egui::pos2(1341.0, 89.5)), |ui| ui::editor(ui, &session, &mut state));
+    let fill = session.colour_fill().unwrap();
+    assert_eq!((fill.kind, fill.stops.len()), (ColourKind::Radial, 2));
+    assert_eq!(state.popover, Some(Popover::Colour));
+    assert_eq!(session.gradient_gizmo().map(|g| g.handles.len()), Some(2));
+    // the gradient tool stands in meanwhile: no tool shown chosen, no path points
+    frames(&ctx, (1440.0, 900.0), 1, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.tool_state().resting && session.path_gizmo().is_none());
+}
+
+#[test]
 fn the_colour_popover_dragged_by_its_top_floats_as_a_panel_and_the_canvas_round_it_draws() {
     let ctx = context();
     let session = Session::new();

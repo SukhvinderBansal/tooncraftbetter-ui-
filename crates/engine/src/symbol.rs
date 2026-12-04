@@ -605,12 +605,48 @@ impl SymbolPictures {
         self.frames.keys().map(|k| k.0).chain(self.laid.keys().map(|k| k.0)).collect()
     }
 
-    /// What another copy takes in of these (see [`SymbolPictures::take_ahead`]): the frames drawn
-    /// on the processor, sharing their pixels with these (the frames laid out for the GPU it lays
-    /// out itself when it shows them: those of the frames ahead would hold the pictures made for
-    /// them alone).
-    pub fn handed_over(&self) -> SymbolPictures {
-        SymbolPictures { frames: self.frames.clone(), ..SymbolPictures::default() }
+    /// What another copy takes in of these (see [`SymbolPictures::take_ahead`]): the frames `keys`
+    /// names (those the shown clip's layers read), drawn on the processor, sharing their pixels
+    /// with these. Neither the frames drawn on the way nor those laid out for the GPU: the copy
+    /// lays out what it shows itself, and would only hold on to the rest.
+    pub fn handed_over<'a>(&self, keys: impl IntoIterator<Item = &'a (Id, u32)>) -> SymbolPictures {
+        let frames = keys.into_iter().filter_map(|key| self.frames.get(key).map(|k| (*key, k.clone()))).collect();
+        SymbolPictures { frames, ..SymbolPictures::default() }
+    }
+
+    /// Takes in what `from` (a copy of these that drew ahead of need for the same symbols' pictures,
+    /// since let go of: see `editor::symbols_ahead`) drew and laid out that these don't hold, as
+    /// recently used as it left them: the frames inside the frames it drew, and the pictures given
+    /// with its layouts (drawn when read: kept drawn). Each laid out frame one of these lays out too
+    /// is taken from `from` where only its picture there is drawn. These' budgets keep them all
+    /// within bounds as the next pass begins (see `trim_frames` and `trim_layouts`).
+    pub fn take_drawn(&mut self, from: SymbolPictures) {
+        // (`from`'s passes counted on from where it was copied: each kept as many passes back here)
+        let age = |used: u64| self.pass.saturating_sub(from.pass.saturating_sub(used));
+        for (key, k) in from.frames {
+            if self.fresh_for.contains(&key.0) || self.frames.contains_key(&key) {
+                continue;
+            }
+            self.frames_bytes += k.pixels.painted_bytes();
+            let used = age(k.used);
+            self.frames.insert(key, KeptFrame { used, ..k });
+        }
+        for (key, k) in from.laid {
+            if self.fresh_for.contains(&key.0) {
+                continue;
+            }
+            let drawn = |l: &KeptLayout| l.picture.is_unpacked();
+            if self.laid.get(&key).is_some_and(|mine| drawn(mine) || !drawn(&k)) {
+                continue;
+            }
+            let bytes = k.nested.as_ref().map_or(0, |n| n.made);
+            let used = age(k.used);
+            if let Some(old) = self.laid.insert(key, KeptLayout { used, ..k }) {
+                self.laid_bytes = self.laid_bytes.saturating_sub(old.nested.map_or(0, |n| n.made));
+            }
+            self.laid_bytes += bytes;
+        }
+        self.frames_peak = self.frames_peak.max(self.frames_bytes);
     }
 
     /// The bytes the frames `keys` names take, as kept drawn on the processor.
@@ -1681,12 +1717,14 @@ impl Project {
         }
     }
 
-    /// Draws on the processor the frames `owed` names (by clip and frame: those a pass of
+    /// Draws on the processor the frames `owed` names (by clip and frame: those the last pass of
     /// `pictures` left owed, see [`SymbolPictures::owed`]) for the shown clip (scene `scene`, or
-    /// symbol clip `symbol` open), as that pass would have drawn them, one after another (side by
-    /// side, each thread would hold up to [`FRAMES_MOST`] of frames of its own), and keeps them
-    /// (and the frames inside them) in `pictures`. What was called off part way (see
-    /// [`drawn_until_called_off`]) isn't kept.
+    /// symbol clip `symbol` open), as that pass would have drawn them had it not left them (the
+    /// symbols inside them laid out, their pictures drawn when read and kept with their layouts),
+    /// one after another, and keeps them in `pictures` as that pass would have (the frames inside
+    /// them not among them: a frame drawn whole by the canvas keeps only its own). Videos' pictures
+    /// are decoded at once. What was called off part way (see [`drawn_until_called_off`]) isn't
+    /// kept.
     pub fn draw_owed(&self, scene: usize, symbol: Option<Id>, owed: &[(Id, u32)], pictures: &mut SymbolPictures) {
         let (shown, canvas, open) = match symbol {
             Some(id) => {
@@ -1702,37 +1740,32 @@ impl Project {
         let mut owed: Vec<(Id, u32)> = owed.to_vec();
         owed.sort_unstable();
         owed.dedup();
-        let mut p = SymbolPictures {
-            ids: self.file.clone(),
-            videos: self.videos.clone(),
-            wait: true,
-            pending: false,
-            frames: pictures.frames.clone(),
-            frames_bytes: pictures.frames_bytes,
-            pass: pictures.pass,
-            most: pictures.most,
-            ..SymbolPictures::default()
-        };
-        if let Some(open) = open {
-            p.fresh_for = with_holders(&self.symbols, &HashSet::from([open.clip.id]));
-            p.open = Some(open);
+        // (as the pass had it: the open clip shows as nothing inside itself, its frames and its
+        // holders' neither taken from those kept nor kept)
+        let fresh = open.as_ref().map(|o| with_holders(&self.symbols, &HashSet::from([o.clip.id])));
+        let was_open = std::mem::replace(&mut pictures.open, open);
+        let was_fresh = fresh.map(|f| std::mem::replace(&mut pictures.fresh_for, f));
+        let was_wait = std::mem::replace(&mut pictures.wait, true);
+        let was_pending = std::mem::replace(&mut pictures.pending, false);
+        // (what the pictures given with the layouts are drawn from, the open clip standing in)
+        if pictures.gpu {
+            pictures.sources = Some(self.sources(pictures.open.clone()));
         }
         for (clip, at) in owed {
-            let found = match p.open.as_ref() {
+            let found = match pictures.open.as_ref() {
                 Some(o) if o.clip.id == clip => None,
                 _ => self.symbols.iter().find(|s| s.clip.id == clip),
             };
             if let Some(s) = found {
-                clip_frame_cut(&self.symbols, s, at, canvas, &mut p, &mut vec![shown]);
+                clip_frame_cut(&self.symbols, s, at, canvas, pictures, &mut vec![shown]);
             }
         }
-        for (key, k) in &p.frames {
-            pictures.merge_frame(*key, k, None);
+        pictures.open = was_open;
+        if let Some(f) = was_fresh {
+            pictures.fresh_for = f;
         }
-        pictures.frames_peak = pictures.frames_peak.max(pictures.frames_bytes);
-        if pictures.frames_bytes > FRAMES_MOST {
-            pictures.let_go_down_to(FRAMES_MOST, true);
-        }
+        pictures.wait = was_wait;
+        pictures.pending |= was_pending;
     }
 
     /// What a pass starts with: the file's ids and videos as the project has them; one making
@@ -2702,6 +2735,84 @@ mod tests {
         let kept: HashSet<u32> = here.frames_made().into_iter().map(|((_, f), _)| f).collect();
         assert_eq!(kept.len(), 3);
         assert!(kept.contains(&8) && !kept.contains(&5), "{kept:?}");
+    }
+
+    /// A frame left owed by a pass (past the frames' budget, to be drawn ahead) and drawn after by
+    /// `draw_owed` is drawn and kept as the canvas drawing it itself does: the same pixels, and its
+    /// own frame alone kept, the frame inside it laid out with its picture drawn when read (kept
+    /// with the layout), never every frame drawn on the way (a big rig's owed frame drew 159 of
+    /// them, 600 MB, all kept).
+    #[test]
+    fn frames_drawn_once_owed_are_kept_as_the_canvas_keeps_them() {
+        let p = rig();
+        let (inner, outer) = (p.symbols[0].clip.id, p.symbols[1].clip.id);
+        let past_budget = || {
+            let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+            pictures.set_frames_budget(Some(1024));
+            pictures
+        };
+        let picture = |q: &Project| q.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+        let kept = |pictures: &SymbolPictures| {
+            pictures.frames_made().into_iter().map(|(key, _)| key).collect::<HashSet<(Id, u32)>>()
+        };
+        // the canvas drawing it itself
+        let mut canvas = p.clone();
+        let mut own = past_budget();
+        canvas.show_symbols(0, None, 1, &mut own);
+        let want = picture(&canvas);
+        // left owed, then drawn
+        let mut ahead = p.clone();
+        let mut pictures = past_budget();
+        pictures.set_drawn_ahead(true);
+        ahead.make_symbols(0, None, 1, &mut pictures);
+        let owed = pictures.owed().to_vec();
+        assert_eq!(owed, [(outer, 1)]);
+        assert!(kept(&pictures).is_empty(), "nothing drawn on the processor yet");
+        pictures.set_drawn_ahead(false);
+        ahead.draw_owed(0, None, &owed, &mut pictures);
+        assert!(ahead.show_kept_symbols(0, None, 1, &mut pictures));
+        let got = picture(&ahead);
+        assert_eq!(got.read_rect(got.bounds()), want.read_rect(want.bounds()));
+        assert_eq!(kept(&own), [(outer, 1)].into());
+        assert_eq!(kept(&pictures), kept(&own), "kept as the canvas keeps them");
+        let laid = pictures.laid.get(&(inner, 1, (200, 150))).expect("the frame inside laid out");
+        assert!(laid.picture.is_unpacked(), "its picture drawn and kept with it");
+    }
+
+    /// What a copy drew and laid out, taken in by another copy of the same pictures (a thread
+    /// drawing ahead going on with a newer job): the frames and the layouts' drawn pictures it
+    /// lacks, shared, so the next pass there draws nothing again; a layout it has whose picture
+    /// isn't drawn takes the drawn one.
+    #[test]
+    fn what_a_copy_drew_is_taken_in_and_not_drawn_again() {
+        let p = rig();
+        let (inner, outer) = (p.symbols[0].clip.id, p.symbols[1].clip.id);
+        let mut start = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        start.set_frames_budget(Some(1024));
+        // the copy: frame 1 laid out and its owed frame drawn
+        let mut copy = start.clone();
+        let mut there = p.clone();
+        copy.set_drawn_ahead(true);
+        there.make_symbols(0, None, 1, &mut copy);
+        let owed = copy.owed().to_vec();
+        copy.set_drawn_ahead(false);
+        there.draw_owed(0, None, &owed, &mut copy);
+        // the other copy laid frame 1 out itself, its pictures not drawn
+        let mut here = start.clone();
+        let mut shown = p.clone();
+        here.set_drawn_ahead(true);
+        shown.make_symbols(0, None, 1, &mut here);
+        assert!(!here.laid.get(&(inner, 1, (200, 150))).unwrap().picture.is_unpacked());
+        let drawn = copy.frames.get(&(outer, 1)).unwrap().pixels.tile_addresses();
+        here.take_drawn(copy);
+        assert_eq!(here.frames.get(&(outer, 1)).unwrap().pixels.tile_addresses(), drawn, "shared");
+        assert!(here.laid.get(&(inner, 1, (200, 150))).unwrap().picture.is_unpacked());
+        // the next pass owes nothing and draws nothing
+        let mut again = p.clone();
+        here.set_drawn_ahead(true);
+        again.make_symbols(0, None, 1, &mut here);
+        assert!(here.owed().is_empty());
+        assert_eq!(here.frames.get(&(outer, 1)).unwrap().pixels.tile_addresses(), drawn);
     }
 
     /// A frame drawn elsewhere (ahead of need) taken in with its cut to a holder's canvas, also

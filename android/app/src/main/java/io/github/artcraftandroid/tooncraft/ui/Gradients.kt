@@ -204,6 +204,10 @@ fun GradientGizmoLayer(s: Session, vm: CanvasViewModel) {
     }
 }
 
+/** The top of the gizmo's handle for stop [i] (where its Delete menu points), while it shows. */
+fun gizmoHandleTop(s: Session, i: UInt): Offset? =
+    s.gradientGizmo()?.handles?.getOrNull(i.toInt())?.let { Offset(it.x, it.y - GradientLook.g.gizmoHandle / 2f) }
+
 /**
  * The colour popover's ground: a press on the gradient gizmo goes to it (a drag moves it; let go,
  * a stop whose Delete is due comes to [onMenu] with its handle's top), any other tap closes the
@@ -225,10 +229,7 @@ fun Modifier.colourGround(s: Session, vm: CanvasViewModel, onMenu: (UInt, Offset
             if (!change.pressed) {
                 if (gizmo) {
                     val stop = s.gradientRelease()
-                    if (stop != null) {
-                        val h = s.gradientGizmo()?.handles?.getOrNull(stop.toInt())
-                        if (h != null) onMenu(stop, Offset(h.x, h.y - GradientLook.g.gizmoHandle / 2f))
-                    }
+                    if (stop != null) gizmoHandleTop(s, stop)?.let { onMenu(stop, it) }
                     vm.changed()
                 } else {
                     onClose()

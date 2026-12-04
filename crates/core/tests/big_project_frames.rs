@@ -2,8 +2,78 @@
 //! zoomed and turned a step at a draw, and its frames stepped through, each draw timed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+// The counting allocator (off Android, where the app counts its heap itself) hands each request to
+// the system's.
+#![allow(unsafe_code)]
 
 use std::time::{Duration, Instant};
+
+/// The heap counted off Android as the app counts it there (see `tooncraft_engine::memory::heap`).
+#[cfg(not(target_os = "android"))]
+mod counted_heap {
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    struct Counted;
+
+    // SAFETY: each call is the system allocator's own, with the caller's arguments; only a count
+    // is kept beside it.
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: as the caller promises for `layout`.
+            let p = unsafe { System.alloc_zeroed(layout) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_took(layout.size());
+            }
+            p
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: `ptr` came from this allocator with `layout`, as the caller promises.
+            unsafe { System.dealloc(ptr, layout) };
+            tooncraft_engine::memory::heap_gave(layout.size());
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: as the caller promises for `ptr`, `layout` and `new_size`.
+            let p = unsafe { System.realloc(ptr, layout, new_size) };
+            if !p.is_null() {
+                tooncraft_engine::memory::heap_gave(layout.size());
+                tooncraft_engine::memory::heap_took(new_size);
+            }
+            p
+        }
+    }
+
+    #[global_allocator]
+    static COUNTED: Counted = Counted;
+}
+
+/// The process's resident memory (bytes), where the system tells it.
+fn resident() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb * 1024)
+}
+
+/// What the heap holds now (bytes), as counted.
+fn heap() -> u64 {
+    tooncraft_engine::memory::heap().unwrap_or(0)
+}
+
+/// When the test began (the log's times are from it).
+fn began() -> Instant {
+    static AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(Instant::now)
+}
 
 use tooncraft_core::Session;
 use tooncraft_gpu::{Gpu, Renderer, wgpu};
@@ -21,12 +91,12 @@ struct SlowFrames;
 
 impl log::Log for SlowFrames {
     fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= log::Level::Warn
+        m.level() <= log::Level::Warn || (m.target() == "symbols ahead" && std::env::var_os("TC_MEM_LOG").is_some())
     }
 
     fn log(&self, r: &log::Record<'_>) {
         if self.enabled(r.metadata()) {
-            println!("  [{}] {}", r.target(), r.args());
+            println!("  {:7.2} [{}] {}", began().elapsed().as_secs_f64(), r.target(), r.args());
         }
     }
 
@@ -70,7 +140,10 @@ fn stats(times: &[f64]) -> (f64, f64, f64) {
 /// turned a step at each draw, then its first 48 frames one at a time (each frame's pictures
 /// waited for, then drawn); each draw's time (gathered, made, sent and drawn on the GPU, waited
 /// for) printed as the median and the slowest. `TC_BIG_PROJECT=… cargo test -p tooncraft-core
-/// --test big_project_frames -- --ignored --nocapture`.
+/// --test big_project_frames -- --ignored --nocapture`; `TC_MEM_LOG=1` logs the memory as it goes
+/// (the heap, the pictures' tiles and the resident memory four times a second, the thread drawing
+/// ahead's after each frame), `TC_DRAWN_AHEAD=0` has the canvas draw the symbols past the GPU's
+/// budget itself.
 #[test]
 #[ignore]
 fn the_named_project_draws_in_time() {
@@ -82,11 +155,36 @@ fn the_named_project_draws_in_time() {
             return;
         }
     };
-    let _ = log::set_logger(&SLOW).map(|()| log::set_max_level(log::LevelFilter::Warn));
+    let _ = began();
+    let _ = log::set_logger(&SLOW).map(|()| log::set_max_level(log::LevelFilter::Debug));
+    // (`TC_MEM_LOG=1`: the heap, resident memory and unpacked pictures sampled every quarter
+    // second, and the thread drawing ahead's memory after each frame it draws)
+    let sampling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(std::env::var_os("TC_MEM_LOG").is_some()));
+    let sampler = {
+        let sampling = std::sync::Arc::clone(&sampling);
+        std::thread::spawn(move || {
+            let mb = |b: u64| b >> 20;
+            while sampling.load(std::sync::atomic::Ordering::Relaxed) {
+                println!(
+                    "  {:7.2} [mem] heap {} MB, tiles {} MB, resident {} MB, unpacked {} MB, packed {} MB",
+                    began().elapsed().as_secs_f64(),
+                    mb(heap()),
+                    tooncraft_engine::memory::tile_blocks() >> 6,
+                    mb(resident().unwrap_or(0)),
+                    mb(tooncraft_engine::unpack::held_bytes()),
+                    mb(tooncraft_engine::unpack::packed_bytes())
+                );
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        })
+    };
     let s = Session::new();
     s.set_memory(TOTAL, FREE, APP);
-    // (`TC_DRAWN_AHEAD=1`: symbol layers past the GPU's budget drawn ahead on a thread)
-    s.set_symbols_drawn_ahead(std::env::var_os("TC_DRAWN_AHEAD").is_some());
+    // (`TC_DRAWN_AHEAD=0`: symbol layers past the GPU's budget drawn by the canvas itself rather
+    // than ahead on a thread, as the session draws them; `=1`: ahead)
+    if let Ok(v) = std::env::var("TC_DRAWN_AHEAD") {
+        s.set_symbols_drawn_ahead(v != "0");
+    }
     let (w, h) = SCREEN;
     s.set_viewport(w as f32, h as f32, 2.0, 100.0, 100.0, 100.0, 120.0);
     let started = Instant::now();
@@ -192,7 +290,22 @@ fn the_named_project_draws_in_time() {
             whole.push(stepped.elapsed().as_secs_f64() * 1000.0);
             held.push(s.last_frame_times().held.as_secs_f64() * 1000.0);
             hashes.push(screen_hash());
-            memory.push(s.symbol_frames_memory());
+            let m = s.symbol_frames_memory();
+            if sampling.load(std::sync::atomic::Ordering::Relaxed) {
+                println!(
+                    "  {:7.2} [frame {frame}] {:.0} ms to whole; heap {} MB, tiles {} MB, resident {} MB; the canvas's frames {} {} MB ({} MB once), laid {}",
+                    began().elapsed().as_secs_f64(),
+                    stepped.elapsed().as_secs_f64() * 1000.0,
+                    heap() >> 20,
+                    tooncraft_engine::memory::tile_blocks() >> 6,
+                    resident().unwrap_or(0) >> 20,
+                    m.frames,
+                    m.bytes >> 20,
+                    m.once >> 20,
+                    m.laid
+                );
+            }
+            memory.push(m);
             // (the most each kind took at once since the last frame: the first draw's in the first)
             gpu_bytes.push((
                 renderer.texture_bytes(),
@@ -279,6 +392,8 @@ fn the_named_project_draws_in_time() {
         }
         playing.store(false, std::sync::atomic::Ordering::Relaxed);
     });
+    sampling.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = sampler.join();
     let took: Vec<f64> = played.iter().map(|p| p.1).collect();
     let mut shown: Vec<u32> = played.iter().filter(|p| p.0 >= 2).map(|p| p.0).collect();
     shown.dedup();

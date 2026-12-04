@@ -35,17 +35,33 @@ static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Past this many bytes in the heap, work that looks stops (see [`over_limit`]).
 static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
 
+/// The blocks of a picture tile's size the heap holds (see [`tile_blocks`]).
+static TILE_BLOCKS: AtomicU64 = AtomicU64::new(0);
+
 /// The heap took `bytes` (an allocator's own call: no allocation in it).
 #[inline]
 pub fn heap_took(bytes: usize) {
     HEAP.fetch_add(bytes as u64, Ordering::Relaxed);
     COUNTED.store(true, Ordering::Relaxed);
+    if bytes == crate::raster::TILE_BYTES {
+        TILE_BLOCKS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// The heap gave back `bytes` (an allocator's own call).
 #[inline]
 pub fn heap_gave(bytes: usize) {
     HEAP.fetch_sub(bytes as u64, Ordering::Relaxed);
+    if bytes == crate::raster::TILE_BYTES {
+        TILE_BLOCKS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// How many blocks of a picture tile's size the heap holds now, where the app counts it: the
+/// pictures' tiles (on Android the system's allocator keeps blocks of one size within a region of
+/// their own, about 1.3 GB, and ends the app past it).
+pub fn tile_blocks() -> u64 {
+    TILE_BLOCKS.load(Ordering::Relaxed)
 }
 
 /// What the heap holds now, where the app counts it.

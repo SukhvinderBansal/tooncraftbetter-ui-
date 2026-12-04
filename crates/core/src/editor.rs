@@ -909,10 +909,12 @@ pub struct Editor {
     effect_pick: Option<Id>,
     colour_target: Option<(effects::Well, f32)>,
     /// The gradient stop the picker edits, whether the colour picker is open (the gradient's
-    /// canvas gizmo shows only then) and a press on that gizmo.
+    /// canvas gizmo shows only then), a press on that gizmo and the stop whose Delete a press
+    /// the canvas handed it made due (for the interface to offer).
     gradient_stop: usize,
     picker_open: bool,
     gradient_press: Option<gradients::GizmoPress>,
+    gradient_delete: Option<u32>,
     /// The drawing guides' state beyond the project's (the Edit Guides page, a handle held, the
     /// stroke's hold).
     ge: guides::GuideEdit,
@@ -1186,6 +1188,7 @@ impl Editor {
             gradient_stop: 0,
             picker_open: false,
             gradient_press: None,
+            gradient_delete: None,
             ge: guides::GuideEdit::default(),
             xf: transform::TransformState::default(),
             crop: None,
@@ -2286,20 +2289,41 @@ impl Editor {
     }
 
     /// What the colour button is bound to instead of the brush's colours: the selected layer,
-    /// while the text tool is in hand and it is a text layer, or while the transform tool is and
-    /// it is a text or a path layer; none while a Properties well has the picker.
+    /// while the text tool is in hand and it is a text layer; while the transform tool is and it
+    /// is a text or a path layer (or a group holding just one layer, a path layer: that path);
+    /// while the path tool is and it is a path layer the tool can edit (or such a group's path).
+    /// None while a Properties well has the picker.
     pub(super) fn colour_bound(&self) -> Option<Bound> {
         if self.colour_target.is_some() {
             return None;
         }
-        let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
-        match self.tool {
-            Tool::Text | Tool::Pointer if l.is_text() => Some(Bound::Text(l.id)),
-            Tool::Pointer if l.is_path() => {
-                let clear = |c: Option<Rgba>| c.is_none_or(|c| (c.a.clamp(0.0, 1.0) * 255.0).round() <= 0.0);
-                let fill_first = clear(self.path_colour(l.id, true)) && !clear(self.path_colour(l.id, false));
-                Some(Bound::Path { id: l.id, fill_first })
-            }
+        let i = self.selected_drawing_layer();
+        let l = self.current_drawing()?.layers.get(i)?;
+        let path = match self.tool {
+            Tool::Text | Tool::Pointer if l.is_text() => return Some(Bound::Text(l.id)),
+            // a path layer hidden or locked (or on a hidden or locked row) is left to the brush
+            Tool::Path if l.is_path() => self.editable_path().map(|_| l.id)?,
+            Tool::Pointer | Tool::Path => self.path_or_lone_path(i)?,
+            _ => return None,
+        };
+        let clear = |c: Option<Rgba>| c.is_none_or(|c| (c.a.clamp(0.0, 1.0) * 255.0).round() <= 0.0);
+        let fill_first = clear(self.path_colour(path, true)) && !clear(self.path_colour(path, false));
+        Some(Bound::Path { id: path, fill_first })
+    }
+
+    /// Drawing layer `i` when it is a path layer, or the one layer right inside it when it is a
+    /// group holding just one, a path layer.
+    fn path_or_lone_path(&self, i: usize) -> Option<Id> {
+        let layers = &self.current_drawing()?.layers;
+        let l = layers.get(i)?;
+        if l.is_path() {
+            return Some(l.id);
+        }
+        if !l.is_group() {
+            return None;
+        }
+        match tooncraft_engine::groups::children(layers, i).as_slice() {
+            [only] => layers.get(*only).filter(|c| c.is_path()).map(|c| c.id),
             _ => None,
         }
     }
@@ -2928,6 +2952,11 @@ impl Editor {
         if self.tool_resting {
             return false;
         }
+        // the gradient tool standing in (the picker floating beside the canvas): a press is its
+        // handles' or nothing
+        if self.gradient_tool_on() {
+            return self.gradient_press(at * (1.0 / self.viewport.density.max(1e-3)));
+        }
         // while it liquifies, the smudge tool's strokes are Liquify's
         self.liquify_settle();
         if self.tool == Tool::Smudge && self.liquify_active() {
@@ -3227,6 +3256,10 @@ impl Editor {
 
     /// The stroke goes on to screen point `at`.
     pub fn stroke_to(&mut self, at: Vec2, pressure: f32) {
+        if self.gradient_pressed() {
+            self.gradient_move(at * (1.0 / self.viewport.density.max(1e-3)));
+            return;
+        }
         if self.crop_pressing() {
             self.crop_to(at);
             return;
@@ -3497,6 +3530,10 @@ impl Editor {
     }
 
     fn end_press(&mut self) {
+        if self.gradient_pressed() {
+            self.gradient_delete = self.gradient_release();
+            return;
+        }
         if self.crop_pressing() {
             self.crop_end();
             return;
@@ -3673,6 +3710,7 @@ impl Editor {
     }
 
     fn cancel_press(&mut self) {
+        self.gradient_cancel();
         self.crop_cancel();
         self.pipette_cancel();
         self.ge.assist = None;

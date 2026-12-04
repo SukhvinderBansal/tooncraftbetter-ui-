@@ -747,9 +747,9 @@ impl Editor {
         });
         if done {
             self.set_effect_pick(Some(id));
-            // a drawing tool in hand is put down, so the effect shows at once (a rig or a mesh
-            // then takes up its own tool)
-            self.rest_tool_for_effects();
+            // effects turned on and a tool hiding them put down, so the effect shows at once (a
+            // rig or a mesh then takes up its own tool)
+            self.show_effects_for_pick();
             self.effect_tool_picked();
         }
         done
@@ -775,10 +775,10 @@ impl Editor {
     pub fn select_effect(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
             self.set_effect_pick(id);
-            // an effect picked puts a drawing tool down, so it shows (a rig or a mesh then takes
-            // up its own tool)
+            // an effect picked turns effects on and puts a tool hiding them down, so it shows (a
+            // rig or a mesh then takes up its own tool)
             if id.is_some() {
-                self.rest_tool_for_effects();
+                self.show_effects_for_pick();
             }
             self.effect_tool_picked();
             self.changed();
@@ -1349,6 +1349,43 @@ mod tests {
         e.tap_tool(crate::editor::Tool::Pipette);
         assert!(e.add_effect(false, effects::STROKE));
         assert!(!e.tool_resting() && e.tool() == crate::editor::Tool::Pipette);
+    }
+
+    /// A blur added while the bone tool turns a pixel layer's bones (a tester's steps: Mesh, then
+    /// Bones, then Gaussian Blur): the bone tool gives way to the transform tool, which on a pixel
+    /// layer works on its pixels and so shows the layer without its effects; it is put down, so the
+    /// blur shows at once. An effect picked with the FX switch off turns it on.
+    #[test]
+    fn an_effect_added_from_the_bone_tool_shows_though_the_transform_tool_takes_over() {
+        use crate::editor::Tool;
+        let mut e = editor();
+        e.set_pixel_edit_switching(true);
+        e.tap_tool(Tool::Pointer);
+        // the transform tool works on the pixel layer's pixels: effects hidden
+        assert!(!e.tool_shows_effects());
+        assert!(e.add_effect(false, effects::MESH));
+        assert!(e.add_effect(false, effects::BONES));
+        e.pick_bone_mode(crate::editor::BoneMode::Transform);
+        assert!(e.tool() == Tool::Bone && e.effects_shown());
+        assert!(e.add_effect(false, effects::GAUSSIAN_BLUR));
+        assert_eq!(e.tool(), Tool::Pointer);
+        assert!(e.tool_resting() && e.effects_shown());
+        // (no tool in hand: no box)
+        assert!(e.transform_gizmo().is_none());
+        // the transform tool taken up again hides them (it works on the pixels) ...
+        e.tap_tool(Tool::Pointer);
+        assert!(!e.tool_resting() && !e.effects_shown());
+        // ... and the blur picked again, with the FX switch off, shows it: effects on, the tool down
+        e.set_effects_enabled(false);
+        let blur = e.effects(false)[2].id;
+        e.select_effect(None);
+        e.select_effect(Some(blur));
+        assert!(e.effects_enabled() && e.tool_resting() && e.effects_shown());
+        // an effect added with the FX switch off turns it on too
+        e.set_effects_enabled(false);
+        e.tap_tool(Tool::Pipette);
+        assert!(e.add_effect(false, effects::PIXELATE));
+        assert!(e.effects_enabled() && e.effects_shown() && e.tool() == Tool::Pipette);
     }
 
     /// A Turbulent Displace lists among the filters after Halftone; its card is three, the first

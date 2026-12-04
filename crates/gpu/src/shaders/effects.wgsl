@@ -136,9 +136,7 @@ fn from_hsb(hsb: vec3<f32>) -> vec3<f32> {
 
 // adjustments: the hue turned by a.x (turns), then the saturation (about the luma), brightness
 // and contrast (about the middle) changed by a.y, a.z and a.w, on the colour without its alpha
-@fragment
-fn fs_adjust(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let v = textureLoad(src, vec2<i32>(p.xy), 0);
+fn adjusted(v: vec4<f32>) -> vec4<f32> {
     let a = v.a;
     var c = v.rgb / max(a, 1.0 / 8388608.0);
     if (fx.a.x != 0.0) {
@@ -151,7 +149,91 @@ fn fs_adjust(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     if (fx.a.w != 0.0) {
         c = (c - vec3<f32>(0.5)) * (1.0 + fx.a.w) + vec3<f32>(0.5);
     }
-    // premultiplied, no colour above its alpha; to bytes with halves up, as the processor rounds
-    let rgb = clamp(c * a, vec3<f32>(0.0), vec3<f32>(a));
+    return vec4<f32>(c * a, a);
+}
+
+// premultiplied, no colour above its alpha; to bytes with halves up, as the processor rounds
+fn to_bytes(v: vec4<f32>) -> vec4<f32> {
+    let a = clamp(v.a, 0.0, 1.0);
+    let rgb = clamp(v.rgb, vec3<f32>(0.0), vec3<f32>(a));
     return floor(vec4<f32>(rgb, a) * 255.0 + vec4<f32>(0.5)) / 255.0;
+}
+
+@fragment
+fn fs_adjust(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return to_bytes(adjusted(textureLoad(src, vec2<i32>(p.xy), 0)));
+}
+
+// A group's picture worked on at full size (drawn that large in bytes): its sums are kept as
+// they are from pass to pass, as the processor keeps them, and rounded to bytes once at the end.
+
+// made a little smaller (a.x input pixels to one across, a.y down, of an input size.xy big): each
+// pixel the sum of the input pixels it covers (the end ones in part), shared by how many
+@fragment
+fn fs_shrink(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = floor(p.xy);
+    let k = fx.a.xy;
+    let last = vec2<i32>(fx.size.xy) - vec2<i32>(1, 1);
+    let lo = q * k;
+    let hi = (q + vec2<f32>(1.0, 1.0)) * k;
+    var sum = vec4<f32>(0.0);
+    var y = floor(lo.y);
+    for (var j = 0; j < 4 && y < hi.y; j++) {
+        var row = vec4<f32>(0.0);
+        var x = floor(lo.x);
+        for (var i = 0; i < 4 && x < hi.x; i++) {
+            let at = min(vec2<i32>(i32(x), i32(y)), last);
+            row += textureLoad(src, at, 0) * max(min(hi.x, x + 1.0) - max(lo.x, x), 0.0);
+            x += 1.0;
+        }
+        sum += (row / k.x) * max(min(hi.y, y + 1.0) - max(lo.y, y), 0.0);
+        y += 1.0;
+    }
+    return sum / k.y;
+}
+
+// the adjustments, left as they come out
+@fragment
+fn fs_adjust_work(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return adjusted(textureLoad(src, vec2<i32>(p.xy), 0));
+}
+
+// pixelate over the whole picture: each pixel shows the pixel its column and its row show, as
+// the processor works them out (`bounds` holds them: the columns' in its first row, the rows' in
+// its second, each a whole number in two bytes)
+@fragment
+fn fs_pixelate_map(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = vec2<i32>(p.xy);
+    let x = from_bytes(textureLoad(bounds, vec2<i32>(q.x, 0), 0).xy);
+    let y = from_bytes(textureLoad(bounds, vec2<i32>(q.y, 1), 0).xy);
+    return textureLoad(src, vec2<i32>(x, y), 0);
+}
+
+// brought back to the layer's pixels, across and then down: each the average of the a.x working
+// pixels it covers along the axis (clear past the picture's a.y of them)
+fn averaged(q: vec2<i32>, along: vec2<i32>) -> vec4<f32> {
+    let s = fx.a.x;
+    let n = dot(q, along);
+    let lo = f32(n) * s;
+    let hi = f32(n + 1) * s;
+    let end = min(hi, fx.a.y);
+    let fixed = q - along * n;
+    var at = max(floor(lo), 0.0);
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 8192 && at < end; i++) {
+        sum += textureLoad(src, fixed + along * i32(at), 0) * max(min(hi, at + 1.0) - max(lo, at), 0.0);
+        at += 1.0;
+    }
+    return sum / s;
+}
+
+@fragment
+fn fs_average_x(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return averaged(vec2<i32>(p.xy), vec2<i32>(1, 0));
+}
+
+// (drawn into the frame's own picture from size.zw of it on)
+@fragment
+fn fs_average_y(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return to_bytes(averaged(vec2<i32>(p.xy) - vec2<i32>(fx.size.zw), vec2<i32>(0, 1)));
 }

@@ -22,7 +22,7 @@ use crate::effects::EffectCache;
 use crate::geom::Affine;
 use crate::group_loop::RowTime;
 use crate::layered::{Layered, clip_part, drawing_part, group_picture, grouped, lay, row_items};
-use crate::nested::{Nested, NestedPart, picture_id};
+use crate::nested::{EFFECTS, FILLS, Nested, NestedPart, OWN, picture_id};
 use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE, round_u8};
@@ -56,9 +56,6 @@ struct Part<'a> {
 /// What a part's picture is (see [`Part::source`]): a layer's own, its effects' (a layer's, a
 /// row's or a group's), a symbol's paper filling everything, a page's paper through a camera, a
 /// vector layer drawn again in place.
-const OWN: u8 = 0;
-const EFFECTS: u8 = 1;
-const FILLS: u8 = 2;
 const SHEET: u8 = 3;
 const REDRAWN: u8 = 4;
 
@@ -90,7 +87,8 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
                 blend,
                 matrix: view,
                 source: (id, EFFECTS),
-                nested: None,
+                // (its frame carrying the effects, where the GPU runs them)
+                nested: fx.nested(id),
             })]
         })
     };

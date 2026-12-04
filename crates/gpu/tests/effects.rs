@@ -238,3 +238,223 @@ fn effects_inside_a_symbol_and_on_a_moved_one_stay_close_to_the_processors() {
     assert!(far * 200 <= want.len(), "{far} channels differ by more than a level");
     assert!(differing * 10 <= want.len(), "{differing} channels differ");
 }
+
+/// The whole scene composited at frame 1 as the canvas does (its rows and their groups, a row or
+/// a group under effects by its picture), effects shown: with `on_gpu` its symbol layers laid out
+/// for the GPU and every layer, row and group whose effects are carried shown by its frame (none
+/// of their pictures made on the processor), else everything drawn and worked on by the
+/// processor. Read back, with the ids of what carried its effects.
+fn scene(gpu: &Gpu, p: &Project, on_gpu: bool) -> (Vec<u8>, Vec<Id>) {
+    use tooncraft_engine::layered::{clip_part, drawing_part, row_items};
+    let mut p = p.clone();
+    let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
+    p.show_symbols(0, None, 1, &mut pictures);
+    let clip = &p.scenes[0];
+    let mut fx = EffectCache::default();
+    fx.update(clip, 1, render::cap(render::DEFAULT_QUALITY), &p.file);
+    let frame_of = |id: Id| fx.nested(id).filter(|_| on_gpu);
+    let effected = |id: Id, opacity: f32, blend| {
+        fx.get(id).map(|pixels| {
+            vec![Layered::One(FrameLayer {
+                id,
+                pixels,
+                opacity,
+                tint: None,
+                transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                nearest: false,
+                blend,
+                nested: frame_of(id),
+            })]
+        })
+    };
+    let layers: Vec<Layered<FrameLayer<'_>>> = clip_part(
+        clip,
+        1,
+        0..clip.layers.len(),
+        |row, time| {
+            if let Some(shown) = effected(row.id, row.opacity, row.blend.mode()) {
+                return shown;
+            }
+            let Some(d) = row.drawings.iter().find(|d| d.covers(time.frame)) else { return Vec::new() };
+            let local = i64::from(time.frame) - i64::from(d.start);
+            let content = drawing_part(
+                d,
+                local,
+                0..d.layers.len(),
+                |l| {
+                    let m = fx.world(row, l, time, local, clip.fps, true);
+                    let own = fx.get(l.id);
+                    let symbols = l.symbol.as_ref().and_then(|u| u.nested.as_ref()).filter(|_| own.is_none());
+                    vec![Layered::One(FrameLayer {
+                        id: l.id,
+                        pixels: own.unwrap_or(&l.pixels),
+                        opacity: l.opacity_at(local),
+                        tint: None,
+                        transform: [m.a, m.b, m.c, m.d, m.e, m.f],
+                        nearest: false,
+                        blend: l.blend.mode(),
+                        nested: frame_of(l.id).or(symbols),
+                    })]
+                },
+                |g, op| effected(g.id, op, g.blend.mode()),
+            );
+            row_items(row, content)
+        },
+        |g, op| effected(g.id, op, g.blend.mode()),
+    );
+    let frame =
+        Frame { canvas: (p.width, p.height), paper: None, paper_infinite: false, layers, selection: None, revision: 1 };
+    let (w, h) = (p.width, p.height);
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0; 4]);
+    gpu.queue.submit([commands]);
+    let shown = r.read_canvas(gpu).unwrap();
+    let ids = clip
+        .layers
+        .iter()
+        .flat_map(|row| std::iter::once(row.id).chain(row.drawings.iter().flat_map(|d| d.layers.iter().map(|l| l.id))));
+    let carried: Vec<Id> = ids.filter(|id| fx.nested(*id).is_some()).collect();
+    if on_gpu {
+        for id in &carried {
+            assert!(fx.get(*id).is_some_and(Raster::is_undrawn), "a carried picture was made on the processor");
+        }
+        for l in clip.layers.iter().flat_map(|r| &r.drawings).flat_map(|d| &d.layers).filter(|l| l.symbol.is_some()) {
+            assert!(l.pixels.is_undrawn(), "a symbol's frame was drawn on the processor");
+        }
+    }
+    (shown, carried)
+}
+
+/// How `got` differs from `want`: the largest difference, how many channels differ, and how many
+/// by more than a level.
+fn compared(name: &str, got: &[u8], want: &[u8]) -> (u8, usize, usize) {
+    let (most, differing) = differences(got, want);
+    let far = got.iter().zip(want).filter(|(x, y)| x.abs_diff(**y) > 1).count();
+    eprintln!(
+        "{name}: the largest difference {most}, {differing} of {} channels differ, {far} by more than a level",
+        want.len()
+    );
+    (most, differing, far)
+}
+
+/// A scene 320 × 240: a group of rows holding two rows, a symbol on each (one moved between
+/// pixels and turned, one moved and faint), the group under `effects`; and a row outside it.
+fn group_of_rows_under(effects: impl Fn(&mut Project) -> Vec<Effect>) -> (Project, Id) {
+    let mut p = Project::new("fx", 320, 240, 24);
+    let a = pixel_layer(&mut p, painted(200, 160, 3));
+    let b = pixel_layer(&mut p, painted(200, 160, 4));
+    let (first, second) = (symbol(&mut p, (200, 160), vec![a]), symbol(&mut p, (200, 160), vec![b]));
+    let mut g = p.new_row_group("G");
+    g.effects = effects(&mut p);
+    let group = g.id;
+    let mut rows = vec![g];
+    for (clip, at, turn, opacity) in [(first, (150.5, 110.25), 0.2, 1.0), (second, (120.0, 130.0), 0.0, 0.8)] {
+        let mut row = p.new_animation_layer("Row");
+        row.depth = 1;
+        let mut shown = p.new_symbol_layer("Shown", clip, Vec2::new(100.0, 80.0));
+        shown.transform.position = Vec2::new(at.0, at.1);
+        shown.transform.rotation = turn;
+        shown.opacity = opacity;
+        row.drawings[0].layers = vec![shown];
+        rows.push(row);
+    }
+    let mut outside = p.new_animation_layer("Outside");
+    outside.drawings[0].layers[0].pixels = painted(320, 240, 9);
+    rows.push(outside);
+    let scene = &mut p.scenes[0];
+    scene.layers = rows;
+    scene.settle_groups();
+    (p, group)
+}
+
+/// A group of rows under a pixelate (and adjustments) carries them with a frame of what it holds:
+/// the GPU draws that at the quality's full size over the box round what its symbols paint (found
+/// there), runs the effects on it and averages the result back, as the processor does. The
+/// symbols' composites placed that large are the processor's within a level, which a pixelate
+/// shows a pixel of and the adjustments widen: within four levels, nearly all within one; and
+/// neither the symbols nor the group's picture is made on the processor.
+#[test]
+fn a_group_of_rows_effects_on_the_gpu_work_at_the_full_size_as_the_processors() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    let chains: [(&str, Chain); 3] = [
+        ("pixelate", |p| vec![pixelate(p, 11, (0.5, 0.5))]),
+        ("pixelate then adjustments", |p| vec![pixelate(p, 16, (0.25, 1.0)), adjustments(p, 0.5, 0.3, 0.05, 0.25)]),
+        ("adjustments then pixelate", |p| vec![adjustments(p, -0.2, -0.4, 0.1, 0.5), pixelate(p, 7, (0.5, 0.5))]),
+    ];
+    let plain = scene(&gpu, &group_of_rows_under(|_| Vec::new()).0, false).0;
+    for (name, chain) in chains {
+        let (p, group) = group_of_rows_under(chain);
+        let (want, _) = scene(&gpu, &p, false);
+        let (got, carried) = scene(&gpu, &p, true);
+        assert_eq!(carried, vec![group], "{name}");
+        assert_ne!(want, plain, "{name}: the effects change the picture");
+        let (most, differing, far) = compared(name, &got, &want);
+        assert!(most <= 4, "{name}: a channel differs by {most}");
+        assert!(far * 200 <= want.len(), "{name}: {far} channels differ by more than a level");
+        assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
+/// Adjustments alone on a group of rows are carried with a frame of what it holds at its own
+/// pixels (the processor works on it as it is), and run over its composite there.
+#[test]
+fn a_group_of_rows_adjustments_on_the_gpu_are_the_processors() {
+    let Some(gpu) = gpu() else { return };
+    let (p, group) = group_of_rows_under(|p| vec![adjustments(p, 0.3, 0.2, -0.1, 0.4)]);
+    let (want, _) = scene(&gpu, &p, false);
+    let (got, carried) = scene(&gpu, &p, true);
+    assert_eq!(carried, vec![group]);
+    let (most, differing, far) = compared("adjustments", &got, &want);
+    assert!(most <= 4, "a channel differs by {most}");
+    assert!(far * 200 <= want.len(), "{far} channels differ by more than a level");
+    assert!(differing * 10 <= want.len(), "{differing} channels differ");
+}
+
+/// A row and a group of layers under a pixelate and adjustments, holding pictures alone (one
+/// moved by whole pixels, one faint): what they lay at the full size is the pictures' own pixels
+/// spread, so only the effects' sums differ from the processor's: within a level.
+#[test]
+fn a_rows_and_a_group_of_layers_effects_on_the_gpu_are_the_processors_within_a_level() {
+    let Some(gpu) = gpu() else { return };
+    for on_row in [true, false] {
+        let mut p = Project::new("fx", 300, 220, 24);
+        let chain = vec![pixelate(&mut p, 9, (0.5, 0.5)), adjustments(&mut p, 0.4, 0.3, 0.05, 0.2)];
+        let mut top = pixel_layer(&mut p, painted(300, 220, 5));
+        top.transform.position = Vec2::new(14.0, -9.0);
+        top.opacity = 0.6;
+        let bottom = pixel_layer(&mut p, painted(300, 220, 6));
+        let carrier = if on_row {
+            p.scenes[0].layers[0].drawings[0].layers = vec![top, bottom];
+            p.scenes[0].layers[0].effects = chain;
+            p.scenes[0].layers[0].id
+        } else {
+            let mut g = p.new_layer_group("G");
+            g.effects = chain;
+            let id = g.id;
+            let (mut top, mut bottom) = (top, bottom);
+            (top.depth, bottom.depth) = (1, 1);
+            let d = &mut p.scenes[0].layers[0].drawings[0];
+            d.layers = vec![g, top, bottom];
+            d.settle_groups();
+            id
+        };
+        let (want, _) = scene(&gpu, &p, false);
+        let (got, carried) = scene(&gpu, &p, true);
+        assert_eq!(carried, vec![carrier], "on a row: {on_row}");
+        let (most, differing, _) = compared(if on_row { "a row" } else { "a group of layers" }, &got, &want);
+        assert!(most <= 1, "a channel differs by {most}");
+        assert!(differing * 4 <= want.len(), "{differing} channels differ");
+    }
+}

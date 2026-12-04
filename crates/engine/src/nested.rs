@@ -46,6 +46,9 @@ pub struct Nested {
     /// The effects run over its composite, in order, each the GPU's to run (see [`runs_on_gpu`]):
     /// its picture is what they make of what it lays (see [`Nested::with_effects`]).
     pub effects: Vec<EffectKind>,
+    /// With the working size of the effects' quality: what it lays is worked on at that full size,
+    /// as the processor works on a group's picture (see [`Nested::group`]).
+    pub full: Option<u32>,
 }
 
 /// Whether the GPU runs effect `kind` over a laid-out frame's composite as the processor runs it
@@ -70,6 +73,12 @@ pub struct NestedPart {
 /// The numbers of the textures of a laid-out frame's pictures carry this bit (and never the two
 /// above it): apart from those of the canvas's own layers.
 pub const NESTED_BIT: u64 = 1 << 61;
+
+/// What a source's picture is (see [`picture_id`]): its own pixels, its effects' picture, or the
+/// paper filling a symbol.
+pub const OWN: u8 = 0;
+pub const EFFECTS: u8 = 1;
+pub const FILLS: u8 = 2;
 
 /// The texture number of picture `pixels` (drawn from what `source` names, as `kind` says): the
 /// same for every copy of the same pixels, another for any other.
@@ -145,7 +154,34 @@ impl Nested {
         for item in &items {
             hash_item(item, &mut h);
         }
-        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new() }
+        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new(), full: None }
+    }
+
+    /// What group or row `id` lays together on a canvas `size` (`items`, bottom first) under
+    /// `effects` run over that as one picture, each the GPU's to run (see [`runs_on_gpu`]). With
+    /// `full` (the quality's working size), the effects work at that full size, as the processor
+    /// runs a pixelate over a group (see `effects::render::full_work`): what it lays is drawn
+    /// that much larger over the box round its pictures' painted parts (each picture's box where
+    /// its map puts it; a frame's found where it is composited), the effects run there and the
+    /// result is averaged back. Its parts' maps are then as their layers have them (a move alone
+    /// not yet made one by whole pixels: it is scaled first), and all of them count, whether or
+    /// not they reach the canvas.
+    pub fn group(
+        id: u64,
+        size: (u32, u32),
+        items: Vec<Layered<NestedPart>>,
+        effects: Vec<EffectKind>,
+        full: Option<u32>,
+    ) -> Nested {
+        let whole = IRect::new(0, 0, size.0 as i32, size.1 as i32);
+        let area = tile_aligned(items_reach(&items)).intersect(whole);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (id, 0x6E_u8, size, full).hash(&mut h);
+        for item in &items {
+            hash_item(item, &mut h);
+        }
+        let key = Nested::effects_key(h.finish(), &effects);
+        Nested { key, size, area, paper: None, items, made: 0, effects, full }
     }
 
     /// The number of the frame numbered `key` under `effects` (see [`Nested::with_effects`]).
@@ -300,6 +336,11 @@ pub fn shown_bounds(l: &DrawingLayer) -> IRect {
         Some(n) if l.symbol.as_ref().is_some_and(|u| u.framed.is_none()) => n.area,
         _ => l.content_bounds(),
     }
+}
+
+/// The frame laid out for symbol layer `l`, shared, if it has one.
+pub fn of_layer(l: &DrawingLayer) -> Option<&Arc<Nested>> {
+    l.symbol.as_ref().and_then(|u| u.nested.as_ref())
 }
 
 /// The frame laid out for symbol layer `l`, if it has one.

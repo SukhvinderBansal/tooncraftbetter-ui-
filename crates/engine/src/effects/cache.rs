@@ -43,7 +43,7 @@ use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
 use crate::text::TextArt;
-use crate::transform::{is_identity, mapped_bounds, place};
+use crate::transform::{is_identity, mapped_bounds, place, snapped};
 use crate::vector::VectorArt;
 
 /// What a layer's picture can be drawn from again at another size: its shapes, or its text (with
@@ -54,9 +54,17 @@ enum Redraw<'a> {
     Text(&'a TextArt, &'a Keyframes, i64),
 }
 
-/// A layer as it shows in its row: its picture, opacity, where it lies on the canvas, its mode, and
-/// what it can be drawn from again at another size.
-type Shown<'a> = (&'a Raster, f32, Affine, BlendMode, Option<Redraw<'a>>);
+/// What a picture shown comes from: its layer's, row's or group's id, which of its pictures it is
+/// (see `nested::OWN`), and the frame laid out for the GPU it shows, if it shows one.
+type From<'a> = (Id, u8, Option<&'a Arc<Nested>>);
+
+/// A layer as it shows in its row: its picture, opacity, where it lies on the canvas, its mode,
+/// what it can be drawn from again at another size, and what it comes from.
+type Shown<'a> = (&'a Raster, f32, Affine, BlendMode, Option<Redraw<'a>>, From<'a>);
+
+/// A picture a group's frame for the GPU keeps, to make the group's picture from on the processor
+/// when that is read: with its opacity, where it lies and its mode.
+type Own = (Raster, f32, Affine, BlendMode);
 
 /// A row's turn and scale onto the canvas: none (rows aren't moved; their layers are).
 const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -96,9 +104,14 @@ fn fingerprint(r: &Raster) -> Vec<u64> {
 fn shape_of(items: &[Layered<Shown<'_>>], out: &mut Vec<u64>) {
     for item in items {
         match item {
-            Layered::One((r, opacity, m, mode, _)) => {
+            Layered::One((r, opacity, m, mode, _, (_, _, frame))) => {
                 out.push(1);
-                out.extend(fingerprint(r));
+                // (a frame laid out for the GPU by its number: its picture is never drawn to be
+                // told apart)
+                match frame {
+                    Some(n) => out.extend([u64::MAX, n.key]),
+                    None => out.extend(fingerprint(r)),
+                }
                 out.push(u64::from(opacity.to_bits()));
                 out.extend(bits(*m).map(u64::from));
                 out.push(mode.raw().unsigned_abs());
@@ -144,7 +157,7 @@ fn laid_out(items: &[Layered<Shown<'_>>], size: (u32, u32)) -> Raster {
 fn laid_out_at(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> Raster {
     let mut together = Raster::new(w, h);
     let plain = is_identity(to);
-    composite(items, &mut together, &|&(r, opacity, m, mode, redraw): &Shown<'_>, dst: &mut Raster| {
+    composite(items, &mut together, &|&(r, opacity, m, mode, redraw, _): &Shown<'_>, dst: &mut Raster| {
         let m = if plain { m } else { m.then(to) };
         let drawn = match redraw.filter(|_| !plain) {
             Some(Redraw::Shapes(art)) => art.mapped(m).render(w, h),
@@ -165,7 +178,7 @@ fn items_bounds(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> IRect {
     fn walk(items: &[Layered<Shown<'_>>], out: &mut IRect) {
         for item in items {
             match item {
-                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(*m, r.content_bounds())),
+                Layered::One((r, _, m, _, _, _)) => *out = out.union(mapped_bounds(*m, r.content_bounds())),
                 Layered::Masked { base, members, .. } => {
                     walk(base, out);
                     walk(members, out);
@@ -507,7 +520,8 @@ impl EffectCache {
 
     /// A picture laid as it is on the canvas, at `opacity` and `mode`: a group's effects' picture.
     fn effected(&self, id: Id, opacity: f32, mode: BlendMode) -> Option<Vec<Layered<Shown<'_>>>> {
-        self.get(id).map(|r| vec![Layered::One((r, opacity, Affine::IDENTITY, mode, None))])
+        let from = (id, nested::EFFECTS, self.nested(id));
+        self.get(id).map(|r| vec![Layered::One((r, opacity, Affine::IDENTITY, mode, None, from))])
     }
 
     /// The layers `range` of drawing `d` (shown by `row` at `time`) laid out where they show on the
@@ -527,9 +541,16 @@ impl EffectCache {
             // picture holds it already)
             if let Some(paper) = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| own.is_none()) {
                 let m = crate::symbol::FILL_EVERYWHERE;
-                let under: Shown<'a> = (paper, 1.0, m, BlendMode::Normal, None);
-                let over: Shown<'a> =
-                    (&l.pixels, 1.0, self.world(row, l, time, local, fps, true), BlendMode::Normal, None);
+                let under: Shown<'a> = (paper, 1.0, m, BlendMode::Normal, None, (l.id, nested::FILLS, None));
+                let frame = l.symbol.as_ref().and_then(|u| u.nested.as_ref());
+                let over: Shown<'a> = (
+                    &l.pixels,
+                    1.0,
+                    self.world(row, l, time, local, fps, true),
+                    BlendMode::Normal,
+                    None,
+                    (l.id, nested::OWN, frame),
+                );
                 return crate::layered::grouped(
                     l.blend,
                     l.opacity_at(local),
@@ -549,6 +570,10 @@ impl EffectCache {
                 self.world(row, l, time, local, fps, true),
                 l.blend.mode(),
                 redraw,
+                match own {
+                    Some(_) => (l.id, nested::EFFECTS, self.nested(l.id)),
+                    None => (l.id, nested::OWN, l.symbol.as_ref().and_then(|u| u.nested.as_ref())),
+                },
             );
             vec![Layered::One(shown)]
         };
@@ -566,6 +591,50 @@ impl EffectCache {
             row_items(row, self.layers_shown(row, d, (time, clip.fps), 0..d.layers.len()))
         };
         clip_part(clip, frame, range, rows, |g, opacity| self.effected(g.id, opacity, g.blend.mode()))
+    }
+
+    /// The numbers picture `r` of `id` is known by in a key: its frame's number where it shows one
+    /// laid out for the GPU (the one carrying `id`'s effects, else `own`, its symbol's), which is
+    /// never drawn to be told apart; else its tiles' versions.
+    fn print(&self, id: Id, r: &Raster, own: Option<&Arc<Nested>>) -> Vec<u64> {
+        match self.nested(id).or(own.filter(|_| self.get(id).is_none())) {
+            Some(n) => vec![u64::MAX, n.key],
+            None => fingerprint(r),
+        }
+    }
+
+    /// Group or row `id`'s effects carried with its frame laid out for the GPU (`carried`: the
+    /// frame, and its pictures kept), on a canvas `size`; `was` the frame it had, kept while it is
+    /// the same. Its picture here is made, on the processor from the pictures kept, only when read.
+    fn carry(
+        &mut self,
+        id: Id,
+        key: Key,
+        was: Option<Arc<Nested>>,
+        carried: (Nested, Vec<Layered<Own>>),
+        size: (u32, u32),
+    ) {
+        let (frame, kept) = carried;
+        self.carried.insert(id, was.filter(|f| f.key == frame.key).unwrap_or_else(|| Arc::new(frame)));
+        if self.have(id, &key) {
+            return;
+        }
+        self.full.remove(&id);
+        let (kinds, cap) = (key.effects.clone(), key.cap);
+        let full = render::needs_full_size(&kinds);
+        let draw = move |_, _| {
+            let none = (0, nested::OWN, None);
+            let items: Vec<Layered<Shown<'_>>> = kept
+                .iter()
+                .map(|item| item.map(&mut |(r, opacity, m, mode)| (r, *opacity, *m, *mode, None, none)))
+                .collect();
+            match laid_for(&items, size, cap, full) {
+                Laid::Full(p) => p.apply(size, &kinds, cap, IDENTITY),
+                Laid::Plain(together) => render::apply(&together, &kinds, cap, IDENTITY).unwrap_or(together),
+            }
+        };
+        let made = Raster::drawn_when_read(size.0, size.1, false, Arc::new(draw));
+        self.entries.insert(id, (key, Some(made)));
     }
 
     /// Whether `id`'s picture was made from `key`.
@@ -627,7 +696,17 @@ impl EffectCache {
             return;
         };
         live.insert(group.id);
-        let key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
+        let was = self.carried.remove(&group.id);
+        let (key, carried) = {
+            let items = self.rows_shown(clip, frame, inside.clone());
+            let key = group_key(&items, effects, cap);
+            let carried = group_frame(&items, group.id, size, &key.effects, cap);
+            (key, carried)
+        };
+        if let Some(carried) = carried {
+            self.carry(group.id, key, was, carried, size);
+            return;
+        }
         if !self.have(group.id, &key) {
             let full = render::needs_full_size(&key.effects);
             let laid = (!self.full_from(group.id, &key))
@@ -819,7 +898,17 @@ impl EffectCache {
             }
             live.insert(g.id);
             let inside = i + 1..block_end(&d.layers, i);
-            let key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
+            let was = self.carried.remove(&g.id);
+            let (key, carried) = {
+                let items = self.layers_shown(row, d, (time, fps), inside.clone());
+                let key = group_key(&items, effects, cap);
+                let carried = group_frame(&items, g.id, size, &key.effects, cap);
+                (key, carried)
+            };
+            if let Some(carried) = carried {
+                self.carry(g.id, key, was, carried, size);
+                continue;
+            }
             if !self.have(g.id, &key) {
                 let full = render::needs_full_size(&key.effects);
                 let laid = (!self.full_from(g.id, &key))
@@ -841,9 +930,9 @@ impl EffectCache {
                 let place = (l.masking, l.blend.mode().raw(), l.depth, l.is_group(), l.visible);
                 let opacity = l.opacity_at(local).to_bits();
                 match self.get(l.id) {
-                    Some(made) if l.is_group() => (fingerprint(made), opacity, [0; 6], place),
+                    Some(made) if l.is_group() => (self.print(l.id, made, None), opacity, [0; 6], place),
                     _ if l.visible && !l.is_group() => (
-                        fingerprint(self.get(l.id).unwrap_or(&l.pixels)),
+                        self.print(l.id, self.get(l.id).unwrap_or(&l.pixels), nested::of_layer(l)),
                         opacity,
                         bits(self.world(row, l, time, local, fps, true)),
                         place,
@@ -853,6 +942,13 @@ impl EffectCache {
             })
             .collect();
         let key = Key { sources, effects, cap, bend: None };
+        let was = self.carried.remove(&row.id);
+        let all = 0..d.layers.len();
+        let carried = group_frame(&self.layers_shown(row, d, (time, fps), all), row.id, size, &key.effects, cap);
+        if let Some(carried) = carried {
+            self.carry(row.id, key, was, carried, size);
+            return;
+        }
         if self.have(row.id, &key) {
             return;
         }
@@ -945,6 +1041,56 @@ fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> O
     let longest = n.area.width().max(n.area.height());
     let fits = !n.area.is_empty() && longest.saturating_add(2) <= cap.max(4);
     (fits && u.framed.is_none() && !effects.is_empty() && effects.iter().all(nested::runs_on_gpu)).then_some(n)
+}
+
+/// What group or row `id` shows (`items`, laid on a canvas `size`) as a frame for the GPU carrying
+/// its effects `effects` (worked on within `cap` pixels a side), with its pictures to keep, when
+/// the GPU can make what the processor would: each effect its to run (see
+/// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size), nothing
+/// drawn again from shapes or text at that size, and a canvas enough smaller than that size for
+/// the result to be averaged back; else a frame the processor would work on as it is, never made
+/// smaller first. A symbol's frame in it is one with nothing of it past the canvas.
+fn group_frame(
+    items: &[Layered<Shown<'_>>],
+    id: Id,
+    size: (u32, u32),
+    effects: &[EffectKind],
+    cap: u32,
+) -> Option<(Nested, Vec<Layered<Own>>)> {
+    if effects.is_empty() || !effects.iter().all(nested::runs_on_gpu) {
+        return None;
+    }
+    let (cap, full) = (cap.max(4), render::needs_full_size(effects));
+    if full && (size.0.max(size.1) + 2) as f32 * 1.01 >= cap as f32 {
+        return None;
+    }
+    for &(r, _, _, _, redraw, (_, _, frame)) in items.iter().flat_map(Layered::leaves) {
+        // (a frame's pixels are its picture's: but a picture keeps only so much past the canvas)
+        let past = frame.is_some() && r.has_beyond();
+        if past || (full && redraw.is_some()) {
+            return None;
+        }
+    }
+    let parts = items
+        .iter()
+        .map(|item| {
+            item.map(&mut |&(r, opacity, m, mode, _, (source, kind, frame)): &Shown<'_>| nested::NestedPart {
+                id: nested::picture_id(source, kind, r),
+                pixels: r.clone(),
+                nested: frame.cloned(),
+                opacity,
+                blend: mode,
+                matrix: if full { m } else { snapped(m) },
+            })
+        })
+        .collect();
+    let frame = Nested::group(id, size, parts, effects.to_vec(), full.then_some(cap));
+    if !full && frame.area.width().max(frame.area.height()).saturating_add(2) > cap {
+        return None;
+    }
+    let kept =
+        items.iter().map(|item| item.map(&mut |&(r, opacity, m, mode, ..): &Shown<'_>| (r.clone(), opacity, m, mode)));
+    Some((frame, kept.collect()))
 }
 
 /// The ids of every row, drawing layer and group `clip` holds (on any frame).
@@ -1200,5 +1346,71 @@ mod tests {
         clip.layers[0].drawings[0].layers[0].visible = false;
         cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
+    }
+
+    /// A group of rows `G` over rows A and B (a block on each), under `effects`.
+    fn group_under(p: &mut Project, effects: Vec<Effect>) -> Id {
+        let mut g = p.new_row_group("G");
+        g.effects = effects;
+        let id = g.id;
+        let mut rows = vec![g];
+        for (name, at) in [("A", 10), ("B", 30)] {
+            let mut r = p.new_animation_layer(name);
+            r.depth = 1;
+            r.drawings[0].layers[0].pixels.paste(at, at, 4, 4, &[255, 128, 0, 255].repeat(16));
+            rows.push(r);
+        }
+        let clip = &mut p.scenes[0];
+        clip.layers = rows;
+        clip.settle_groups();
+        id
+    }
+
+    fn effect_of(p: &mut Project, name: i64, kind: EffectKind) -> Effect {
+        let mut e = Effect::new(p.new_id(), name);
+        e.kind = kind;
+        e
+    }
+
+    #[test]
+    fn a_groups_effects_the_gpu_runs_are_carried_with_a_frame_of_what_it_holds() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let pivot = crate::geom::Vec2::new(0.5, 0.5);
+        let pixelate = effect_of(&mut p, crate::effects::PIXELATE, EffectKind::Pixelate { cell_size: 3, pivot });
+        let adjust = EffectKind::Adjustments { hue: 0.3, saturation: 0.0, brightness: 0.0, contrast: 0.0 };
+        let adjust = effect_of(&mut p, crate::effects::ADJUSTMENTS, adjust);
+        let g = group_under(&mut p, vec![pixelate, adjust.clone()]);
+        let mut cache = EffectCache::default();
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        // carried: a frame of both rows' pictures, worked on at the quality's full size, its
+        // picture not made
+        let frame = cache.nested(g).cloned().unwrap();
+        assert_eq!((frame.full, frame.effects.len(), frame.size), (Some(2048), 2, (64, 64)));
+        assert_eq!(frame.items.iter().flat_map(Layered::leaves).count(), 2);
+        assert!(cache.get(g).is_some_and(Raster::is_undrawn));
+        // the same frame while nothing changes; read, its picture is the processor's
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        assert!(Arc::ptr_eq(&frame, cache.nested(g).unwrap()));
+        assert!(cache.get(g).is_some_and(Raster::is_undrawn));
+        let items = cache.rows_shown(&p.scenes[0], 1, 1..3);
+        let Laid::Full(drawn) = laid_for(&items, (64, 64), 2048, true) else { panic!("not drawn at full size") };
+        let want = drawn.apply((64, 64), &frame.effects, 2048, IDENTITY);
+        let whole = IRect::new(0, 0, 64, 64);
+        assert_eq!(cache.get(g).unwrap().read_rect(whole), want.read_rect(whole));
+        assert_ne!(want.pixel(11, 11), [255, 128, 0, 255]);
+        // adjustments alone: at its own pixels
+        p.scenes[0].layers[0].effects = vec![adjust];
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        assert_eq!(cache.nested(g).map(|n| n.full), Some(None));
+        // the working size no larger than the canvas: the processor's to make smaller, not carried
+        cache.update(&p.scenes[0], 1, 64, &FileIds::default());
+        assert!(cache.nested(g).is_none());
+        assert!(cache.get(g).is_some_and(|r| !r.is_undrawn()));
+        // nor under an effect the GPU doesn't run
+        let stroke = red_stroke(&mut p);
+        p.scenes[0].layers[0].effects.push(stroke);
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        assert!(cache.nested(g).is_none());
+        assert_eq!(cache.get(g).unwrap().pixel(9, 11), [255, 0, 0, 255]);
     }
 }

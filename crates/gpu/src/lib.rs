@@ -50,11 +50,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::effects::render::{self, FullWork};
 use tooncraft_engine::geom::{Affine, IRect};
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::nested::{Nested, tile_aligned};
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES};
-use tooncraft_engine::transform::mapped_bounds;
+use tooncraft_engine::transform::{mapped_bounds, snapped};
 
 pub use wgpu;
 
@@ -936,6 +937,27 @@ struct NestedTex {
     used: u64,
     /// Its pass's place among those of the render that made it.
     made: usize,
+    /// The box round what it paints, in its frame's pixels, once that was read back (for a group
+    /// worked on at full size that lays it).
+    painted: Option<IRect>,
+}
+
+/// A texture for a symbol frame's composite, `size` big.
+fn frame_texture(device: &wgpu::Device, size: (u32, u32)) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("symbol frame"),
+        size: extent(size.0, size.1),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: CANVAS_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 impl NestedTex {
@@ -1774,6 +1796,56 @@ impl Renderer {
         encoder.finish()
     }
 
+    /// The sizes group `n`, worked on at full size within `cap` pixels a side, goes through (see
+    /// `render::full_work`), from the box round what its pictures paint as the processor finds it:
+    /// each picture's painted box where its map puts it (a frame's read back from its composite:
+    /// see [`effects::EffectPasses::painted_box`]), within the canvas. None: nothing painted.
+    /// An error: not the GPU's to make (larger than its textures, or brought back otherwise).
+    fn full_work(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        n: &Nested,
+        cap: u32,
+        corners: &HashMap<u64, [f32; 2]>,
+    ) -> Result<Option<FullWork>, String> {
+        let renders = self.renders;
+        let mut bounds = IRect::EMPTY;
+        for part in n.items.iter().flat_map(Layered::leaves) {
+            let own = match part.nested.as_deref().filter(|inner| corners.contains_key(&inner.key)) {
+                None => part.pixels.content_bounds(),
+                Some(inner) => {
+                    let Some(t) = self.nested.get(&inner.key) else { return Err("a frame not made".into()) };
+                    match t.painted {
+                        Some(found) => found,
+                        None => {
+                            let size = (t.texture.width(), t.texture.height());
+                            let found = self.effects.painted_box((device, queue), encoder, &t.view, size, renders)?;
+                            let (x, y) = (inner.area.x0, inner.area.y0);
+                            let found = found
+                                .map_or(IRect::EMPTY, |[x0, y0, x1, y1]| IRect::new(x0 + x, y0 + y, x1 + x, y1 + y));
+                            if let Some(t) = self.nested.get_mut(&inner.key) {
+                                t.painted = Some(found);
+                            }
+                            found
+                        }
+                    }
+                }
+            };
+            bounds = bounds.union(mapped_bounds(part.matrix, own));
+        }
+        let bounds = bounds.intersect(IRect::from_size(n.size.0, n.size.1));
+        if bounds.is_empty() {
+            return Ok(None);
+        }
+        let most = device.limits().max_texture_dimension_2d;
+        match render::full_work(bounds, cap, n.size) {
+            Some(work) if work.drawn.0.max(work.drawn.1) <= most => Ok(Some(work)),
+            _ => Err("not worked on at full size here".into()),
+        }
+    }
+
     /// Composites the symbol frames `frame`'s layers show (see [`FrameLayer::nested`]) not kept
     /// from before, each in a texture of its own over its area, those inside a frame before it,
     /// with the processor's sums (see [`Exact`]), within the budgets (see the module); the others
@@ -1836,11 +1908,36 @@ impl Renderer {
             self.nested_params = params_buffer(device, self.nested_capacity);
         }
         let mut params: Vec<LayerParams> = Vec::new();
+        // (the parameters of frames not drawn after all)
+        let mut skipped = 0u64;
         // drawn in order (a frame's own frames before it), each pass's pictures sent just before it:
         // past the layer budget the pictures of the passes before go first, past the frames' budget
         // the frames laid in all their holders (what is drawn so far sent to the GPU first, so that
         // what goes is let go)
         for (i, n) in todo.iter().enumerate() {
+            // a group worked on at full size: the sizes it goes through, from the box round what
+            // its pictures paint; drawn that large, its effects run there and averaged back
+            let full = match n.full.map(|cap| self.full_work(device, queue, encoder, n, cap, &corners)) {
+                None => None,
+                Some(Ok(Some(work))) => Some(work),
+                Some(found) => {
+                    skipped += (usize::from(n.paper.is_some()) + param_count(&n.items)) as u64;
+                    match found {
+                        // nothing painted: a clear picture
+                        Ok(_) => {
+                            let (texture, view) =
+                                frame_texture(device, (n.area.width().max(1), n.area.height().max(1)));
+                            let painted = Some(IRect::EMPTY);
+                            self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i, painted });
+                        }
+                        // not the GPU's to make: its layer shows its picture
+                        Err(_) => {
+                            corners.remove(&n.key);
+                        }
+                    }
+                    continue;
+                }
+            };
             let items: Vec<FrameItem<'_>> = n
                 .items
                 .iter()
@@ -1850,7 +1947,11 @@ impl Renderer {
                         pixels: &p.pixels,
                         opacity: p.opacity,
                         tint: None,
-                        transform: [p.matrix.a, p.matrix.b, p.matrix.c, p.matrix.d, p.matrix.e, p.matrix.f],
+                        transform: {
+                            // (drawn at full size: placed as the processor places it there)
+                            let m = full.map_or(p.matrix, |work| snapped(p.matrix.then(work.to)));
+                            [m.a, m.b, m.c, m.d, m.e, m.f]
+                        },
                         nearest: false,
                         blend: p.blend,
                         nested: p.nested.as_ref(),
@@ -1883,7 +1984,10 @@ impl Renderer {
             }
             self.note_peak();
             let first = params.len();
-            let area = [n.area.x0 as f32, n.area.y0 as f32, n.size.0 as f32, n.size.1 as f32];
+            let area = match full {
+                Some(work) => [0.0, 0.0, work.drawn.0 as f32, work.drawn.1 as f32],
+                None => [n.area.x0 as f32, n.area.y0 as f32, n.size.0 as f32, n.size.1 as f32],
+            };
             let paper = n.paper.map(|[r, g, b, _]| {
                 let (back, back_move) = back_params(UNMOVED, false);
                 let tint = [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0];
@@ -1897,30 +2001,33 @@ impl Renderer {
             };
             write_params(queue, &self.nested_params, first, params.get(first..).unwrap_or_default());
             let size = (n.area.width().max(1), n.area.height().max(1));
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("symbol frame"),
-                size: extent(size.0, size.1),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: CANVAS_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i });
+            let (texture, view) = frame_texture(device, size);
+            self.nested.insert(n.key, NestedTex { texture, view, used: renders, made: i, painted: None });
             // (one set of scratch textures for every frame's pass, as large as the largest)
-            self.nested_pass.ready_within(device, &planned, size);
+            self.nested_pass.ready_within(device, &planned, full.map_or(size, |work| work.drawn));
             self.nested_pass.used = renders;
+            if let Some(work) = full {
+                self.effects.full_target(device, work.drawn);
+            }
             if let Some(tex) = self.nested.get(&n.key) {
                 let pass = &self.nested_pass;
                 let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
-                let target = Target::whole(&tex.texture, &tex.view);
-                self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
-                // the effects it carries, over what it lays
-                self.effects.run(device, queue, encoder, (&tex.texture, &tex.view), &n.effects, renders);
+                match full {
+                    None => {
+                        let target = Target::whole(&tex.texture, &tex.view);
+                        self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+                        // the effects it carries, over what it lays
+                        self.effects.run(device, queue, encoder, (&tex.texture, &tex.view), &n.effects, renders);
+                    }
+                    Some(work) => {
+                        if let Some((texture, view)) = self.effects.full() {
+                            let target = Target { texture, view, size: work.drawn };
+                            self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+                        }
+                        let into = (&tex.view, (n.area.x0, n.area.y0));
+                        self.effects.run_full((device, queue), encoder, &work, &n.effects, into, renders);
+                    }
+                }
             }
             self.note_nested_peak();
             // frames no pass after this lays and the canvas doesn't show, kept within the budget
@@ -1931,7 +2038,7 @@ impl Renderer {
                 self.let_frames_go(spare_bytes, spare);
             }
         }
-        debug_assert_eq!(params.len() as u64, count);
+        debug_assert_eq!(params.len() as u64 + skipped, count);
         self.evict_nested();
         (corners, true)
     }

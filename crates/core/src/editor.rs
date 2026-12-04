@@ -5536,8 +5536,9 @@ impl Editor {
         // a group (of layers or of rows) with effects: their picture, on the canvas as it is
         let effected = |id, opacity, blend| {
             let pixels = self.effects.get(id)?;
+            // (under effects the GPU runs, its frame carrying them: their picture is never read)
             Some(vec![Layered::One(FrameLayer {
-                nested: None,
+                nested: self.effects.nested(id),
                 id,
                 pixels,
                 opacity,
@@ -5565,7 +5566,7 @@ impl Editor {
                 }
                 if let Some(shown) = self.effects.get(row.id) {
                     items.push(Layered::One(FrameLayer {
-                        nested: None,
+                        nested: self.effects.nested(row.id),
                         id: row.id,
                         pixels: shown,
                         opacity: row.opacity,

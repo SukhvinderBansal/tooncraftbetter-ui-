@@ -1467,4 +1467,46 @@ mod tests {
         assert_eq!(at(&hidden, 40, 32, 32)[3], 0);
         assert_eq!(at(&hidden, 40, 15, 15), [128, 128, 128, 128]);
     }
+
+    /// A path layer filled with a gradient, moved, flipped and scaled by its transform, shows the
+    /// gradient across its shape where the shape is drawn (white in its middle out to blue at its
+    /// rim), whatever the export draws it again at.
+    #[test]
+    fn a_moved_path_layers_gradient_goes_with_its_shape() {
+        use crate::geom::Vec2;
+        use crate::vector::Paint;
+        use crate::vector::path_layer::PathArt;
+        let (w, h) = (200u32, 120u32);
+        let mut p = Project::new("t", w, h, 24);
+        // a 40 × 40 square at (0, 0): white round its middle, blue 20 out (its sides' middles)
+        let fill = serde_json::json!({"g": {"v": 1, "t": 1, "s": [20, 20], "e": [20, 40], "g": {"v": 1, "c": [
+            {"v": 1, "c": {"r": 1, "g": 1, "b": 1, "a": 1}, "l": 0},
+            {"v": 1, "c": {"r": 0, "g": 0, "b": 1, "a": 1}, "l": 1}]}}});
+        let outline = vec![Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 40.0), Vec2::new(0.0, 40.0)];
+        let shape = VectorShape { fill: Paint::read(Some(&fill)), ..VectorShape::filled(&[outline], Rgba::BLACK) };
+        let mut layer = p.new_path_layer("square", PathArt { shape, ..PathArt::default() });
+        // its middle to (130, 60), flipped and twice the size: it covers 90..170 × 20..100
+        layer.transform = Transform {
+            position: Vec2::new(130.0, 60.0),
+            scale: Vec2::new(-2.0, 2.0),
+            pivot: Some(Vec2::new(20.0, 20.0)),
+            auto_pivot: false,
+            ..Transform::default()
+        };
+        let row = p.new_animation_layer("row");
+        let clip = &mut p.scenes[0];
+        clip.layers.insert(0, row);
+        clip.layers[0].drawings[0].layers = vec![layer];
+        clip.background_visible = false;
+        let f = frame(clip, &FileIds::default(), 1, (w, h), w, h, Resampling::Standard, 2048);
+        // white at the shape's middle, blue at its sides' middles, blue-white halfway between
+        let middle = at(&f, w, 130, 60);
+        assert!(middle.iter().all(|&v| v >= 250), "{middle:?}");
+        for (x, y) in [(91, 60), (168, 60), (130, 21), (130, 98)] {
+            let [r, g, b, a] = at(&f, w, x, y);
+            assert!(r <= 20 && g <= 20 && b >= 240 && a == 255, "({x}, {y}): {:?}", [r, g, b, a]);
+        }
+        let [r, _, b, _] = at(&f, w, 110, 60);
+        assert!((115..=140).contains(&r) && b >= 250, "{:?}", at(&f, w, 110, 60));
+    }
 }

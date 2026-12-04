@@ -126,11 +126,6 @@ fn canvas(l: &DrawingLayer) -> (u32, u32) {
     (l.pixels.width(), l.pixels.height())
 }
 
-/// `items` laid together on a clear canvas `w` × `h`, each picture where its map puts it.
-fn laid_out(items: &[Layered<Shown<'_>>], size: (u32, u32)) -> Raster {
-    laid_out_at(items, Affine::IDENTITY, size)
-}
-
 /// `items` laid together on a clear canvas `w` × `h`, each picture where its map and then `to` put
 /// it: shapes and text drawn again there (when `to` moves or scales them) rather than their
 /// pictures stretched.
@@ -153,22 +148,22 @@ fn laid_out_at(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> 
     together
 }
 
-/// The box round what `items` show on a canvas `w` × `h`.
-fn items_bounds(items: &[Layered<Shown<'_>>], (w, h): (u32, u32)) -> IRect {
-    fn walk(items: &[Layered<Shown<'_>>], out: &mut IRect) {
+/// The box round what `items` show on a picture `w` × `h`, each where its map and then `to` put it.
+fn items_bounds(items: &[Layered<Shown<'_>>], to: Affine, (w, h): (u32, u32)) -> IRect {
+    fn walk(items: &[Layered<Shown<'_>>], to: Affine, out: &mut IRect) {
         for item in items {
             match item {
-                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(*m, r.content_bounds())),
+                Layered::One((r, _, m, _, _)) => *out = out.union(mapped_bounds(m.then(to), r.content_bounds())),
                 Layered::Masked { base, members, .. } => {
-                    walk(base, out);
-                    walk(members, out);
+                    walk(base, to, out);
+                    walk(members, to, out);
                 }
-                Layered::Group { items, .. } => walk(items, out),
+                Layered::Group { items, .. } => walk(items, to, out),
             }
         }
     }
     let mut out = IRect::EMPTY;
-    walk(items, &mut out);
+    walk(items, to, &mut out);
     out.intersect(IRect::from_size(w, h))
 }
 
@@ -179,14 +174,68 @@ enum Laid {
     Plain(Raster),
 }
 
-/// What `items` (on a canvas `size`) give the effects to run over: drawn at the quality's full size
-/// when `full` asks (and they show something), else laid out as they show.
-fn laid_for(items: &[Layered<Shown<'_>>], size: (u32, u32), cap: u32, full: bool) -> Laid {
-    if full && let Some(p) = FullPicture::draw(items_bounds(items, size), cap, |m, w, h| laid_out_at(items, m, (w, h)))
-    {
+/// What `items` give the effects to run over, each where its map and then `to` put it on a picture
+/// `size` big: drawn at the quality's full size when `full` asks (and they show something), else
+/// laid out as they show.
+fn laid_for(items: &[Layered<Shown<'_>>], to: Affine, size: (u32, u32), cap: u32, full: bool) -> Laid {
+    let bounds = items_bounds(items, to, size);
+    if full && let Some(p) = FullPicture::draw(bounds, cap, |m, w, h| laid_out_at(items, to.then(m), (w, h))) {
         return Laid::Full(p);
     }
-    Laid::Plain(laid_out(items, size))
+    Laid::Plain(laid_out_at(items, to, size))
+}
+
+/// Where a group's effects work when its own space isn't the canvas's (the group, or a group round
+/// it, turned, flipped or scaled): what it holds laid in its own space on a picture `size` big over
+/// the box round what of it the canvas shows, grown by that box's longer side each way (room for
+/// its effects to spread or carry it) as far as the canvas reaches; `to` maps the canvas onto that
+/// picture, `back` the picture onto the canvas.
+#[derive(Clone, Copy, Debug)]
+struct OwnSpace {
+    to: Affine,
+    back: Affine,
+    size: (u32, u32),
+}
+
+impl OwnSpace {
+    /// The own space of a group whose space maps onto the canvas by `space`, holding `items` (laid
+    /// out on the canvas `size`): none while `space` only moves (effects work alike there), when it
+    /// can't be undone, or when what it holds shows nothing.
+    fn of(space: Affine, items: &[Layered<Shown<'_>>], size: (u32, u32)) -> Option<OwnSpace> {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        if close(space.a, 1.0) && close(space.b, 0.0) && close(space.c, 0.0) && close(space.d, 1.0) {
+            return None;
+        }
+        let inv = space.inverse().filter(|m| m.is_finite())?;
+        let held = mapped_bounds(inv, items_bounds(items, Affine::IDENTITY, size));
+        if held.is_empty() {
+            return None;
+        }
+        let grow = i32::try_from(held.width().max(held.height())).unwrap_or(i32::MAX / 4).min(1 << 24);
+        let room = IRect::new(held.x0 - grow, held.y0 - grow, held.x1 + grow, held.y1 + grow);
+        let shown = room.intersect(mapped_bounds(inv, IRect::from_size(size.0, size.1)));
+        let pixels = u64::from(shown.width()) * u64::from(shown.height());
+        if shown.is_empty() || pixels > crate::raster::MOST_CONTENT_PIXELS {
+            return None;
+        }
+        let corner = crate::geom::Vec2::new(shown.x0 as f32, shown.y0 as f32);
+        Some(OwnSpace {
+            to: inv.then(Affine::translate(corner * -1.0)),
+            back: Affine::translate(corner).then(space),
+            size: (shown.width(), shown.height()),
+        })
+    }
+
+    /// Where what it holds is laid (`to`) and on how big a picture: its own space when it has one,
+    /// else the canvas `size`.
+    fn laying(own: Option<&OwnSpace>, size: (u32, u32)) -> (Affine, (u32, u32)) {
+        own.map_or((Affine::IDENTITY, size), |o| (o.to, o.size))
+    }
+
+    /// What a [`Key`] holds of it.
+    fn source(own: Option<&OwnSpace>) -> Option<Source> {
+        own.map(|o| (vec![u64::from(o.size.0), u64::from(o.size.1)], 0, bits(o.to), Default::default()))
+    }
 }
 
 /// What a picture at full size was drawn from: the pictures under it (as a [`Key`]'s), the working
@@ -559,23 +608,32 @@ impl EffectCache {
     }
 
     /// Keeps `id`'s picture of `key`'s effects run over `laid` (what it holds laid together; none:
-    /// its picture at full size kept from before), on a canvas `size`.
-    fn keep_group(&mut self, id: Id, key: Key, laid: Option<Laid>, size: (u32, u32)) {
+    /// its picture at full size kept from before), on a canvas `size`: run in its own space `own`
+    /// when it has one (`laid` laid there), the result placed back on the canvas.
+    fn keep_group(&mut self, id: Id, key: Key, laid: Option<Laid>, size: (u32, u32), own: Option<OwnSpace>) {
+        let (work, linear) = match own {
+            Some(o) => (o.size, [o.back.a, o.back.b, o.back.c, o.back.d]),
+            None => (size, IDENTITY),
+        };
         let made = match laid {
             Some(Laid::Plain(together)) => {
                 self.full.remove(&id);
-                render::apply(&together, &key.effects, key.cap, IDENTITY).or(Some(together))
+                render::apply(&together, &key.effects, key.cap, linear).or(Some(together))
             }
             Some(Laid::Full(p)) => {
                 #[cfg(test)]
                 {
                     self.draws += 1;
                 }
-                let made = p.apply(size, &key.effects, key.cap, IDENTITY);
+                let made = p.apply(work, &key.effects, key.cap, linear);
                 self.full.insert(id, (full_key(&key), p));
                 Some(made)
             }
-            None => self.full.get(&id).map(|(_, p)| p.apply(size, &key.effects, key.cap, IDENTITY)),
+            None => self.full.get(&id).map(|(_, p)| p.apply(work, &key.effects, key.cap, linear)),
+        };
+        let made = match own {
+            Some(o) => made.map(|m| place(&m, o.back, size.0, size.1, false)),
+            None => made,
         };
         self.entries.insert(id, (key, made));
     }
@@ -606,12 +664,16 @@ impl EffectCache {
             return;
         };
         live.insert(group.id);
-        let key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
+        // its effects work in its own space (its transform and the groups' round it place them)
+        let own = OwnSpace::of(group.group_matrix_in(time, true), &self.rows_shown(clip, frame, inside.clone()), size);
+        let mut key = group_key(&self.rows_shown(clip, frame, inside.clone()), effects, cap);
+        key.sources.extend(OwnSpace::source(own.as_ref()));
         if !self.have(group.id, &key) {
             let full = render::needs_full_size(&key.effects);
+            let (to, at) = OwnSpace::laying(own.as_ref(), size);
             let laid = (!self.full_from(group.id, &key))
-                .then(|| laid_for(&self.rows_shown(clip, frame, inside), size, cap, full));
-            self.keep_group(group.id, key, laid, size);
+                .then(|| laid_for(&self.rows_shown(clip, frame, inside), to, at, cap, full));
+            self.keep_group(group.id, key, laid, size, own);
         }
     }
 
@@ -774,12 +836,17 @@ impl EffectCache {
             }
             live.insert(g.id);
             let inside = i + 1..block_end(&d.layers, i);
-            let key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
+            // its effects work in its own space (its transform and the groups round it place them)
+            let space = self.world(row, g, time, local, fps, true);
+            let own = OwnSpace::of(space, &self.layers_shown(row, d, (time, fps), inside.clone()), size);
+            let mut key = group_key(&self.layers_shown(row, d, (time, fps), inside.clone()), effects, cap);
+            key.sources.extend(OwnSpace::source(own.as_ref()));
             if !self.have(g.id, &key) {
                 let full = render::needs_full_size(&key.effects);
+                let (to, at) = OwnSpace::laying(own.as_ref(), size);
                 let laid = (!self.full_from(g.id, &key))
-                    .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), size, cap, full));
-                self.keep_group(g.id, key, laid, size);
+                    .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), to, at, cap, full));
+                self.keep_group(g.id, key, laid, size, own);
             }
         }
         let effects = self.row_effects(scene, r, d, time);
@@ -814,9 +881,10 @@ impl EffectCache {
         // a row's drawing's layers worked on at the quality's full size under a bending effect, a
         // pixelate or a halftone
         let full = render::needs_full_size(&key.effects);
-        let laid = (!self.full_from(row.id, &key))
-            .then(|| laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), size, cap, full));
-        self.keep_group(row.id, key, laid, size);
+        let laid = (!self.full_from(row.id, &key)).then(|| {
+            laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), Affine::IDENTITY, size, cap, full)
+        });
+        self.keep_group(row.id, key, laid, size, None);
     }
 }
 
@@ -1138,5 +1206,62 @@ mod tests {
         clip.layers[0].drawings[0].layers[0].visible = false;
         cache.update(clip, 1, 2048, &FileIds::default());
         assert!(cache.get(g).is_none());
+    }
+
+    /// A group's effects work in its own space: a perspective on a group flipped (by its own
+    /// transform, or by a group round it) leans what it holds the way the group's own picture
+    /// leans, flipped with it on the canvas.
+    #[test]
+    fn a_flipped_groups_perspective_leans_the_way_its_own_space_does() {
+        use crate::geom::Vec2;
+        use crate::transform::Transform;
+        // a bar 10 wide (60..70 × 20..80 in the group's own space), its top carried a box's width
+        // to the right there; the group flipped about x = 50, so on the canvas the bar stands at
+        // 30..40 and its top leans left, to 20..30
+        let flip = Transform {
+            position: Vec2::new(50.0, 50.0),
+            scale: Vec2::new(-1.0, 1.0),
+            pivot: Some(Vec2::new(50.0, 50.0)),
+            auto_pivot: false,
+            ..Transform::default()
+        };
+        let lean = |p: &mut Project| {
+            let mut e = Effect::new(p.new_id(), effects::PERSPECTIVE);
+            let right = Vec2::new(1.0, 0.0);
+            e.kind = EffectKind::Perspective(crate::distort::Perspective {
+                offsets: [right, right, Vec2::ZERO, Vec2::ZERO],
+            });
+            e
+        };
+        for outer in [false, true] {
+            let mut p = Project::new("t", 100, 100, 24);
+            let mut g = p.new_layer_group("G");
+            g.effects.push(lean(&mut p));
+            let mut bar = p.new_drawing_layer("Bar");
+            bar.pixels.paste(60, 20, 10, 60, &[255; 2400]);
+            bar.depth = 1;
+            let mut layers = vec![g, bar];
+            if outer {
+                // flipped by a group round it instead
+                let mut round = p.new_layer_group("Round");
+                round.transform = flip;
+                layers.iter_mut().for_each(|l| l.depth += 1);
+                layers.insert(0, round);
+            } else {
+                layers[0].transform = flip;
+            }
+            let clip = &mut p.scenes[0];
+            let d = &mut clip.layers[0].drawings[0];
+            d.layers = layers;
+            d.settle_groups();
+            let g = d.layers[usize::from(outer)].id;
+            let mut cache = EffectCache::default();
+            cache.update(clip, 1, 2048, &FileIds::default());
+            let shown = cache.get(g).unwrap();
+            let ink = |x: u32, y: u32| shown.pixel(x, y)[3] > 128;
+            // the foot where the bar stands, the top leaning left
+            assert!(ink(35, 78) && !ink(25, 78), "outer {outer}: the foot");
+            assert!(ink(25, 22) && !ink(35, 22) && !ink(45, 22), "outer {outer}: the top");
+        }
     }
 }

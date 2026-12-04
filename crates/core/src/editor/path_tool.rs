@@ -480,7 +480,8 @@ impl Editor {
     /// selection tool's (the selected points full size, the others smaller and dimmed); the
     /// transform tool's while it edits the selected points (those alone, smaller).
     pub fn path_gizmo(&self) -> Option<PointGizmo> {
-        if self.playing() {
+        // (the gradient tool standing in shows only its own handles)
+        if self.playing() || self.gradient_tool_on() {
             return None;
         }
         let editing = match self.tool {

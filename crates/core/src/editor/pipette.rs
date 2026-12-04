@@ -136,7 +136,7 @@ impl Editor {
     /// Whether a long press may take the pipette up now (the press under way holds none of the
     /// tool's handles, and Liquify isn't in use).
     pub fn long_press_allowed(&self) -> bool {
-        if self.guide_pressing() {
+        if self.guide_pressing() || self.gradient_pressed() {
             return false;
         }
         match self.tool {

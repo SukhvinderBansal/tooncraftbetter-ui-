@@ -81,6 +81,12 @@ impl Session {
         self.edit(|e| e.gradient_cancel());
     }
 
+    /// While the picker floats the canvas takes the presses round it and hands the gizmo's to it:
+    /// the stop whose Delete such a tap made due (the selected middle handle tapped), taken.
+    pub fn take_gradient_delete(&self) -> Option<u32> {
+        self.edit(|e| e.take_gradient_delete())
+    }
+
     /// The stops a swatch shows for a gradient (`front`: the front swatch, else the back one),
     /// drawn evenly spaced with their alpha; none for a plain colour.
     pub fn well_gradient(&self, front: bool) -> Vec<GradientStopView> {

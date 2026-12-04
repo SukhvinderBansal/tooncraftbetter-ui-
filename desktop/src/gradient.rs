@@ -329,10 +329,19 @@ pub fn stop_menu(ui: &mut Ui, session: &Session, st: &mut GradientUi) {
 
 /// The canvas gizmo while the popover (`card`) is open: drawn under the popover, presses on it
 /// outside the card followed for the core. True while it holds a press (the popover stays).
+/// Floating, the canvas round the panel takes the presses and the core hands the gizmo's to it;
+/// a tap there on the selected middle handle brings its Delete here.
 pub fn gizmo(ui: &mut Ui, session: &Session, st: &mut GradientUi, card: Rect) -> bool {
     let (pressed, down, at) =
         ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
-    if pressed
+    if session.colour_panel_floating() {
+        st.gizmo_held = false;
+        if let Some(i) = session.take_gradient_delete()
+            && let Some(h) = session.gradient_gizmo().and_then(|g| g.handles.get(i as usize).copied())
+        {
+            st.menu = Some((i, pos2(h.x, h.y - gradient_looks().gizmo_handle / 2.0)));
+        }
+    } else if pressed
         && st.menu.is_none()
         && let Some(p) = at.filter(|p| !card.contains(*p))
         && session.gradient_press(p.x, p.y)

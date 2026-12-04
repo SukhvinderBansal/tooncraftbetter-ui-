@@ -2739,6 +2739,12 @@ impl Editor {
         let quality = quality.min(tooncraft_engine::effects::render::QUALITY_CAPS.len() - 1);
         if quality != self.effect_quality {
             self.effect_quality = quality;
+            // the effects inside symbols follow it: their frames kept were made at the quality
+            // before, and are made again
+            let cap = tooncraft_engine::effects::render::cap(quality);
+            self.symbol_pictures.set_effect_cap(cap);
+            self.set_context_effect_cap(cap);
+            self.forget_symbol_pictures();
             self.changed();
         }
     }

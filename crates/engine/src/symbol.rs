@@ -414,6 +414,9 @@ pub struct SymbolPictures {
     /// picture kept rather than one made again (see [`SymbolPictures::effects_of`]). Kept while a
     /// frame of the clip is kept.
     effects: HashMap<Id, EffectCache>,
+    /// The longest side effects inside clips are worked on within (see
+    /// [`SymbolPictures::set_effect_cap`]); none: the default quality's.
+    effect_cap: Option<u32>,
 }
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
@@ -429,14 +432,15 @@ struct KeptLayout {
 }
 
 /// What a symbol layer's picture given with its layout is drawn from when something reads it: the
-/// project's symbol clips (shared with it as they were), the file's ids, the videos, and the open
-/// symbol's stand-in.
+/// project's symbol clips (shared with it as they were), the file's ids, the videos, the open
+/// symbol's stand-in, and the size effects inside clips are worked on within.
 #[derive(Debug)]
 struct Sources {
     symbols: crate::project::Symbols,
     ids: FileIds,
     videos: Vec<crate::video::Video>,
     open: Option<Symbol>,
+    effect_cap: u32,
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
@@ -727,6 +731,22 @@ impl SymbolPictures {
         self.ready.clear();
         self.drawn.clear();
         self.owed.clear();
+    }
+
+    /// The longest side the effects inside clips are worked on within: the default quality's
+    /// unless another was set (see [`SymbolPictures::set_effect_cap`]).
+    pub fn effect_cap(&self) -> u32 {
+        self.effect_cap.unwrap_or_else(|| crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY))
+    }
+
+    /// The effects inside clips are worked on within `cap` pixels a side from now on (the effect
+    /// quality the canvas's own effects follow). Every picture kept was made at the size before:
+    /// forgotten when it changes.
+    pub fn set_effect_cap(&mut self, cap: u32) {
+        if cap != self.effect_cap() {
+            self.forget();
+        }
+        self.effect_cap = Some(cap);
     }
 
     /// Clip `clip`'s effects' pictures as its frame laid out or drawn last left them (none yet:
@@ -1492,7 +1512,7 @@ fn laid_frame(
     chain.push(s.clip.id);
     show_in(symbols, &mut clip, frame, canvas, pictures, chain);
     chain.pop();
-    let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+    let cap = pictures.effect_cap();
     // its effects' pictures: those its frame laid out last made kept where nothing changed
     let mut fx = pictures.effects_of(s.clip.id);
     fx.update(&clip, frame, cap, &pictures.ids);
@@ -1533,6 +1553,7 @@ impl Sources {
             videos: self.videos.clone(),
             wait: true,
             open: self.open.clone(),
+            effect_cap: Some(self.effect_cap),
             ..SymbolPictures::default()
         };
         let found = match self.open.as_ref() {
@@ -1636,7 +1657,7 @@ fn clip_frame(
     crate::unpack::unpack_now(packed);
     let pending = pictures.pending;
     pictures.pending |= was;
-    let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+    let cap = pictures.effect_cap();
     let mut fx = pictures.effects_of(s.clip.id);
     let r = render::frame_picture_with(&clip, &mut fx, &pictures.ids, frame, canvas, w, h, cap);
     pictures.keep_effects(s.clip.id, fx);
@@ -1797,7 +1818,7 @@ impl Project {
         let was_pending = std::mem::replace(&mut pictures.pending, false);
         // (what the pictures given with the layouts are drawn from, the open clip standing in)
         if pictures.gpu {
-            pictures.sources = Some(self.sources(pictures.open.clone()));
+            pictures.sources = Some(self.sources(pictures.open.clone(), pictures.effect_cap()));
         }
         for (clip, at) in owed {
             let found = match pictures.open.as_ref() {
@@ -1838,14 +1859,20 @@ impl Project {
             pictures.ready.clear();
             pictures.drawn.clear();
             pictures.given = false;
-            pictures.sources = pictures.gpu.then(|| self.sources(None));
+            pictures.sources = pictures.gpu.then(|| self.sources(None, pictures.effect_cap()));
         }
     }
 
     /// What pictures given with layouts are drawn from (see [`Sources`]), the open symbol clip
-    /// standing in as `open`.
-    fn sources(&self, open: Option<Symbol>) -> Arc<Sources> {
-        Arc::new(Sources { symbols: self.symbols.clone(), ids: self.file.clone(), videos: self.videos.clone(), open })
+    /// standing in as `open`, effects inside clips worked on within `effect_cap` pixels a side.
+    fn sources(&self, open: Option<Symbol>, effect_cap: u32) -> Arc<Sources> {
+        Arc::new(Sources {
+            symbols: self.symbols.clone(),
+            ids: self.file.clone(),
+            videos: self.videos.clone(),
+            open,
+            effect_cap,
+        })
     }
 
     /// Symbol clip `id` (open), a copy of it with its symbol layers given their pictures at
@@ -1859,7 +1886,7 @@ impl Project {
         // (the frames of it and of the clips holding it show it otherwise inside it)
         pictures.fresh_for = with_holders(&self.symbols, &HashSet::from([id]));
         if pictures.gpu && !pictures.only_kept {
-            pictures.sources = Some(self.sources(pictures.open.clone()));
+            pictures.sources = Some(self.sources(pictures.open.clone(), pictures.effect_cap()));
         }
         show_symbols(&self.symbols, &mut clip, frame, canvas, pictures);
         pictures.open = None;
@@ -2819,6 +2846,64 @@ mod tests {
             // the clip changed: its effects' pictures go with its frames
             pictures.forget_clips(&HashSet::from([clip]));
             assert!(pictures.effects.is_empty());
+        }
+    }
+
+    /// The effects inside clips are worked on within the size the pictures are given (the effect
+    /// quality), laid out for the GPU, drawn on the processor and drawn when a laid-out frame's
+    /// picture is read; the default quality's until one is given. Giving another forgets the
+    /// frames kept (made at the size before); the same again keeps them.
+    #[test]
+    fn a_clips_effects_are_worked_on_within_the_quality_given() {
+        // a clip 700 pixels wide: a layer striped a pixel wide under an Adjustments effect, which
+        // a working size of 512 blends (the picture made smaller and brought back)
+        let mut p = Project::new("q", 700, 64, 24);
+        let mut row = p.new_animation_layer("Row");
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels = Raster::new(700, 64);
+        for x in (0..700).step_by(2) {
+            d.layers[0].pixels.paste(x, 0, 1, 64, &[200, 40, 10, 255].repeat(64));
+        }
+        let mut turned = crate::effects::Effect::new(p.new_id(), crate::effects::ADJUSTMENTS);
+        turned.kind =
+            crate::effects::EffectKind::Adjustments { hue: 0.3, saturation: 0.0, brightness: 0.0, contrast: 0.0 };
+        let kinds = vec![turned.kind.clone()];
+        d.layers[0].effects.push(turned);
+        let own = d.layers[0].pixels.clone();
+        row.drawings = vec![d];
+        let clip = p.new_symbol("Clip", (700, 64), 24, vec![row]);
+        p.scenes[0].layers[0].drawings[0].layers = vec![p.new_symbol_layer("Shown", clip, Vec2::ZERO)];
+        let all = IRect::new(0, 0, 700, 64);
+        let at =
+            |cap: u32| crate::effects::render::apply(&own, &kinds, cap, [1.0, 0.0, 0.0, 1.0]).unwrap().read_rect(all);
+        let default = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+        assert_ne!(at(512), at(default));
+        for gpu in [true, false] {
+            let mut pictures = SymbolPictures { gpu, ..SymbolPictures::of(&p.file) };
+            assert_eq!(pictures.effect_cap(), default);
+            let shown = |pictures: &mut SymbolPictures| {
+                let mut q = p.clone();
+                q.show_symbols(0, None, 1, pictures);
+                let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+                // (laid out: the picture its layout lays, then the one drawn when read)
+                let laid = l.symbol.as_ref().and_then(|u| u.nested.clone());
+                let part =
+                    laid.map(|n| n.items.iter().flat_map(|i| i.leaves()).map(|p| p.pixels.read_rect(all)).collect());
+                (part, l.pixels.read_rect(all))
+            };
+            let (part, drawn): (Option<Vec<Vec<u8>>>, _) = shown(&mut pictures);
+            assert_eq!(drawn, at(default), "gpu {gpu}");
+            assert!(part.is_none_or(|p| p == vec![at(default)]));
+            let kept = pictures.frames_kept().0 + pictures.laid_kept().0;
+            assert_eq!(kept, 1);
+            // the same size given: nothing forgotten
+            pictures.set_effect_cap(default);
+            assert_eq!(pictures.frames_kept().0 + pictures.laid_kept().0, 1);
+            pictures.set_effect_cap(512);
+            assert_eq!((pictures.effect_cap(), pictures.frames_kept().0 + pictures.laid_kept().0), (512, 0));
+            let (part, drawn) = shown(&mut pictures);
+            assert_eq!(drawn, at(512), "gpu {gpu}");
+            assert!(part.is_none_or(|p| p == vec![at(512)]));
         }
     }
 

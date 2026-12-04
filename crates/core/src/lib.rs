@@ -1158,8 +1158,8 @@ pub(crate) struct Shared {
     last_frame: Mutex<FrameTimes>,
     /// Pointer moves that came while the session was held elsewhere (a frame being gathered),
     /// taken in by the next to hold it, in order (see [`take_moves`]): the interface's thread
-    /// never waits on a frame for a move.
-    moves: Mutex<Vec<PointerEvent>>,
+    /// never waits on a frame for a move. Each with when it came (the session's clock).
+    moves: Mutex<Vec<(PointerEvent, f64)>>,
     /// The system's latest guesses of where a pointer goes next, waiting with the moves to be
     /// taken in after them.
     predicted: Mutex<Option<Guesses>>,
@@ -1175,6 +1175,9 @@ pub(crate) struct Shared {
     pub(crate) touch_due_at: Mutex<Option<f64>>,
     /// The GPU the canvas last drew on: exports smooth their frames on it.
     pub(crate) export_gpu: Mutex<Option<export_frames::ExportGpu>>,
+    /// What the frames make of the stroke under way, for its line in the log (told of its samples
+    /// as they are taken in, of the frames as they are gathered and shown).
+    pub(crate) stroke_lag: Arc<Mutex<applog::stroke_lag::StrokeLag>>,
 }
 
 /// The system's guesses of where a pointer goes next: its id, kind and places (with pressures).
@@ -1193,6 +1196,8 @@ impl Shared {
     /// slow one goes in the log (see [`SlowFrames`]).
     pub(crate) fn frame_took(&self, g: &Gathered, drawn: std::time::Duration) {
         self.drawn_opens.store(g.opens, std::sync::atomic::Ordering::Release);
+        // (the stroke under way's samples it shows, and its time from gathering to shown)
+        self.stroke_lag.lock().shown(self.now(), g.began.elapsed());
         *self.last_frame.lock() = FrameTimes { held: g.took, worked: g.worked, drawn };
         let line = self.slow.lock().look(g.took, drawn, g);
         if let Some(line) = line {
@@ -1299,7 +1304,11 @@ impl Session {
         }
         let gathered = match gathered {
             Some((g, _)) => g,
-            None => gather(&mut self.shared.state.lock(), time),
+            None => {
+                let mut st = self.shared.state.lock();
+                self.shared.stroke_lag.lock().gathered();
+                gather(&mut st, time)
+            }
         };
         let started = Instant::now();
         let commands = paint(&gathered, renderer, device, queue, target, size);
@@ -1592,6 +1601,8 @@ pub(crate) struct Gathered {
     opens: u64,
     /// What it shows, for a slow frame's line in the log.
     about: applog::interface::CanvasAbout,
+    /// When gathering it began (its time to being shown is the stroke's frame time in the log).
+    pub(crate) began: Instant,
 }
 
 impl Gathered {
@@ -1609,8 +1620,9 @@ pub(crate) fn gather(st: &mut State, time: f32) -> Gathered {
     gather_frame(st, time, None).0
 }
 
-/// Pointer event `event` handled with the session held (`now`: the session's clock).
-fn pointer_held(shared: &Shared, st: &mut State, now: f64, event: PointerEvent) -> Option<TouchOutcome> {
+/// Pointer event `event` handled with the session held (`now`: the session's clock; it came at
+/// `arrived`, earlier when it waited to be taken in).
+fn pointer_held(shared: &Shared, st: &mut State, now: f64, arrived: f64, event: PointerEvent) -> Option<TouchOutcome> {
     st.editor.set_now(now);
     // the interface's clock may not be the session's: a held pointer's time is kept in its
     st.touches.time_offset = event.time - now;
@@ -1619,6 +1631,8 @@ fn pointer_held(shared: &Shared, st: &mut State, now: f64, event: PointerEvent) 
         st.transform_probe = st.pixel_layer_place();
     }
     let outcome = st.touches.handle(&mut st.editor, event);
+    // (a sample of the stroke under way: its wait to be shown watched, for the stroke's line)
+    shared.stroke_lag.lock().taken(event.id, arrived);
     let stroking = st.editor.stroking();
     st.cursor.follow(&event, stroking);
     // the first time the transform tool moves a pixel layer itself, its guide comes
@@ -1687,13 +1701,14 @@ pub(crate) fn take_moves(shared: &Shared, st: &mut State) {
         return;
     }
     let now = shared.now();
-    let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|e| Some((e.id, e.phase == Phase::Move))).collect();
+    shared.stroke_lag.lock().queued(moves.len());
+    let keys: Vec<Option<(u64, bool)>> = moves.iter().map(|(e, _)| Some((e.id, e.phase == Phase::Move))).collect();
     let budget = moves_budget(st);
     // the line's reach to the pen shown once, after the last of them and the guesses
     st.editor.moves_taking();
-    for (event, later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
+    for ((event, arrived), later) in moves.into_iter().zip(input_budget::later_moves(&keys)) {
         if !budget.skips(later) {
-            pointer_held(shared, st, now, event);
+            pointer_held(shared, st, now, arrived, event);
         }
     }
     // the guesses of where the pen goes next, after where it went
@@ -1732,10 +1747,13 @@ pub(crate) fn gather_away(shared: &Shared, time: f32, ok: impl Fn(&State) -> boo
         return None;
     }
     let revision = work.revision();
+    // (the stroke's samples taken in so far are the frame's)
+    shared.stroke_lag.lock().gathered();
     let (mut g, current) = gather_frame(&mut st, time, Some(work));
     st.drawn = if current { revision } else { revision.wrapping_sub(1) };
     g.took += taken;
     g.worked = worked;
+    g.began = started;
     // what the made pictures took the place of, let go of with the session let go
     let replaced = st.editor.take_let_go();
     drop(st);
@@ -1802,6 +1820,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         worked: std::time::Duration::ZERO,
         opens: st.opens,
         about: applog::interface::CanvasAbout::of(&st.editor),
+        began: started,
     };
     (g, current)
 }
@@ -1929,9 +1948,13 @@ impl Session {
         // the pictures' budget as the system says the memory is (the interface tells more after)
         let memory = MemoryFacts::read();
         tooncraft_engine::unpack::set_budget(memory.pictures_budget());
+        // the strokes' lines in the log end with what the frames made of them
+        let stroke_lag = Arc::new(Mutex::new(applog::stroke_lag::StrokeLag::default()));
+        let mut touches = touch::Touches::default();
+        touches.watch_lag(stroke_lag.clone());
         let state = State {
             editor: editor_within(project, &memory),
-            touches: touch::Touches::default(),
+            touches,
             window_size: (1, 1),
             reconfigure: true,
             stop: false,
@@ -1987,6 +2010,7 @@ impl Session {
                 painting: std::sync::atomic::AtomicBool::new(false),
                 touch_due_at: Mutex::new(None),
                 export_gpu: Mutex::new(None),
+                stroke_lag,
             }),
             #[cfg(target_os = "android")]
             thread: std::sync::Mutex::new(None),
@@ -2066,18 +2090,18 @@ impl Session {
         let now = self.shared.now();
         if event.phase == Phase::Move {
             let Some(mut st) = self.shared.state.try_lock() else {
-                self.shared.moves.lock().push(event);
+                self.shared.moves.lock().push((event, now));
                 return None;
             };
             return self.held(&mut st, |st| {
                 take_moves(&self.shared, st);
-                pointer_held(&self.shared, st, now, event)
+                pointer_held(&self.shared, st, now, now, event)
             });
         }
         self.with(|st| {
             // (after the moves before it, those waiting for the frame too)
             take_moves(&self.shared, st);
-            pointer_held(&self.shared, st, now, event)
+            pointer_held(&self.shared, st, now, now, event)
         })
     }
 
@@ -2105,7 +2129,7 @@ impl Session {
         // a stroke's: the canvas's thread takes them in with its next frame (or the pointer's next
         // event first), told now unless it is busy with one (it looks for them when it is done)
         if moves_wait_for_frames(&self.shared) {
-            self.shared.moves.lock().extend(events);
+            self.shared.moves.lock().extend(events.map(|e| (e, now)));
             if let Some(st) = self.shared.state.try_lock() {
                 self.shared.wake.notify_all();
                 drop(st);
@@ -2113,7 +2137,7 @@ impl Session {
             return;
         }
         let Some(mut st) = self.shared.state.try_lock() else {
-            self.shared.moves.lock().extend(events);
+            self.shared.moves.lock().extend(events.map(|e| (e, now)));
             return;
         };
         self.held(&mut st, |st| {
@@ -2122,7 +2146,7 @@ impl Session {
             let budget = moves_budget(st);
             for (k, event) in events.into_iter().enumerate() {
                 if !budget.skips(k < last) {
-                    pointer_held(&self.shared, st, now, event);
+                    pointer_held(&self.shared, st, now, now, event);
                 }
             }
         });

@@ -248,6 +248,8 @@ pub struct UiState {
     pub effect_text: Option<(tooncraft_core::editor::EffectControl, String)>,
     /// The rig's Bone Hierarchy page is pushed over the Properties panel.
     pub bone_hierarchy_page: bool,
+    /// How far the Bone Hierarchy page's bones are scrolled.
+    pub bone_hierarchy_scroll: f32,
     /// The rig's Bone Bindings page pushed over the Properties panel.
     pub bone_bindings_page: bool,
     /// The Transform card's field being typed into, with what is typed; the transform menu's card

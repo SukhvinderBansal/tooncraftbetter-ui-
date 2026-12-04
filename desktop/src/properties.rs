@@ -458,27 +458,39 @@ fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, pane
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let indent =
         |r: &tooncraft_core::editor::bone_cards::BoneHierarchyRow| chrome::list_indent(r.depth, deepest, panel.width());
+    // the bones scroll up and down once they don't all fit: under the wheel, or a press moved up
+    // or down before the hold lifts its row
+    let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
+    let content = rows.len() as f32 * chrome::PANEL_ROW;
+    let bones = tooncraft_core::LayerList::Bones;
+    let mut scroll = state.bone_hierarchy_scroll - crate::reorder::scrolled_by(ui, session, state, bones);
+    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    state.bone_hierarchy_scroll = scroll;
     let area = crate::reorder::ListArea {
-        list: tooncraft_core::LayerList::Bones,
-        origin: pos2(panel.left(), head.bottom()),
+        list: bones,
+        origin: pos2(panel.left(), list.top() - scroll),
         width: panel.width(),
-        visible: panel.bottom() - head.bottom(),
+        visible: list.height().max(0.0),
     };
     let view = area.view(ui, session);
     let row_at = |i: usize| {
         let top = area.top(view.as_ref(), i, i as f32 * chrome::PANEL_ROW);
         Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), chrome::PANEL_ROW))
     };
+    // (only what shows of a row takes a press)
     let rects: Vec<Option<Rect>> =
-        (0..rows.len()).map(|i| Some(row_at(i)).filter(|r| r.bottom() <= panel.bottom() + 0.5)).collect();
+        (0..rows.len()).map(|i| Some(row_at(i).intersect(list)).filter(|r| r.height() > 0.0)).collect();
     if let Some(i) = area.input(ui, session, state, &rects, &[])
         && let Some(r) = rows.get(i)
     {
         session.select_hierarchy_bone(r.bone);
     }
-    let p = ui.painter().with_clip_rect(Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max));
+    let p = ui.painter().with_clip_rect(list);
     for (i, r) in rows.iter().enumerate() {
-        let Some(rect) = rects.get(i).copied().flatten() else { continue };
+        let Some(rect) = rects.get(i).copied().flatten().map(|_| row_at(i)) else { continue };
         if view.as_ref().is_some_and(|v| v.riding.contains(&(i as u32))) {
             continue;
         }

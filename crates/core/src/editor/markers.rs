@@ -321,13 +321,16 @@ impl Editor {
     /// The picker's cell picture of marker `index` of the selected symbol layer's clip: the clip at
     /// the marker's first frame, cut to fill `width` × `height` pixels.
     pub fn marker_thumbnail(&self, index: u32, width: u32, height: u32) -> Option<crate::Thumbnail> {
+        let (clip, start) = self.marker_source(index)?;
+        marker_picture(&self.project, clip, start, width, height)
+    }
+
+    /// What marker `index`'s picker picture shows: the selected symbol layer's clip and the
+    /// marker's first frame.
+    pub(crate) fn marker_source(&self, index: u32) -> Option<(tooncraft_engine::project::Id, u32)> {
         let (_, u) = self.symbol_layer(self.selected_drawing_layer())?;
         let m = self.project.symbol(u.clip)?.clip.markers.get(index as usize)?;
-        let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        // drawn at the cell's own size (not the file thumbnail's, then scaled down)
-        let (sw, sh, rgba) =
-            tooncraft_engine::projfile::symbol_thumbnail_covering(&self.project, u.clip, m.start, w, h)?;
-        Some(crate::Thumbnail { width: w, height: h, pixels: crate::library::cover(sw, sh, &rgba, w, h) })
+        Some((u.clip, m.start))
     }
 
     /// Changes whenever the picker's cell pictures would: with what the selected symbol layer's
@@ -364,6 +367,21 @@ impl Editor {
             l.keyframes != before
         })
     }
+}
+
+/// Select From Markers' cell picture: frame `start` of symbol clip `clip` of `project`, drawn at
+/// the cell's own size (not the file thumbnail's, then scaled down) and cut to fill `width` ×
+/// `height` pixels.
+pub(crate) fn marker_picture(
+    project: &tooncraft_engine::project::Project,
+    clip: tooncraft_engine::project::Id,
+    start: u32,
+    width: u32,
+    height: u32,
+) -> Option<crate::Thumbnail> {
+    let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
+    let (sw, sh, rgba) = tooncraft_engine::projfile::symbol_thumbnail_covering(project, clip, start, w, h)?;
+    Some(crate::Thumbnail { width: w, height: h, pixels: crate::library::cover(sw, sh, &rgba, w, h) })
 }
 
 #[cfg(test)]

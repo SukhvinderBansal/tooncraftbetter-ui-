@@ -112,14 +112,12 @@ impl Session {
         self.edit(|e| e.marker_picker_matching(&search))
     }
 
-    /// The picker's cell picture of marker `index`: the clip at its first frame, cut to fill
-    /// `width` × `height` pixels (premultiplied RGBA).
-    pub fn marker_thumbnail(&self, index: u32, width: u32, height: u32) -> Option<crate::Thumbnail> {
-        self.edit(|e| e.marker_thumbnail(index, width, height))
-    }
-
     /// Changes whenever the picker's cell pictures would (the selected symbol layer's clip
-    /// changing, not the frame shown or playback): the interfaces make them again only then.
+    /// changing, not the frame shown or playback): the interfaces ask for them again only then.
+    /// The pictures themselves (each draws the clip, a face's dozens of mouths take seconds) are
+    /// never drawn on the interface's thread: a cell asks for its own with
+    /// [`Session::want_picture`] ([`crate::pictures::PictureKey::Marker`], at this version) and
+    /// takes it from [`Session::take_marker_pictures`].
     pub fn marker_picker_version(&self) -> u64 {
         self.edit(|e| e.marker_picker_version())
     }

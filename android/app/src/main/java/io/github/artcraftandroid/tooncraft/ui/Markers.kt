@@ -19,7 +19,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,6 +34,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -38,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -50,10 +55,12 @@ import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.CursorAction
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.MadePicture
 import io.github.artcraftandroid.tooncraft.core.MarkerEdit
 import io.github.artcraftandroid.tooncraft.core.MarkerInfo
 import io.github.artcraftandroid.tooncraft.core.MarkerLooks
 import io.github.artcraftandroid.tooncraft.core.MarkerView
+import io.github.artcraftandroid.tooncraft.core.PictureKey
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.cursorMenuLayout
 import io.github.artcraftandroid.tooncraft.core.markerInfoLayout
@@ -62,6 +69,7 @@ import io.github.artcraftandroid.tooncraft.core.markerPickerCells
 import io.github.artcraftandroid.tooncraft.core.markerPickerHeight
 import io.github.artcraftandroid.tooncraft.core.markerStripSizes
 import io.github.artcraftandroid.tooncraft.core.projectsSizes
+import kotlinx.coroutines.delay
 
 /** The pill's comment style (medium, the core's size), whatever the system's font size. */
 private fun pillStyle(fontScale: Float, colour: Color) = TextStyle(
@@ -243,6 +251,49 @@ fun MarkerInfoPopover(s: Session, vm: CanvasViewModel, screenW: Float, ax: Float
 private fun Modifier.wrapContentHeightCenter(): Modifier = this.then(Modifier.padding(top = 6.dp))
 
 /**
+ * Select From Markers' cell pictures. Each draws the symbol's clip (a face's dozens of mouths take
+ * seconds), so the core makes them away from this thread: the cells on the screen lacking theirs
+ * (or showing an older one) ask for them and show what they had meanwhile; [keep] takes those made.
+ */
+private class MarkerThumbs {
+    /** Moves on as pictures come: the cells read it, so they draw again. */
+    var arrived by mutableIntStateOf(0)
+
+    /** By marker: the picker's version made at, the size and the picture (none: nothing shows). */
+    private val kept = HashMap<UInt, Triple<ULong, UInt, ImageBitmap?>>()
+
+    /**
+     * Asks for the pictures of [cells] (marker and size, top first) missing or older than
+     * [version]: the bottom first, as the latest asked is made first.
+     */
+    fun ask(s: Session, version: ULong, cells: List<Pair<UInt, UInt>>) {
+        if (arrived < 0) return
+        for ((index, size) in cells.asReversed()) {
+            val had = kept[index]
+            if (had == null || had.first != version || had.second != size) s.wantPicture(PictureKey.Marker(index, size, size), version)
+        }
+    }
+
+    /** Marker [index]'s picture as kept. */
+    fun get(index: UInt): ImageBitmap? = if (arrived < 0) null else kept[index]?.third
+
+    /** Keeps the pictures the core made. */
+    fun keep(made: List<MadePicture>) {
+        if (made.isEmpty()) return
+        for (m in made) {
+            val key = m.key as? PictureKey.Marker ?: continue
+            val image = m.picture?.let { t ->
+                val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(t.pixels))
+                bitmap.asImageBitmap()
+            }
+            kept[key.index] = Triple(m.version, key.width, image)
+        }
+        arrived++
+    }
+}
+
+/**
  * Select From Markers' page over the Properties panel ([left], [top], [width] by [height]), on the
  * menus' ground: back to Properties, the title, the search field, then the symbol's clip's markers
  * as a grid of cells (the clip at the marker's first frame, its comment under it). A tap keys the
@@ -287,23 +338,34 @@ fun MarkerPickerPage(s: Session, vm: CanvasViewModel, left: Float, top: Float, w
     }
     val list = remember(vm.version, search) { s.markerPickerMatching(search) }
     // the cells' pictures change with the symbol's clip alone: not with each frame played, a pick
-    // or an edit elsewhere (each picture draws the clip, so they're made again only then)
+    // or an edit elsewhere (each picture draws the clip, so they're asked for again only then)
     val pictures = remember(vm.version) { s.markerPickerVersion() }
+    val thumbs = remember { MarkerThumbs() }
+    // the pictures the core makes away from this thread, taken as they come
+    LaunchedEffect(s) {
+        while (true) {
+            thumbs.keep(s.takeMarkerPictures())
+            delay(if (s.markerPicturesPending()) 16L else 100L)
+        }
+    }
     val gridTop = top + pj.gridTop - z.pickerInsetTop
     val cells = remember(list.size, width) { markerPickerCells(list.size.toUInt(), width) }
     val full = markerPickerHeight(list.size.toUInt(), width)
-    Box(Modifier.offset(left.dp, gridTop.dp).size(width.dp, (top + height - gridTop).coerceAtLeast(0f).dp).verticalScroll(rememberScrollState())) {
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current.density
+    // the cells whose pictures are asked for: those on the screen, and half a screen round them
+    // (read in steps of half a screen, so a scroll doesn't draw every cell again)
+    val areaH = (top + height - gridTop).coerceAtLeast(1f)
+    val step by remember(areaH, density) { derivedStateOf { (scroll.value / density / (areaH / 2f)).toInt() } }
+    val shownTop = (step - 1) * areaH / 2f
+    val shownBottom = shownTop + areaH * 2f
+    val px = { w: Float -> (w * density).toInt().coerceAtLeast(1).toUInt() }
+    thumbs.ask(s, pictures, list.zip(cells).filter { (_, c) -> c.picture.y + c.picture.height >= shownTop && c.picture.y <= shownBottom }.map { (m, c) -> m.index to px(c.picture.width) })
+    Box(Modifier.offset(left.dp, gridTop.dp).size(width.dp, (top + height - gridTop).coerceAtLeast(0f).dp).verticalScroll(scroll)) {
         Box(Modifier.size(width.dp, full.dp)) {
             list.zip(cells).forEach { (m, cell) ->
                 val pic = cell.picture
-                val px = (pic.width * 2f).toUInt()
-                val picture = remember(pictures, m.index, px) {
-                    s.markerThumbnail(m.index, px, px)?.let { th ->
-                        val bmp = Bitmap.createBitmap(th.width.toInt(), th.height.toInt(), Bitmap.Config.ARGB_8888)
-                        bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(th.pixels))
-                        bmp.asImageBitmap()
-                    }
-                }
+                val picture = thumbs.get(m.index)
                 Box(
                     Modifier.offset(pic.x.dp, pic.y.dp).size(pic.width.dp, pic.height.dp).clip(RoundedCornerShape(pj.thumbRadius.dp)).background(Color.White)
                         .clickable { if (s.pickMarker(m.index)) vm.changed() },

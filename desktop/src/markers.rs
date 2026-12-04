@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use tooncraft_core::chrome::markers::{self as mk, MarkerView, RulerTap};
 use tooncraft_core::editor::markers::{CursorAction, MarkerEdit, MarkerInfo};
+use tooncraft_core::pictures::PictureKey;
 use tooncraft_core::projects as pj;
 use tooncraft_core::{Session, TimelineInfo};
 
@@ -34,15 +35,16 @@ pub struct MarkerUi {
     pub picker_scroll: f32,
     pub search: String,
     /// The picker's pictures: by marker and size, the picker's version made at (the symbol's
-    /// clip's, not the scene's: playing or editing elsewhere makes none again), and the texture.
-    thumbs: HashMap<(u32, [u32; 2]), (u64, egui::TextureHandle)>,
+    /// clip's, not the scene's: playing or editing elsewhere makes none again), and the texture
+    /// (none: nothing shows). The core makes them away from this thread.
+    thumbs: HashMap<(u32, [u32; 2]), (u64, Option<egui::TextureHandle>)>,
 }
 
 impl MarkerUi {
     /// The textures of the picker's cell pictures, by marker (a picture made again is a new one).
     #[cfg(test)]
     pub fn picture_textures(&self) -> std::collections::BTreeMap<u32, egui::TextureId> {
-        self.thumbs.iter().map(|((m, _), (_, t))| (*m, t.id())).collect()
+        self.thumbs.iter().filter_map(|((m, _), (_, t))| Some((*m, t.as_ref()?.id()))).collect()
     }
 }
 
@@ -420,6 +422,21 @@ pub fn picker_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: R
     let clip = p.with_clip_rect(grid.intersect(p.clip_rect()));
     let ppp = ui.ctx().pixels_per_point();
     let version = session.marker_picker_version();
+    // the pictures made since (each draws the symbol's clip, dozens take seconds: made away from
+    // this thread), and those to ask for
+    for m in session.take_marker_pictures() {
+        if let PictureKey::Marker { index, width, height } = m.key {
+            let tex = m.picture.as_ref().map(|t| {
+                let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
+                ui.ctx().load_texture(format!("marker {index}"), image, egui::TextureOptions::LINEAR)
+            });
+            mu.thumbs.insert((index, [width, height]), (m.version, tex));
+        }
+    }
+    if session.marker_pictures_pending() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    let mut wanted = Vec::new();
     for (m, cell) in list.iter().zip(mk::marker_picker_cells(list.len() as u32, grid.width())) {
         let scroll = mu.picker_scroll;
         let at = |b: &tooncraft_core::alert::Bounds| {
@@ -432,17 +449,12 @@ pub fn picker_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: R
         // the clip at the marker's first frame, cut to fill the square, on white, its corners round
         clip.rect_filled(pic, pj::THUMB_RADIUS, Color32::WHITE);
         let size = [(pic.width() * ppp).round().max(1.0) as u32, (pic.height() * ppp).round().max(1.0) as u32];
-        let key = (m.index, size);
-        let tex = match mu.thumbs.get(&key) {
-            Some((v, t)) if *v == version => Some(t.clone()),
-            _ => session.marker_thumbnail(m.index, size[0], size[1]).map(|t| {
-                let image = egui::ColorImage::from_rgba_premultiplied([t.width as usize, t.height as usize], &t.pixels);
-                let tex = ui.ctx().load_texture(format!("marker {}", m.index), image, egui::TextureOptions::LINEAR);
-                mu.thumbs.insert(key, (version, tex.clone()));
-                tex
-            }),
-        };
-        if let Some(tex) = tex {
+        let had = mu.thumbs.get(&(m.index, size));
+        if had.is_none_or(|(v, _)| *v != version) {
+            wanted.push(PictureKey::Marker { index: m.index, width: size[0], height: size[1] });
+        }
+        // (the one it had shows meanwhile)
+        if let Some(tex) = had.and_then(|(_, t)| t.clone()) {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             clip.add(egui::epaint::RectShape::filled(pic, pj::THUMB_RADIUS, Color32::WHITE).with_texture(tex.id(), uv));
         }
@@ -455,6 +467,10 @@ pub fn picker_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel: R
         if ui.interact(pic.intersect(grid), ui.scope_id().with(("marker cell", m.index)), Sense::click()).clicked() {
             session.pick_marker(m.index);
         }
+    }
+    // asked bottom first: the latest asked is made first, so the top cells' come first
+    for key in wanted.into_iter().rev() {
+        session.want_picture(key, version);
     }
     true
 }

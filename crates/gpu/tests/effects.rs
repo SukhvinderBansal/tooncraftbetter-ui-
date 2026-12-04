@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use tooncraft_engine::effects::{ADJUSTMENTS, Effect, EffectCache, EffectKind, PIXELATE, render};
+use tooncraft_engine::distort::{Perspective, Warp};
+use tooncraft_engine::effects::{ADJUSTMENTS, Effect, EffectCache, EffectKind, PERSPECTIVE, PIXELATE, WARP, render};
 use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::project::{DrawingLayer, Id, Project};
@@ -78,6 +79,27 @@ fn adjustments(p: &mut Project, hue: f32, saturation: f32, brightness: f32, cont
 
 fn pixelate(p: &mut Project, cell_size: i64, pivot: (f32, f32)) -> Effect {
     effect(p, PIXELATE, EffectKind::Pixelate { cell_size, pivot: Vec2::new(pivot.0, pivot.1) })
+}
+
+fn perspective(p: &mut Project, corners: [(f32, f32); 4]) -> Effect {
+    let offsets = corners.map(|(x, y)| Vec2::new(x, y));
+    effect(p, PERSPECTIVE, EffectKind::Perspective(Perspective { offsets }))
+}
+
+/// A warp whose sixteen points are each moved its own way by up to `by` of the box; with `folds`,
+/// set at depths of their own (where the picture folds over itself, the parts in front show).
+fn warp(p: &mut Project, by: f32, folds: bool) -> Effect {
+    let mut w = Warp::default();
+    for (k, o) in w.offsets.iter_mut().enumerate() {
+        let (i, j) = ((k % 4) as f32, (k / 4) as f32);
+        *o = Vec2::new((i * 1.7 + j * 0.9).sin() * by, (j * 1.3 - i * 0.6).cos() * by);
+    }
+    if folds {
+        for (k, d) in w.depths.iter_mut().enumerate() {
+            *d = ((k * 7) % 5) as f32 * 0.1;
+        }
+    }
+    effect(p, WARP, EffectKind::Warp(w))
 }
 
 /// A symbol clip of `size` with one row whose only drawing holds `layers` (top first).
@@ -198,6 +220,54 @@ fn adjustments_and_pixelate_on_the_gpu_are_the_processors_within_a_level() {
         assert!(most <= 1, "{name}: a channel differs by {most}");
         assert!(differing * 100 <= want.len(), "{name}: {differing} channels differ");
     }
+}
+
+/// A perspective or a warp on a symbol layer is carried with its frame and drawn on the GPU through
+/// the processor's triangles, alone or after a pixelate: the canvas shows
+/// what the processor's effects make of the frame drawn. Where a pixel is taken from is worked
+/// out on either side to within a thousandth of a pixel, so a channel may round the other way (a
+/// level); only along the bent picture's rim (and where it folds over itself) may a pixel whose
+/// middle lies on a triangle's edge be drawn by one and not by the other. And neither the frame
+/// nor its effects' picture is made on the processor.
+#[test]
+fn a_perspective_and_a_warp_on_the_gpu_are_the_processors_but_along_their_rims() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    const LEANING: [(f32, f32); 4] = [(0.05, 0.1), (-0.1, 0.02), (0.08, -0.06), (-0.03, -0.12)];
+    const SPREAD: [(f32, f32); 4] = [(-0.1, -0.08), (0.12, 0.05), (-0.05, 0.1), (0.07, 0.09)];
+    // (how many channels may differ by more than a level, of 264000)
+    let chains: [(&str, Chain, usize); 6] = [
+        ("perspective", |p| vec![perspective(p, LEANING)], 40),
+        ("perspective past the box", |p| vec![perspective(p, SPREAD)], 40),
+        (
+            "a perspective barely there",
+            |p| vec![perspective(p, [(1e-6, -1e-4), (4e-7, 7e-5), (1e-6, -1e-4), (4e-7, 7e-5)])],
+            40,
+        ),
+        ("warp", |p| vec![warp(p, 0.08, false)], 40),
+        ("warp folding over itself", |p| vec![warp(p, 0.3, true)], 2000),
+        ("pixelate then warp", |p| vec![pixelate(p, 9, (0.5, 0.5)), warp(p, 0.08, false)], 40),
+    ];
+    let plain = composite(&gpu, &one_picture_under(|_| Vec::new()), false).0;
+    for (name, chain, rim) in chains {
+        let p = one_picture_under(chain);
+        let (want, none) = composite(&gpu, &p, false);
+        let (got, carried) = composite(&gpu, &p, true);
+        assert_eq!((none, carried), (0, 1), "{name}");
+        assert_ne!(want, plain, "{name}: the effects change the picture");
+        let (_, differing, far) = compared(name, &got, &want);
+        assert!(far <= rim, "{name}: {far} channels differ by more than a level");
+        assert!(differing * 20 <= want.len(), "{name}: {differing} channels differ");
+    }
+    // a pixelate (or a second bend) after a bend works over the box the bend drew into: the
+    // processor's
+    let p = one_picture_under(|p| vec![perspective(p, LEANING), pixelate(p, 9, (0.5, 0.5))]);
+    assert_eq!(composite(&gpu, &p, true).1, 0);
+    let p = one_picture_under(|p| vec![perspective(p, LEANING), warp(p, 0.08, false)]);
+    assert_eq!(composite(&gpu, &p, true).1, 0);
+    // among adjustments too (the GPU's picture would stray by more than a level)
+    let p = one_picture_under(|p| vec![adjustments(p, 0.2, 0.3, 0.0, 0.2), perspective(p, LEANING)]);
+    assert_eq!(composite(&gpu, &p, true).1, 0);
 }
 
 /// Effects on a symbol inside another symbol, and on a symbol moved between pixels and turned:

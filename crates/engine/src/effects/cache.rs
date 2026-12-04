@@ -732,7 +732,6 @@ impl EffectCache {
             let (row, time) = (scene.clip.layers.get(at.row)?, scene.times.get(at.row)?.as_ref()?);
             bend.in_space(row.world_at(l, time, at.local(), scene.clip.fps, true))
         });
-        let area = l.content_bounds();
         let effects = l
             .effects
             .iter()
@@ -741,7 +740,9 @@ impl EffectCache {
                 let mut k = e.at(local);
                 if let Some(bend) = bend.as_ref().filter(|_| e.id == target.id) {
                     match &mut k {
-                        EffectKind::Warp(w) => *w = bend.warp_points(area, w),
+                        // (the box round what is painted read only here: reading it draws a
+                        // picture drawn when read, a symbol's frame laid out for the GPU)
+                        EffectKind::Warp(w) => *w = bend.warp_points(l.content_bounds(), w),
                         EffectKind::Mesh(m) => m.shown = bend.mesh_points(m.shown_points()),
                         _ => {}
                     }
@@ -1031,16 +1032,21 @@ impl EffectCache {
 const CARRIED: u32 = 2;
 
 /// The frame laid out for the GPU of symbol layer `l` when its effects `effects` (worked on
-/// within `cap` pixels a side) can be carried with it: each the GPU's to run (see
-/// [`nested::runs_on_gpu`]), over a frame drawn at its own size (no camera's) that the processor
-/// would work on as it is, never made smaller first (its longest side within `cap`, with the two
-/// pixels the effects' chain keeps free).
+/// within `cap` pixels a side) can be carried with it: a chain the GPU runs (see
+/// [`nested::chain_runs_on_gpu`]), over a frame drawn at its own size (no camera's) that the
+/// processor would work on as it is, never made smaller first (its longest side within `cap`,
+/// with the two pixels the effects' chain keeps free; under a perspective or a warp, as far as
+/// that carries it too, and nothing of the picture kept past its canvas, where the frame ends).
 fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<&'a Arc<Nested>> {
     let u = l.symbol.as_ref()?;
     let n = u.nested.as_ref()?;
     let longest = n.area.width().max(n.area.height());
     let fits = !n.area.is_empty() && longest.saturating_add(2) <= cap.max(4);
-    (fits && u.framed.is_none() && !effects.is_empty() && effects.iter().all(nested::runs_on_gpu)).then_some(n)
+    let bends = effects.iter().any(|k| nested::bend_points(k).is_some());
+    let runs = !effects.is_empty()
+        && nested::chain_runs_on_gpu(effects)
+        && (!bends || (nested::bends_within(effects, n.area, cap) && !l.pixels.has_beyond()));
+    (fits && u.framed.is_none() && runs).then_some(n)
 }
 
 /// What group or row `id` shows (`items`, laid on a canvas `size`) as a frame for the GPU carrying

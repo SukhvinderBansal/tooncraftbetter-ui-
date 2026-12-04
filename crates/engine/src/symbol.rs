@@ -3000,6 +3000,51 @@ mod tests {
         let mut fx = EffectCache::default();
         fx.update(&blurred.scenes[0], 1, cap, &p.file);
         assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
+        // a perspective alone: carried too, the frame covering as much more of its canvas as the
+        // perspective may carry its picture over (a quarter of it to the left, a tenth down)
+        use crate::distort::Perspective;
+        fn fx_of(p: &mut Project) -> &mut Vec<crate::effects::Effect> {
+            &mut p.scenes[0].layers[0].drawings[0].layers[0].effects
+        }
+        let mut leaning = crate::effects::Effect::new(gpu.new_id(), crate::effects::PERSPECTIVE);
+        let offsets = [Vec2::new(-0.25, 0.0), Vec2::ZERO, Vec2::ZERO, Vec2::new(0.0, 0.1)];
+        leaning.kind = crate::effects::EffectKind::Perspective(Perspective { offsets });
+        let mut bent = gpu.clone();
+        *fx_of(&mut bent) = vec![leaning.clone()];
+        let mut fx = EffectCache::default();
+        fx.update(&bent.scenes[0], 1, cap, &p.file);
+        let carried = fx.nested(id).cloned().unwrap();
+        assert_eq!(carried.effects, vec![leaning.kind.clone()]);
+        let (a, past) = (plain.area, |share: f32, side: u32| (share * side as f32).ceil() as i32 + 1);
+        let reach = IRect::new(a.x0 - past(0.25, a.width()), a.y0 - 1, a.x1 + 1, a.y1 + past(0.1, a.height()));
+        assert_eq!(carried.area, reach.intersect(all));
+        assert!(fx.get(id).unwrap().is_undrawn());
+        // another perspective's frame is another picture
+        let mut other = bent.clone();
+        fx_of(&mut other)[0].kind = crate::effects::EffectKind::Perspective(Perspective {
+            offsets: [Vec2::new(-0.25, 0.0), Vec2::ZERO, Vec2::ZERO, Vec2::new(0.0, 0.11)],
+        });
+        let mut fx = EffectCache::default();
+        fx.update(&other.scenes[0], 1, cap, &p.file);
+        assert_ne!(fx.nested(id).unwrap().key, carried.key);
+        // among adjustments the perspective is the processor's
+        let mut among = gpu.clone();
+        fx_of(&mut among).push(leaning.clone());
+        let mut fx = EffectCache::default();
+        fx.update(&among.scenes[0], 1, cap, &p.file);
+        assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
+        // a pixelate after the perspective works over the box it drew into; and a perspective
+        // carrying the picture past the working size is drawn smaller there: the processor's
+        let mut after = bent.clone();
+        let mut cells = crate::effects::Effect::new(after.new_id(), crate::effects::PIXELATE);
+        cells.kind = crate::effects::EffectKind::Pixelate { cell_size: 4, pivot: Vec2::new(0.5, 0.5) };
+        fx_of(&mut after).push(cells);
+        let mut fx = EffectCache::default();
+        fx.update(&after.scenes[0], 1, cap, &p.file);
+        assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
+        let mut tight = EffectCache::default();
+        tight.update(&bent.scenes[0], 1, a.width().max(a.height()) + 4, &p.file);
+        assert!(tight.nested(id).is_none() && tight.get(id).is_some_and(|r| !r.is_undrawn()));
     }
 
     /// Frames drawn ahead taken in within their budget (half the processor's): past it those

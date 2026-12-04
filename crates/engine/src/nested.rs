@@ -11,9 +11,9 @@
 //! either side of a half. Nothing is drawn on the processor for it but what the frame itself
 //! makes (effects, keyed paths and text, moved vector layers drawn again in place).
 //!
-//! A symbol layer under effects the GPU runs (see [`runs_on_gpu`]) has them carried with its frame
-//! ([`Nested::effects`]): the GPU runs them over the frame's composite, as the processor runs them
-//! over the frame drawn, so neither the frame nor its effects are made on the processor.
+//! A symbol layer under effects the GPU runs (see [`chain_runs_on_gpu`]) has them carried with its
+//! frame ([`Nested::effects`]): the GPU runs them over the frame's composite, as the processor runs
+//! them over the frame drawn, so neither the frame nor its effects are made on the processor.
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -56,6 +56,62 @@ pub struct Nested {
 /// box round what is painted, found there).
 pub fn runs_on_gpu(kind: &EffectKind) -> bool {
     matches!(kind, EffectKind::Adjustments { .. } | EffectKind::Pixelate { .. })
+}
+
+/// The points a bending effect's picture lies among, in fractions of the box it bends (a
+/// perspective's corners, a warp's points); none for any other effect.
+pub fn bend_points(kind: &EffectKind) -> Option<Vec<Vec2>> {
+    match kind {
+        EffectKind::Perspective(p) => Some((0..4).map(|k| p.corner(k)).collect()),
+        EffectKind::Warp(w) => {
+            Some((0..crate::distort::WARP_SIDE * crate::distort::WARP_SIDE).map(|k| w.point(k)).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the GPU runs the chain `effects` over a symbol's frame laid out, at the frame's own
+/// pixels, as the processor runs it over the frame drawn: adjustments and pixelates (see
+/// [`runs_on_gpu`]); or one perspective or warp (the frame's composite drawn through the bend's
+/// triangles), last, alone or after pixelates. A pixelate or a second bend after a bend works
+/// over the box the first drew into, and among adjustments the GPU's picture strays from the
+/// processor's by more than a level: those chains stay the processor's.
+pub fn chain_runs_on_gpu(effects: &[EffectKind]) -> bool {
+    match effects.iter().filter(|k| bend_points(k).is_some()).count() {
+        0 => effects.iter().all(runs_on_gpu),
+        1 => effects.split_last().is_some_and(|(last, before)| {
+            bend_points(last).is_some() && before.iter().all(|k| matches!(k, EffectKind::Pixelate { .. }))
+        }),
+        _ => false,
+    }
+}
+
+/// How far past each side (left, top, right, bottom; whole pixels) the bend among `effects`
+/// may carry what lies in a box no larger than `w` × `h`; nothing without a bend; none when
+/// the bend's points aren't numbers.
+fn bend_growth(effects: &[EffectKind], (w, h): (u32, u32)) -> Option<[i32; 4]> {
+    let Some(points) = effects.iter().find_map(bend_points) else { return Some([0; 4]) };
+    if !points.iter().all(|p| p.is_finite()) {
+        return None;
+    }
+    let (w, h) = (w as f32, h as f32);
+    let most = |v: f32, side: f32| (v.max(0.0) * side).ceil().min(1.0e6) as i32 + 1;
+    let (mut lo, mut hi) = (Vec2::ZERO, Vec2::new(1.0, 1.0));
+    for p in points {
+        lo = Vec2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Vec2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    Some([most(-lo.x, w), most(-lo.y, h), most(hi.x - 1.0, w), most(hi.y - 1.0, h)])
+}
+
+/// Whether the bend among `effects` (none: yes) draws what a frame covering `area` paints
+/// within `cap` pixels a side as it is, never made smaller to fit: then the GPU's picture, drawn
+/// at the frame's own pixels, is the processor's.
+pub fn bends_within(effects: &[EffectKind], area: IRect, cap: u32) -> bool {
+    let Some([l, t, r, b]) = bend_growth(effects, (area.width(), area.height())) else { return false };
+    let (w, h) = (i64::from(area.width()), i64::from(area.height()));
+    let grown = (w + i64::from(l) + i64::from(r)).max(h + i64::from(t) + i64::from(b));
+    grown <= i64::from(cap.max(4)) - 2
 }
 
 /// One picture of a laid-out frame: its texture's number, its pixels or the symbol frame it shows,
@@ -196,19 +252,35 @@ impl Nested {
                 EffectKind::Pixelate { cell_size, pivot } => {
                     (2u8, cell_size, pivot.x.to_bits(), pivot.y.to_bits()).hash(&mut h);
                 }
+                EffectKind::Perspective(p) => {
+                    (3u8, p.offsets.map(|o| (o.x.to_bits(), o.y.to_bits()))).hash(&mut h);
+                }
+                EffectKind::Warp(w) => {
+                    let points = w.offsets.map(|o| (o.x.to_bits(), o.y.to_bits()));
+                    (4u8, points, w.depths.map(f32::to_bits), w.custom).hash(&mut h);
+                }
                 _ => 0u8.hash(&mut h),
             }
         }
         h.finish()
     }
 
-    /// This frame with `effects` run over its composite after those it has (each the GPU's to
-    /// run: see [`runs_on_gpu`]): another picture, under a number of its own.
+    /// This frame with `effects` run over its composite after those it has (a chain the GPU
+    /// runs: see [`chain_runs_on_gpu`]): another picture, under a number of its own, covering
+    /// as much more of its size as a bend among them may carry its picture over.
     pub fn with_effects(&self, effects: Vec<EffectKind>) -> Nested {
         let key = Nested::effects_key(self.key, &effects);
         let mut all = self.effects.clone();
         all.extend(effects);
-        Nested { key, effects: all, ..self.clone() }
+        let whole = IRect::new(0, 0, self.size.0 as i32, self.size.1 as i32);
+        let area = match bend_growth(&all, (self.area.width(), self.area.height())) {
+            Some([l, t, r, b]) if !self.area.is_empty() => {
+                let a = self.area;
+                IRect::new(a.x0 - l, a.y0 - t, a.x1 + r, a.y1 + b).intersect(whole)
+            }
+            _ => self.area,
+        };
+        Nested { key, area, effects: all, ..self.clone() }
     }
 
     /// Every frame laid out in it, in turn (each once), those inside another before it, then

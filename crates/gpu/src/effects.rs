@@ -7,10 +7,16 @@
 //! cells are laid from that box), which two small passes find first, without reading anything
 //! back: each row's painted span into a texture one pixel wide, then the box of the spans into one
 //! of two pixels, which the pixelate's pass reads.
+//!
+//! A perspective or a warp draws the frame's picture through the processor's triangles, laid over
+//! that same box (their corners are kept in fractions of it, and placed where the box is found to
+//! be): each pixel taken from where its triangle's map says, mixed from the four pixels round
+//! there as the processor mixes it.
 
 use std::num::NonZeroU64;
 
 use tooncraft_engine::effects::EffectKind;
+use tooncraft_engine::effects::bend::{self, Tri};
 use tooncraft_engine::effects::render::{self, FullWork};
 
 use crate::{CANVAS_FORMAT, PARAMS_STRIDE, extent, pipeline, texture_entry, uniform_entry};
@@ -23,16 +29,58 @@ struct Fx {
     size: [f32; 4],
 }
 
-/// An effect's pass, with its numbers.
-#[derive(Clone, Copy)]
+/// A corner of a triangle a bend draws the picture through: where it shows, in fractions of the
+/// box round what is painted, and its triangle's map from there to where the picture is taken
+/// from (across and down, in fractions of the box too: each `x · a + y · b + c`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BendVertex {
+    to: [f32; 2],
+    across: [f32; 3],
+    down: [f32; 3],
+}
+
+/// The triangles `tris` (laid over a box one by one) as the bend's pass draws them: back to front
+/// as the processor lays them, each corner with its triangle's map; a triangle without an area,
+/// or with a corner that isn't a number, left out.
+fn bend_vertices(mut tris: Vec<Tri>) -> Vec<BendVertex> {
+    tris.retain(|t| t.from.iter().chain(&t.to).all(|p| p.is_finite()));
+    tris.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+    let mut out = Vec::with_capacity(tris.len() * 3);
+    for t in &tris {
+        let [t0, t1, t2] = t.to.map(|p| (f64::from(p.x), f64::from(p.y)));
+        let [f0, f1, f2] = t.from.map(|p| (f64::from(p.x), f64::from(p.y)));
+        let (ux, uy, vx, vy) = (t1.0 - t0.0, t1.1 - t0.1, t2.0 - t0.0, t2.1 - t0.1);
+        let det = ux * vy - uy * vx;
+        if !det.is_finite() || det.abs() < 1e-12 {
+            continue;
+        }
+        // one of the picture's coordinates (`a0` at the first corner, `a1` and `a2` at the others)
+        // as a sum over where the pixel shows
+        let row = |a0: f64, a1: f64, a2: f64| {
+            let (d1, d2) = (a1 - a0, a2 - a0);
+            let a = (d1 * vy - d2 * uy) / det;
+            let b = (d2 * ux - d1 * vx) / det;
+            [a as f32, b as f32, (a0 - a * t0.0 - b * t0.1) as f32]
+        };
+        let (across, down) = (row(f0.0, f1.0, f2.0), row(f0.1, f1.1, f2.1));
+        out.extend(t.to.map(|p| BendVertex { to: [p.x, p.y], across, down }));
+    }
+    out
+}
+
+/// An effect's pass, with its numbers (a bend's: its triangles' corners).
+#[derive(Clone)]
 enum Step {
     Pixelate([f32; 4]),
     Adjust([f32; 4]),
+    Bend(Vec<BendVertex>),
 }
 
 /// The passes `effects` take, in order (an effect the GPU doesn't run is never laid out for it:
-/// see `tooncraft_engine::nested::runs_on_gpu`).
+/// see `tooncraft_engine::nested::chain_runs_on_gpu`).
 fn steps(effects: &[EffectKind]) -> Vec<Step> {
+    const UNIT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     effects
         .iter()
         .filter_map(|kind| match kind {
@@ -42,6 +90,8 @@ fn steps(effects: &[EffectKind]) -> Vec<Step> {
             EffectKind::Adjustments { hue, saturation, brightness, contrast } => {
                 Some(Step::Adjust([*hue, *saturation, *brightness, *contrast]))
             }
+            EffectKind::Perspective(p) => Some(Step::Bend(bend_vertices(bend::perspective_tris(p, UNIT)))),
+            EffectKind::Warp(warp) => Some(Step::Bend(bend_vertices(bend::warp_tris(warp, UNIT)))),
             _ => None,
         })
         .collect()
@@ -125,6 +175,8 @@ pub(crate) struct EffectPasses {
     bounds: wgpu::RenderPipeline,
     pixelate: wgpu::RenderPipeline,
     adjust: wgpu::RenderPipeline,
+    /// A perspective's or a warp's triangles, each laid over those behind it.
+    bend: wgpu::RenderPipeline,
     /// The passes of a picture worked on at full size (see `run_full`).
     shrink: wgpu::RenderPipeline,
     pixelate_map: wgpu::RenderPipeline,
@@ -153,10 +205,11 @@ impl EffectPasses {
     pub(crate) fn new(device: &wgpu::Device) -> EffectPasses {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("effects"),
+            // (a bend's corners are placed by the box and the picture's size)
             entries: &[
                 texture_entry(0),
-                texture_entry(1),
-                uniform_entry(2, wgpu::ShaderStages::FRAGMENT, true, size_of::<Fx>() as u64),
+                wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ..texture_entry(1) },
+                uniform_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, true, size_of::<Fx>() as u64),
             ],
         });
         let source = include_str!("shaders/effects.wgsl");
@@ -171,6 +224,7 @@ impl EffectPasses {
             bounds: make("effect box", "fs_box"),
             pixelate: make("pixelate", "fs_pixelate"),
             adjust: make("adjustments", "fs_adjust"),
+            bend: bend_pipeline(device, &layout, source),
             shrink: make_work("full shrink", "fs_shrink"),
             pixelate_map: make_work("full pixelate", "fs_pixelate_map"),
             adjust_work: make_work("full adjustments", "fs_adjust_work"),
@@ -477,9 +531,22 @@ impl EffectPasses {
         let mut pass = |encoder: &mut wgpu::CommandEncoder,
                         pipeline: &wgpu::RenderPipeline,
                         (src, bounds, dst): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
-                        a: [f32; 4],
+                        (a, corners): ([f32; 4], Option<&[BendVertex]>),
                         (pw, ph): (u32, u32)| {
             queue.write_buffer(&self.params, next * PARAMS_STRIDE, bytemuck::bytes_of(&Fx { a, size }));
+            // a bend's corners, in a buffer of their own (none where it has no triangle to draw)
+            let corners = corners.map(|c| {
+                (!c.is_empty()).then(|| {
+                    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("bend"),
+                        size: size_of_val(c) as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&buffer, 0, bytemuck::cast_slice(c));
+                    (buffer, c.len() as u32)
+                })
+            });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("effect"),
                 layout: &self.layout,
@@ -501,13 +568,21 @@ impl EffectPasses {
             rp.set_scissor_rect(0, 0, pw, ph);
             rp.set_pipeline(pipeline);
             rp.set_bind_group(0, &group, &[(next * PARAMS_STRIDE) as u32]);
-            rp.draw(0..3, 0..1);
+            match &corners {
+                Some(Some((buffer, n))) => {
+                    rp.set_vertex_buffer(0, buffer.slice(..));
+                    rp.draw(0..*n, 0..1);
+                }
+                // (a bend without a triangle: nothing shows, as the processor draws nothing)
+                Some(None) => {}
+                None => rp.draw(0..3, 0..1),
+            }
             next += 1;
         };
         // the box round what the frame paints, for the effects laid from it
-        if steps.iter().any(|s| matches!(s, Step::Pixelate(_))) {
-            pass(encoder, &self.rows, (view, &self.corners.view, &spans.view), [0.0; 4], (1, h));
-            pass(encoder, &self.bounds, (&spans.view, &spans.view, &self.corners.view), [0.0; 4], (2, 1));
+        if steps.iter().any(|s| matches!(s, Step::Pixelate(_) | Step::Bend(_))) {
+            pass(encoder, &self.rows, (view, &self.corners.view, &spans.view), ([0.0; 4], None), (1, h));
+            pass(encoder, &self.bounds, (&spans.view, &spans.view, &self.corners.view), ([0.0; 4], None), (2, 1));
         }
         // each effect from one texture into the other, the last into the frame's own: an odd
         // count starts from a copy of it
@@ -515,17 +590,61 @@ impl EffectPasses {
         if from_scratch {
             encoder.copy_texture_to_texture(texture.as_image_copy(), scratch.texture.as_image_copy(), extent(w, h));
         }
-        for step in steps {
+        for step in &steps {
             let (src, dst) = if from_scratch { (&scratch.view, view) } else { (view, &scratch.view) };
-            let (pipeline, a) = match step {
-                Step::Pixelate(a) => (&self.pixelate, a),
-                Step::Adjust(a) => (&self.adjust, a),
+            let (pipeline, numbers) = match step {
+                Step::Pixelate(a) => (&self.pixelate, (*a, None)),
+                Step::Adjust(a) => (&self.adjust, (*a, None)),
+                Step::Bend(corners) => (&self.bend, ([0.0; 4], Some(corners.as_slice()))),
             };
-            pass(encoder, pipeline, (src, &self.corners.view, dst), a, (w, h));
+            pass(encoder, pipeline, (src, &self.corners.view, dst), numbers, (w, h));
             from_scratch = !from_scratch;
         }
         self.next = next;
     }
+}
+
+/// The pipeline laying a bend's triangles (see [`BendVertex`]) into a frame's picture, each over
+/// those laid before it.
+fn bend_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: &str) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("bend"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("bend"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("bend"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_bend"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<BendVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3, 2 => Float32x3],
+            })],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_bend"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: CANVAS_FORMAT,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn params(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {

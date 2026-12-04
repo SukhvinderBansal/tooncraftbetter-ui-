@@ -120,6 +120,13 @@ fn the_effects_blur_goes_to_the_gpu_when_given_one() {
     effect_blur(&mut out, 20.0);
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(out, on_processor(&small, 20.0));
+    // a wide blur is worked out on a smaller picture: that one, large enough, goes to the GPU once
+    // for each of its two Gaussians (the processor's pixels within a level, looked at below)
+    let wide = picture(1100, 900);
+    let before = sent.load(std::sync::atomic::Ordering::Relaxed);
+    let mut wide_on_gpu = wide.clone();
+    effect_blur(&mut wide_on_gpu, 32.0);
+    assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), before + 2);
     // a layer's effects whole (a blur, then a drop shadow over it), as the canvas shows them: the
     // picture within a level of the processor's
     // (a disc 380 across: large enough to go to the GPU)
@@ -147,6 +154,11 @@ fn the_effects_blur_goes_to_the_gpu_when_given_one() {
     let on_gpu = apply(&layer, &effects, 2048, linear).unwrap();
     assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), before + 2);
     set_blurrer(None);
+    let mut wide_on_cpu = wide.clone();
+    effect_blur(&mut wide_on_cpu, 32.0);
+    let (most, _) = levels_apart(&wide_on_cpu, &wide_on_gpu);
+    println!("a wide blur (radius 32) over 1100 × 900: the GPU at most {most} level from the processor");
+    assert!(most <= 1, "{most}");
     let on_cpu = apply(&layer, &effects, 2048, linear).unwrap();
     let reach = on_cpu.reach();
     let (a, b) = (on_cpu.read_rect_any(reach), on_gpu.read_rect_any(reach));

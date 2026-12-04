@@ -88,6 +88,7 @@ mod video_api;
 
 #[cfg(target_os = "android")]
 mod render;
+mod render_turns;
 #[cfg(target_os = "android")]
 mod window;
 
@@ -1051,8 +1052,10 @@ pub(crate) struct State {
     /// The window drawn into (Android), in pixels.
     pub(crate) window_size: (u32, u32),
     pub(crate) reconfigure: bool,
+    /// The render thread's turn at the window: a window attached or let go of starts the next, and
+    /// a render thread draws only while its own is the current one (see `render_turns`).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub(crate) stop: bool,
+    pub(crate) render_turn: u64,
     /// The revision last drawn into the window.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) drawn: u64,
@@ -1228,7 +1231,7 @@ impl Shared {
 pub struct Session {
     shared: Arc<Shared>,
     #[cfg(target_os = "android")]
-    thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    thread: std::sync::Mutex<Option<render_turns::RenderThread>>,
 }
 
 impl std::fmt::Debug for Session {
@@ -1957,7 +1960,7 @@ impl Session {
             touches,
             window_size: (1, 1),
             reconfigure: true,
-            stop: false,
+            render_turn: 0,
             drawn: 0,
             unpacked_seen: 0,
             ahead_seen: 0,
@@ -3307,18 +3310,24 @@ impl Session {
         {
             let native =
                 window::take(window).ok_or_else(|| SessionError::Window { reason: format!("no window {window}") })?;
-            self.with(|st| {
+            let turn = self.with(|st| {
                 st.window_size = (width.max(1), height.max(1));
-                st.stop = false;
+                st.render_turn += 1;
                 st.reconfigure = true;
                 st.drawn = 0;
+                st.render_turn
             });
             let shared = Arc::clone(&self.shared);
+            let (tell_ended, ended) = std::sync::mpsc::channel();
             let handle = std::thread::Builder::new()
                 .name("tooncraft-render".to_owned())
-                .spawn(move || render::run(shared, native))
+                .spawn(move || {
+                    // (let go of as the thread ends, however it ends)
+                    let _ended = tell_ended;
+                    render::run(shared, native, turn);
+                })
                 .map_err(|e| SessionError::Window { reason: e.to_string() })?;
-            *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(render_turns::RenderThread { handle, ended });
             // the pen's moves wait for the canvas's frames to take them in from now on
             self.shared.frames_take_moves.store(true, std::sync::atomic::Ordering::Release);
             Ok(())
@@ -3341,17 +3350,25 @@ impl Session {
     }
 
     /// Stops drawing and lets go of the window (call before the platform destroys it). Returns
-    /// once the render thread has finished.
+    /// once the render thread has finished, or after [`render_turns::LET_GO_WAIT`] at most: a
+    /// thread still on a slow frame then ends on its own as soon as it is done, drawing nothing
+    /// more.
     pub fn detach_window(&self) {
         #[cfg(target_os = "android")]
         {
-            let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
             // (no frames to take the moves in: taken as they come again, those waiting now)
             self.shared.frames_take_moves.store(false, std::sync::atomic::Ordering::Release);
-            if let Some(handle) = handle {
-                self.with(|st| st.stop = true);
-                let _ = handle.join();
-                self.with(|st| st.stop = false);
+            if let Some(thread) = thread {
+                // its turn over: it draws nothing more
+                self.with(|st| st.render_turn += 1);
+                let started = Instant::now();
+                if !thread.join_within(render_turns::LET_GO_WAIT) {
+                    log::warn!(
+                        "the window let go of with its render thread still on a frame after {} ms: it ends on its own",
+                        started.elapsed().as_millis()
+                    );
+                }
             }
         }
     }

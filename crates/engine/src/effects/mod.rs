@@ -20,6 +20,7 @@ mod plain;
 #[cfg(test)]
 mod quick_tests;
 pub mod render;
+mod shrunk;
 mod stroke;
 pub mod timeline;
 pub mod turbulence;

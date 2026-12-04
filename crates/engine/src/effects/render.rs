@@ -341,8 +341,15 @@ fn straight(p: [f32; 4]) -> ([f32; 3], f32) {
 /// run twice over the picture, each time with its edge pixels repeated, so it spreads as one
 /// Gaussian of σ = 0.27 √2 r ≈ 0.38 r. A picture of [`LEAST_SENT`] pixels or more goes to the
 /// blurrer when there is one (the GPU the canvas draws with), which sums as the processor does.
+/// From radius 30 on it is worked out on a smaller picture, within a level of the full-size blur
+/// and as quick at any radius (see `shrunk`).
 pub fn effect_blur(img: &mut Img, r: f32) {
     let sigma = SIGMA_PER_RADIUS * r;
+    let k = super::shrunk::shrink_for(sigma);
+    if k > 1 {
+        super::shrunk::blur_twice_shrunk(img, sigma, k, &one_gaussian);
+        return;
+    }
     if super::positive(sigma)
         && img.w.saturating_mul(img.h) >= LEAST_SENT
         && let Some(blurrer) = blurrer()
@@ -353,6 +360,19 @@ pub fn effect_blur(img: &mut Img, r: f32) {
     let mut scratch = Vec::new();
     super::blur::gaussian_blur_in(img, sigma, &mut scratch);
     super::blur::gaussian_blur_in(img, sigma, &mut scratch);
+}
+
+/// One Gaussian of spread `sigma` over `img`, by the blurrer when it is large enough and there is
+/// one (as [`effect_blur`] sends its pictures), else on the processor.
+fn one_gaussian(img: &mut Img, sigma: f32) {
+    if super::positive(sigma)
+        && img.w.saturating_mul(img.h) >= LEAST_SENT
+        && let Some(blurrer) = blurrer()
+        && blurrer(img, &blur_weights(sigma), 1)
+    {
+        return;
+    }
+    super::blur::gaussian_blur_in(img, sigma, &mut Vec::new());
 }
 
 /// What can run the effects' Gaussian blurs instead of the processor (the GPU the canvas draws

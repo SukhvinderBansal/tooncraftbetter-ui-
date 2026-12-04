@@ -3296,7 +3296,13 @@ fn a_new_clip_and_a_symbol_row_put_in_from_the_library_round_trip() {
     p.symbol_mut(id).unwrap().clip.layers[0].drawings.push(d);
     p.new_clip("Unnamed", (16, 16), 24);
     let mut scene = p.scenes[0].clone();
-    let at = crate::clips::InsertAt { selected: Some(0), frame: 3, first_frame: false, drawing_length: 1 };
+    let at = crate::clips::InsertAt {
+        selected: Some(0),
+        frame: 3,
+        first_frame: false,
+        drawing_length: 1,
+        whole_canvas: false,
+    };
     p.insert_symbol_row(&mut scene, (40, 20), id, at).unwrap();
     p.scenes[0] = scene;
     let bytes = write(&p, &crate::projfile::EditState::default(), NOW).unwrap();

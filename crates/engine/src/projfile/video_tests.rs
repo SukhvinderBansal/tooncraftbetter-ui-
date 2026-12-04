@@ -19,7 +19,7 @@ fn with_video() -> (Project, Id, Id) {
     let v = p.add_video("beach", Arc::new(b"movie bytes".to_vec()), (320, 180), 29.97, 2.0).unwrap();
     let clip = p.new_video_clip(v, true).unwrap();
     let mut scene = p.scenes[0].clone();
-    let at = InsertAt { selected: Some(0), frame: 3, first_frame: false, drawing_length: 1 };
+    let at = InsertAt { selected: Some(0), frame: 3, first_frame: false, drawing_length: 1, whole_canvas: false };
     p.insert_symbol_row(&mut scene, (64, 48), clip, at).unwrap();
     p.scenes[0] = scene;
     (p, v, clip)

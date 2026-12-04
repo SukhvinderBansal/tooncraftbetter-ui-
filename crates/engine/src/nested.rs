@@ -118,13 +118,29 @@ impl Nested {
         made: u64,
     ) -> Nested {
         let whole = IRect::new(0, 0, size.0 as i32, size.1 as i32);
-        // what lies wholly past its size lays nothing there (whatever its mode: laying nothing
+        Nested::within(clip, frame, size, whole, paper, items, made)
+    }
+
+    /// As [`Nested::new`], its pictures showing anywhere within `bound` (a clip without a camera:
+    /// past its canvas too, as far as its pictures reach there), its paper on its page only.
+    pub fn within(
+        clip: u64,
+        frame: u32,
+        size: (u32, u32),
+        bound: IRect,
+        paper: Option<[u8; 4]>,
+        items: Vec<Layered<NestedPart>>,
+        made: u64,
+    ) -> Nested {
+        let whole = IRect::new(0, 0, size.0 as i32, size.1 as i32);
+        // what lies wholly past its bound lays nothing there (whatever its mode: laying nothing
         // leaves what is under it), so it is left out, its pictures never unpacked for it
         let mut items = items;
-        items.retain(|item| !items_reach(std::slice::from_ref(item)).intersect(whole).is_empty());
+        items.retain(|item| !items_reach(std::slice::from_ref(item)).intersect(bound).is_empty());
         // (in whole tiles, as placing on the processor lays every pixel of the tiles it reaches:
         // a picture scaled up spreads a little past where its corners land)
-        let area = if paper.is_some() { whole } else { tile_aligned(items_reach(&items)).intersect(whole) };
+        let reach = tile_aligned(items_reach(&items)).intersect(bound);
+        let area = if paper.is_some() { whole.union(reach) } else { reach };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (clip, frame, size, paper).hash(&mut h);
         for item in &items {
@@ -174,15 +190,16 @@ impl Nested {
     }
 
     /// The colour it shows at point `(x, y)` of its pixels (premultiplied, 0..1), clear past its
-    /// size: each picture's pixel under the point (not blended between pixels), laid as its groups
-    /// and masks lay them, over its paper. Quick for a point, to look things up in (a thumbnail, the
-    /// pipette) without drawing the frame.
+    /// area: each picture's pixel under the point (not blended between pixels), laid as its groups
+    /// and masks lay them, over its paper (on its page). Quick for a point, to look things up in (a
+    /// thumbnail, the pipette) without drawing the frame.
     pub fn colour_at(&self, x: f32, y: f32) -> [f32; 4] {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        if !(x >= 0.0 && y >= 0.0 && x < w && y < h) {
+        let a = self.area;
+        if !(x >= a.x0 as f32 && y >= a.y0 as f32 && x < a.x1 as f32 && y < a.y1 as f32) {
             return [0.0; 4];
         }
-        let under = self.paper.map_or([0.0; 4], |p| p.map(|v| f32::from(v) / 255.0));
+        let page = x >= 0.0 && y >= 0.0 && x < self.size.0 as f32 && y < self.size.1 as f32;
+        let under = self.paper.filter(|_| page).map_or([0.0; 4], |p| p.map(|v| f32::from(v) / 255.0));
         colour_over(under, &self.items, &|p: &NestedPart| {
             let back = back_map(p.matrix);
             let c = match &p.nested {

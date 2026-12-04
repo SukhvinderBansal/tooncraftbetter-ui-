@@ -20,6 +20,9 @@ pub struct InsertAt {
     pub first_frame: bool,
     /// The default drawing length, what a one-frame clip's drawing lasts.
     pub drawing_length: u32,
+    /// Centred and fitted by its whole canvas, not by what its first frame shows: a picture taken
+    /// in, whose layer covers the whole picture, its see-through parts too.
+    pub whole_canvas: bool,
 }
 
 /// The box round what `clip` shows at frame `frame` (from 1), in its own pixels (`[x0, y0, x1,
@@ -94,14 +97,16 @@ pub fn insert_target(clip: &Clip, canvas: (u32, u32), frame: u32) -> [f32; 4] {
 
 impl Project {
     /// A symbol layer "Layer 1" showing symbol clip `id`, placed in `target` (`[x0, y0, x1, y1]`,
-    /// see [`insert_target`]): what its first frame shows (its whole canvas when that is empty; the
-    /// camera's rectangle when it has a camera, what the layer then shows) centred on the target, at
-    /// its size or shrunk to fit it, never enlarged. None when there is no such clip.
-    pub fn placed_symbol_layer(&mut self, id: Id, target: [f32; 4]) -> Option<DrawingLayer> {
+    /// see [`insert_target`]): what its first frame shows (its whole canvas when that is empty or
+    /// with `whole_canvas`, a picture taken in; the camera's rectangle when it has a camera, what
+    /// the layer then shows) centred on the target, at its size or shrunk to fit it, never
+    /// enlarged. None when there is no such clip.
+    pub fn placed_symbol_layer(&mut self, id: Id, target: [f32; 4], whole_canvas: bool) -> Option<DrawingLayer> {
         let s = self.symbol(id)?;
         let whole = [0.0, 0.0, s.width.max(1) as f32, s.height.max(1) as f32];
         let [x0, y0, x1, y1] = match s.clip.camera_at(1) {
             Some((cam, _)) => [0.0, 0.0, cam.width.max(1) as f32, cam.height.max(1) as f32],
+            None if whole_canvas => whole,
             None => content_bounds(&s.clip, 1).unwrap_or(whole),
         };
         let (cw, ch) = (x1 - x0, y1 - y0);
@@ -122,7 +127,7 @@ impl Project {
     pub fn insert_symbol_row(&mut self, clip: &mut Clip, canvas: (u32, u32), id: Id, at: InsertAt) -> Option<usize> {
         let s = self.symbol(id)?;
         let (name, span) = (s.clip.name.clone(), symbol_span(s, clip.fps, at.drawing_length));
-        let layer = self.placed_symbol_layer(id, insert_target(clip, canvas, at.frame))?;
+        let layer = self.placed_symbol_layer(id, insert_target(clip, canvas, at.frame), at.whole_canvas)?;
         let frame = at.frame.max(1);
         let start = if at.first_frame { 1 } else { frame };
         let end = frame.max(start.saturating_add(span - 1));
@@ -304,7 +309,7 @@ mod tests {
     }
 
     fn at(selected: Option<usize>, frame: u32) -> InsertAt {
-        InsertAt { selected, frame, first_frame: false, drawing_length: 1 }
+        InsertAt { selected, frame, first_frame: false, drawing_length: 1, whole_canvas: false }
     }
 
     #[test]

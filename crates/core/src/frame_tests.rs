@@ -515,13 +515,14 @@ fn the_canvas_composites_symbols_frames_on_the_gpu_within_a_level_of_their_pictu
     assert!(most <= 1, "{most}");
     assert!(count * 100 < cpu.len(), "{count}");
     assert!(undrawn, "its picture wasn't drawn for the canvas nor for its thumbnails");
-    // the thumbnails, looked up in the layout (framed by its area, a little wider than the drawn
-    // picture's ink): as much shows, never nothing
+    // the thumbnails, looked up in the layout (framed by its area, wider than the drawn picture's
+    // ink: the turned inner frame's whole box, which may reach past the outer clip's page, as
+    // what a clip holds past its canvas shows): as much shows, never nothing
     let inked = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
     for (a, b) in [(&cpu_thumbs.0, &gpu_thumbs.0), (&cpu_thumbs.1, &gpu_thumbs.1)] {
         let (a, b) = (inked(a), inked(b));
         println!("a thumbnail: {a} pixels inked from the drawn picture, {b} from the layout");
-        assert!(b > 0 && b * 3 > a && b < a * 3, "{a} {b}");
+        assert!(b > 0 && b * 4 > a && b < a * 4, "{a} {b}");
     }
 }
 

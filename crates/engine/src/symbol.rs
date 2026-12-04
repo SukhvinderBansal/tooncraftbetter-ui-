@@ -1484,7 +1484,12 @@ fn laid_frame_cut(
     let pending = pictures.pending;
     pictures.pending |= was;
     let (w, h) = framing(&s.clip, frame).unwrap_or((s.width.max(1), s.height.max(1)));
-    let picture = pictures.drawn_when_read(s.clip.id, frame, canvas, w > canvas.0 || h > canvas.1, chain);
+    // (reaching past the holder's canvas: a clip larger than it, or pictures past the clip's own)
+    let page = IRect::from_size(canvas.0, canvas.1);
+    let past = w > canvas.0
+        || h > canvas.1
+        || nested.as_ref().map_or(framing(&s.clip, frame).is_none(), |n| n.area.intersect(page) != n.area);
+    let picture = pictures.drawn_when_read(s.clip.id, frame, canvas, past, chain);
     // (laid out with a video's picture still coming: laid out again next time)
     if !pending {
         pictures.keep_layout(s.clip.id, frame, canvas, nested.clone(), picture.clone());
@@ -1522,7 +1527,20 @@ fn laid_frame(
     // (what lies past the holder's canvas shows past it, as far as its pictures reach there)
     let reach = crate::raster::reach_of(holder.0.max(1), holder.1.max(1));
     let size = (w.min(reach.x1.max(1) as u32), h.min(reach.y1.max(1) as u32));
-    Some(Arc::new(Nested::new(s.clip.id, frame, size, paper, items, made)))
+    Some(Arc::new(Nested::within(s.clip.id, frame, size, frame_bound(s, frame, holder), paper, items, made)))
+}
+
+/// Where symbol `s`'s frame `frame` shows in a holder of canvas `holder` (from its top left, its
+/// pixels unscaled): through a camera, the camera's frame; without one, past its canvas too (its
+/// layers lay straight into the holder, uncut), as far as a picture of its canvas and one of the
+/// holder's reach (see [`Raster::reach`]) — never more than the most a picture may hold, and only
+/// where its pictures lie.
+fn frame_bound(s: &Symbol, frame: u32, holder: (u32, u32)) -> IRect {
+    let reach = crate::raster::reach_of(holder.0.max(1), holder.1.max(1));
+    match framing(&s.clip, frame) {
+        Some((w, h)) => IRect::from_size(w, h).intersect(reach),
+        None => crate::raster::reach_of(s.width.max(1), s.height.max(1)).intersect(reach),
+    }
 }
 
 impl SymbolPictures {
@@ -2678,6 +2696,73 @@ mod tests {
             l.pixels.read_rect_any(IRect::new(0, 0, 205, 205)),
             shown.pixels.read_rect_any(IRect::new(0, 0, 205, 205))
         );
+    }
+
+    /// A clip's layer moved past its canvas's top shows there in its holder (the clip's layers lay
+    /// straight into it, uncut by the clip's canvas), on the processor and laid out for the GPU,
+    /// its paper on its page only; a layer holding pixels past the canvas unmoved shows them too.
+    #[test]
+    fn a_symbol_shows_what_its_clip_holds_past_its_canvas() {
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let mut p = Project::new("s", 100, 50, 24);
+        p.scenes[0].background_visible = false;
+        // the clip, 100 × 50: a red block at (40..60, 5..15) on a layer moved up 20 (so at y -15..-5)
+        let mut row = p.new_animation_layer("Face");
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels = Raster::new(100, 50);
+        d.layers[0].pixels.paste(40, 5, 20, 10, &red.repeat(200));
+        d.layers[0].transform = Transform { position: Vec2::new(0.0, -20.0), ..Transform::still_at(Vec2::ZERO) };
+        // and a blue one at (70..80, -12..-8) held past the canvas by an unmoved layer
+        let mut held = d.layers[0].clone();
+        held.id = p.new_id();
+        held.transform = Transform::default();
+        held.pixels = Raster::new(100, 50);
+        held.pixels.paste_any(70, -12, 10, 4, &blue.repeat(40));
+        d.layers.push(held);
+        row.drawings = vec![d];
+        let id = p.new_symbol("Face", (100, 50), 24, vec![row]);
+        let clip = &mut p.symbols[0].clip;
+        (clip.background_visible, clip.background_in_symbols, clip.background_infinite) = (true, true, false);
+        let paper = clip.paper_colour_at(1).premultiplied_bytes();
+        // the symbol moved down 30 in the scene: the red block lands at y 15..25, the blue at 18..22
+        let mut l = p.new_symbol_layer("Face", id, Vec2::new(50.0, 25.0));
+        l.transform.position = Vec2::new(50.0, 55.0);
+        p.scenes[0].layers[0].drawings[0].layers = vec![l];
+        let at =
+            |frame: &[u8], x: usize, y: usize| frame.get((y * 100 + x) * 4..(y * 100 + x) * 4 + 4).unwrap().to_vec();
+        // drawn on the processor
+        let mut cpu = p.clone();
+        cpu.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        let shown = cpu.scenes[0].layers[0].drawings[0].layers[0].clone();
+        assert_eq!(shown.pixels.pixel_at(45, -10), red);
+        assert_eq!(shown.pixels.pixel_at(75, -10), blue);
+        let frame =
+            render::frame(&cpu.scenes[0], &cpu.file, 1, (100, 50), 100, 50, render::Resampling::default(), 4096);
+        for y in [15, 20, 24] {
+            assert_eq!(at(&frame, 45, y), red, "y {y}");
+        }
+        assert_eq!(at(&frame, 75, 20), blue);
+        // (above the block nothing; the paper only on the clip's page, from y 30)
+        assert_eq!(at(&frame, 45, 13), [0; 4]);
+        assert_eq!(at(&frame, 5, 20), [0; 4]);
+        assert_eq!(at(&frame, 5, 40), paper);
+        // laid out for the GPU: its area reaches the blocks (within what a picture may hold), its
+        // colours there as drawn; its picture read draws what the processor drew
+        let mut gpu = p.clone();
+        let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        gpu.show_symbols(0, None, 1, &mut pictures);
+        let l = gpu.scenes[0].layers[0].drawings[0].layers[0].clone();
+        let n = l.symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+        assert!(n.area.y0 <= -15 && n.area.y1 >= 50 && n.area.x1 >= 100, "{:?}", n.area);
+        let bound = crate::raster::reach_of(100, 50);
+        assert_eq!(n.area.intersect(bound), n.area);
+        assert_eq!(n.colour_at(45.5, -9.5), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(n.colour_at(75.5, -9.5), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(n.colour_at(5.5, -9.5), [0.0; 4]);
+        assert!(l.pixels.has_beyond());
+        let all = IRect::new(0, -20, 100, 50);
+        assert_eq!(l.pixels.read_rect_any(all), shown.pixels.read_rect_any(all));
     }
 
     #[test]

@@ -323,6 +323,7 @@ impl HostShared {
     }
 
     /// Whether its start is done (its code made ready, what it does as it starts done).
+    #[cfg(test)]
     pub(crate) fn has_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }

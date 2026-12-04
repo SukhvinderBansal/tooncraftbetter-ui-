@@ -202,3 +202,57 @@ fn cuts_too_near_the_one_before_or_the_end_are_one() {
     assert_eq!(pieces[1][3], p(0.5));
     assert_eq!(pieces[2][3], c[3]);
 }
+
+/// A circle of four points with handles.
+fn circle(cx: f32, cy: f32, r: f32) -> Subpath {
+    let k = 0.552_284_8 * r;
+    let point = |x: f32, y: f32, dx: f32, dy: f32| PathPoint {
+        at: Vec2::new(x, y),
+        inward: Some(Vec2::new(x - dx, y - dy)),
+        outward: Some(Vec2::new(x + dx, y + dy)),
+    };
+    Subpath {
+        points: vec![
+            point(cx + r, cy, 0.0, k),
+            point(cx, cy + r, -k, 0.0),
+            point(cx - r, cy, 0.0, -k),
+            point(cx, cy - r, k, 0.0),
+        ],
+        closed: true,
+    }
+}
+
+#[test]
+fn two_shapes_joined_keep_their_own_points_and_curves() {
+    // overlapping squares: one run round both, through the places their sides cross
+    let both = joined(&[square(0.0, 0.0, 10.0)], &[square(5.0, 5.0, 10.0)]).unwrap();
+    assert_eq!(both.len(), 1);
+    assert_eq!(
+        places(&both[0]),
+        vec![(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0), (5.0, 10.0), (0.0, 10.0)]
+    );
+    // one wholly inside the other: the outer one as it was
+    assert_eq!(joined(&[square(0.0, 0.0, 20.0)], &[square(5.0, 5.0, 5.0)]).unwrap(), vec![square(0.0, 0.0, 20.0)]);
+    assert_eq!(joined(&[square(5.0, 5.0, 5.0)], &[square(0.0, 0.0, 20.0)]).unwrap(), vec![square(0.0, 0.0, 20.0)]);
+    // overlapping circles: each one's points outside the other kept where they were, and the
+    // outline fills what the two filled
+    let both = joined(&[circle(0.0, 0.0, 10.0)], &[circle(15.0, 0.0, 10.0)]).unwrap();
+    assert_eq!(both.len(), 1);
+    let at = places(&both[0]);
+    for p in [(0.0, 10.0), (-10.0, 0.0), (0.0, -10.0), (15.0, 10.0), (25.0, 0.0), (15.0, -10.0)] {
+        assert!(at.contains(&p), "{p:?} not kept in {at:?}");
+    }
+    assert_eq!(at.len(), 8);
+    let outline = flatten_all(&both, 0.01);
+    for y in -12..=12 {
+        for x in -12..=27 {
+            let p = P { x: f64::from(x) + 0.37, y: f64::from(y) + 0.21 };
+            let r = p.x.hypot(p.y).min((p.x - 15.0).hypot(p.y));
+            if (r - 10.0).abs() > 0.1 {
+                assert_eq!(inside(&outline, p), r < 10.0, "at {p:?}");
+            }
+        }
+    }
+    // a stretch of outline the two share can't be told inside or out: left to the caller
+    assert!(joined(&[square(0.0, 0.0, 10.0)], &[square(10.0, 4.0, 10.0)]).is_none());
+}

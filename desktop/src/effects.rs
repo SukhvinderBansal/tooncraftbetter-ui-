@@ -1,14 +1,15 @@
 //! The Properties panel's effects in egui: the Effects card (a row per effect with its badge,
-//! name and eye; tap to select, drag to reorder, "+" for the Add Effect page), the selected
+//! name and eye; tap to select, swipe right to select beside it, swipe left for Delete, hold and
+//! drag to reorder, "+" for the Add Effect page), the selected
 //! effect's settings card, and the Add Effect page. What each control does is the core's.
 
 use crate::ui::theme;
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
-use tooncraft_core::Session;
 use tooncraft_core::chrome;
 use tooncraft_core::chrome::cards as k;
 use tooncraft_core::editor::effect_menu::EffectAction;
-use tooncraft_core::editor::{EffectControl, EffectRowKind};
+use tooncraft_core::editor::{EffectControl, EffectInfo, EffectRowKind};
+use tooncraft_core::{LayerList, Session};
 
 use crate::icons::Icon;
 use crate::ui::{Typed, UiState, bold, c, semibold};
@@ -27,6 +28,38 @@ fn badge(p: &egui::Painter, at: egui::Pos2, kind: i64) {
     if let Some(icon) = tooncraft_core::icons::effect_icon(kind) {
         let r = Rect::from_center_size(at, vec2(z.badge_icon, z.badge_icon));
         crate::icons::draw_on(p, r, icon, c(theme().accent1), c(theme().effect_disc));
+    }
+}
+
+/// An effect row's ground: the selected one in the accent, those selected beside it in the second
+/// selection colour.
+fn ground_of(e: &EffectInfo) -> u32 {
+    if e.selected {
+        theme().row_selected
+    } else if e.secondary {
+        theme().row_secondary
+    } else {
+        theme().effect_row
+    }
+}
+
+/// Effect `e`'s row in `r`: a rounded strip inset from the card's sides, the badge, with `name` the
+/// name (not while it is being typed) and, with `eye`, the eye's picture (where it takes no press: a
+/// lifted, swiped or dragged row).
+fn paint_row(p: &egui::Painter, r: Rect, e: &EffectInfo, name: bool, eye: bool) {
+    let ground = ground_of(e);
+    let ink = crate::ui::ink_on(ground);
+    p.rect_filled(r.shrink2(vec2(ROW_INSET, 0.0)), ROW_RADIUS, c(ground));
+    badge(p, pos2(r.left() + 26.0, r.center().y), e.kind);
+    if name {
+        let name_colour = if e.visible { c(ink) } else { c(ink).gamma_multiply(0.5) };
+        let at = pos2(r.left() + k::EFFECT_NAME_X, r.center().y);
+        p.text(at, Align2::LEFT_CENTER, &e.name, FontId::proportional(15.0), name_colour);
+    }
+    if eye {
+        let icon = if e.visible { Icon::Eye } else { Icon::EyeClosed };
+        let at = Rect::from_center_size(pos2(r.right() - 25.0, r.center().y), vec2(38.0, 38.0));
+        crate::icons::draw_on(p, at, icon, c(ink), c(ground));
     }
 }
 
@@ -55,23 +88,77 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
             state.effect_menu = Some(EffectMenuAt { row, header: true, anchor: at });
         }
     }
-    let mut drop: Option<(usize, usize)> = None;
+    // the rows, where a drag puts them: a tap selects one (the selected one: its menu), one swiped
+    // to the right joins the selected ones (or leaves them), to the left uncovers Delete, and one
+    // held lifts to be dragged elsewhere (the eyes and a name being typed take their own presses)
+    let kind = if row { LayerList::RowEffects } else { LayerList::Effects };
+    let area = crate::reorder::ListArea {
+        list: kind,
+        origin: pos2(left, top + HEADER),
+        width,
+        visible: ROW * list.len() as f32,
+    };
+    let view = area.view(ui, session);
+    let swipes = crate::reorder::swipe_views(ui, session);
+    let row_at =
+        |i: usize| Rect::from_min_size(pos2(left, area.top(view.as_ref(), i, i as f32 * ROW)), vec2(width, ROW));
+    let eye_of = |r: Rect| Rect::from_center_size(pos2(r.right() - 25.0, r.center().y), vec2(38.0, 38.0));
+    let renaming_id = state.effect_rename.as_ref().filter(|(r2, _, _)| *r2 == row).map(|(_, id, _)| *id);
+    let renaming_at = |e: &EffectInfo| renaming_id == Some(e.id);
+    let rows: Vec<Option<Rect>> = (0..list.len()).map(|i| Some(row_at(i))).collect();
+    // the eyes take their own presses, but where a row's Delete shows
+    let out: Vec<usize> =
+        swipes.iter().filter(|s| s.list == kind && s.offset < 0.0).map(|s| s.index as usize).collect();
+    let mut blocked: Vec<Rect> =
+        rows.iter().enumerate().filter(|(i, _)| !out.contains(i)).filter_map(|(_, r)| r.map(eye_of)).collect();
+    blocked.extend(list.iter().zip(&rows).filter(|(e, _)| renaming_at(e)).filter_map(|(_, r)| *r));
+    if let Some(i) = area.input(ui, session, state, &rows, &blocked)
+        && let Some(e) = list.get(i)
+    {
+        // a tap on the selected effect opens its menu, pointing at the row's left edge
+        if e.selected {
+            state.effect_menu = Some(EffectMenuAt { row, header: false, anchor: pos2(left, row_at(i).center().y) });
+        } else {
+            session.select_effect(Some(e.id));
+        }
+    }
+    // a row pressed swipes or drags: the cards don't scroll with it
+    if state.list_press.is_some_and(|(l, _)| l == kind) {
+        crate::properties::claim_panel_press(ui);
+    }
     for (i, e) in list.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(left, top + HEADER + ROW * i as f32), vec2(width, ROW));
-        // each row a rounded strip inset from the card's sides, the selected one in the accent
-        let ground = if e.selected { theme().row_selected } else { theme().effect_row };
-        p.rect_filled(r.shrink2(vec2(ROW_INSET, 0.0)), ROW_RADIUS, c(ground));
-        badge(&p, pos2(r.left() + 26.0, r.center().y), e.kind);
+        let r = row_at(i);
+        let ground = ground_of(e);
         let ink = crate::ui::ink_on(ground);
-        let name_colour = if e.visible { c(ink) } else { c(ink).gamma_multiply(0.5) };
-        let eye = Rect::from_center_size(pos2(r.right() - 25.0, r.center().y), vec2(38.0, 38.0));
+        let renaming = renaming_at(e);
+        match view.as_ref().filter(|v| v.index as usize == i) {
+            // its place stays empty while its picture is dragged
+            Some(v) if !v.in_place => continue,
+            Some(v) if v.scale != 1.0 => {
+                paint_row(&area.lifted(ui, r, v.scale), r, e, true, true);
+                continue;
+            }
+            _ => {}
+        }
+        // swiped: the row moved right over the strip behind it, or left off its Delete
+        let (shift, actions) = crate::reorder::shift_of(view.as_ref(), &swipes, kind, i);
+        if shift != 0.0 {
+            if shift > 0.0 {
+                crate::reorder::swipe_strip(&p, r.shrink2(vec2(ROW_INSET, 0.0)), shift);
+            }
+            crate::reorder::action_strip(&p, r, shift, &actions);
+            paint_row(&p, r.translate(vec2(shift, 0.0)), e, true, true);
+            continue;
+        }
+        paint_row(&p, r, e, !renaming, false);
+        let eye = eye_of(r);
         // Rename: the name typed in place, kept when typing ends
-        let renaming = state.effect_rename.as_ref().is_some_and(|(r2, id, _)| *r2 == row && *id == e.id);
         if renaming {
             let field = Rect::from_min_max(
                 pos2(r.left() + k::EFFECT_NAME_X, r.top() + 6.0),
                 pos2(eye.left() - 4.0, r.bottom() - 6.0),
             );
+            let name_colour = if e.visible { c(ink) } else { c(ink).gamma_multiply(0.5) };
             let mut done = Typed::Going;
             if let Some((_, _, typed)) = state.effect_rename.as_mut() {
                 let edit = ui.put(
@@ -91,47 +178,20 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
             {
                 session.rename_effect(r2, id, typed);
             }
-        } else {
-            let name_at = pos2(r.left() + k::EFFECT_NAME_X, r.center().y);
-            p.text(name_at, Align2::LEFT_CENTER, &e.name, FontId::proportional(15.0), name_colour);
         }
         let icon = if e.visible { Icon::Eye } else { Icon::EyeClosed };
-        let body = Rect::from_min_max(r.min, pos2(eye.left(), r.bottom()));
-        let response = ui.interact(body, ui.scope_id().with(("effect row", row, e.id)), Sense::click_and_drag());
-        // a row pressed drags to a new place: the cards don't scroll with it
-        if response.is_pointer_button_down_on() {
-            crate::properties::claim_panel_press(ui);
-        }
         let painter = ui.painter().clone();
         if crate::ui::row_icon_button(ui, &painter, eye, (icon, ink, ground), &format!("effect eye {}", e.id)).clicked()
         {
             session.set_effect_visible(row, e.id, !e.visible);
-        } else if response.clicked() && !renaming {
-            // a tap on the selected effect opens its menu, pointing at the row's left edge
-            if e.selected {
-                state.effect_menu = Some(EffectMenuAt { row, header: false, anchor: pos2(left, r.center().y) });
-            } else {
-                session.select_effect(Some(e.id));
-            }
-        }
-        if response.drag_stopped()
-            && let Some(at) = response.interact_pointer_pos()
-        {
-            let to = crate::ui::within(((at.y - top - HEADER) / ROW).floor(), 0.0, list.len().saturating_sub(1) as f32)
-                as usize;
-            drop = Some((i, to));
-        }
-        if response.dragged()
-            && let Some(at) = ui.ctx().pointer_latest_pos()
-        {
-            let y = crate::ui::within(at.y, top + HEADER, top + height - 4.0);
-            p.line_segment([pos2(left + 10.0, y), pos2(left + width - 10.0, y)], Stroke::new(2.0, c(theme().accent1)));
         }
     }
-    if let Some((from, to)) = drop
-        && from != to
+    if let Some(v) = &view
+        && let Some((rect, painter)) = area.preview(ui, v)
+        && let Some(e) = list.get(v.index as usize)
     {
-        session.move_effect(row, from as u32, to as u32);
+        paint_row(&painter, rect, e, true, true);
+        crate::reorder::count_badge(&painter, rect, v.count);
     }
     if state.effect_menu.is_some_and(|m| m.row == row) {
         effect_menu(ui, session, state);

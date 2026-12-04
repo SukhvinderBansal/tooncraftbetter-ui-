@@ -147,12 +147,12 @@ impl VectorStroke {
                 let mut shape = self.line(&[]);
                 let fitted = tools::line_points(&self.points, self.brush.vector_smoothing, self.brush.spacing);
                 shape.subpaths = vec![Subpath { points: fitted, closed: false }];
-                tools::place(art, shape, self.behind, false, tools::outline_tolerance(self.brush.vector_smoothing));
+                tools::place(art, shape, self.behind, false);
                 true
             }
             VectorKind::Shape => match tools::traced_shape(&self.stamp, self.colour, self.brush.vector_smoothing) {
                 Some(shape) => {
-                    tools::place(art, shape, self.behind, merge, tools::outline_tolerance(self.brush.vector_smoothing));
+                    tools::place(art, shape, self.behind, merge);
                     true
                 }
                 None => false,
@@ -256,8 +256,9 @@ impl Editor {
         self.fill_flash = (!lines.is_empty()).then_some((lines, self.lq.now));
     }
 
-    /// The fill's flash at time `now` (seconds, the editor's clock): the lines on the screen and how
-    /// opaque they are; none once it has faded.
+    /// The fill's flash at time `now` (seconds, the editor's clock): the lines on the screen (in
+    /// interface units, as the other overlays give theirs) and how opaque they are; none once it
+    /// has faded.
     pub fn fill_flash(&self, now: f64) -> Option<(Vec<Vec<Vec2>>, f32)> {
         let (lines, since) = self.fill_flash.as_ref()?;
         let gone = ((now - since) / FILL_FLASH_SECONDS).clamp(0.0, 1.0);
@@ -265,7 +266,8 @@ impl Editor {
             return None;
         }
         let m = self.view().to_screen();
-        let screen = lines.iter().map(|l| l.iter().map(|p| m.apply(*p)).collect()).collect();
+        let density = self.viewport.density.max(1e-3);
+        let screen = lines.iter().map(|l| l.iter().map(|p| m.apply(*p) * (1.0 / density)).collect()).collect();
         Some((screen, (1.0 - gone) as f32))
     }
 }
@@ -433,6 +435,21 @@ mod tests {
         let done = e.stroke_begin(p, 1.0);
         e.stroke_end();
         done
+    }
+
+    #[test]
+    fn the_open_area_flash_lies_over_its_lines_on_a_dense_screen() {
+        // 1.5 screen pixels an interface unit: the flash is given in interface units, as every
+        // overlay is (the interfaces scale it to the screen), so it lies over its lines there
+        let mut e = Editor::new(Project::new("t", 200, 100, 24));
+        e.set_viewport(Viewport { width: 450.0, height: 300.0, density: 1.5, insets: [0.0; 4] });
+        e.set_now(10.0);
+        let corner = Vec2::new(120.0, 80.0);
+        e.flash_open(vec![vec![Vec2::new(20.0, 10.0), corner]], tooncraft_engine::geom::Affine::IDENTITY);
+        let (lines, _) = e.fill_flash(10.0).expect("the flash");
+        let pixels = e.view().to_screen().apply(corner);
+        let got = lines.iter().flatten().last().copied().unwrap();
+        assert!(got.distance(pixels * (1.0 / 1.5)) < 1e-3, "{got:?} is {pixels:?} in units");
     }
 
     fn with_mode(e: &mut Editor, mode: BrushMode) {

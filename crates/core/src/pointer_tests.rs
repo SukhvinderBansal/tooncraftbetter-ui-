@@ -267,3 +267,50 @@ fn a_fast_pens_samples_wait_for_the_frame_and_every_frame_shows_the_line_at_the_
     assert!(!crate::moves_waiting(&s.shared));
     pen(&s, Phase::Up, 5);
 }
+
+/// A pen stroke's line in the log ends with its lag, as the session watches it: the brush and its
+/// size, its samples' time to the frame that showed them, the frames gathered while it was laid
+/// (a frame every 8 samples, as the canvas's own thread takes them in), the most samples waiting
+/// in the queue at once (8) and how many a frame showed (the press and 24 samples over 3 frames).
+#[test]
+fn a_pen_stroke_s_line_tells_its_lag() {
+    let s = session();
+    s.tap_tool(Tool::Brush);
+    let (name, size) = s.edit(|e| (e.brush().name.clone(), e.brush_size_px()));
+    s.shared.frames_take_moves.store(true, std::sync::atomic::Ordering::Release);
+    let canvas_at = |k: u32| (40.0 + 4.0 * k as f32, 250.0);
+    let pen = |s: &Session, phase: Phase, k: u32| {
+        let (x, y) = on_screen(s, canvas_at(k));
+        s.pointer_now(1, phase, PointerKind::Pen, x, y, 0.6, 0.0, 0.0, 0.0, 0.0);
+    };
+    let started = Instant::now();
+    let ((), lines) = crate::applog::notes::capture::captured(|| {
+        pen(&s, Phase::Down, 0);
+        for k in 1..=24u32 {
+            let at = on_screen(&s, canvas_at(k));
+            s.pointer_moves(1, PointerKind::Pen, vec![PointerSample { pressure: 0.6, ..sample(at) }]);
+            if k % 8 == 0 {
+                let (g, _) = crate::gather_away(&s.shared, 0.0, |_| true).expect("gathered");
+                s.shared.frame_took(&g, Duration::ZERO);
+            }
+        }
+        pen(&s, Phase::Up, 24);
+    });
+    let took = started.elapsed();
+    let strokes: Vec<&String> = lines.iter().filter(|l| l.starts_with("stroke: ")).collect();
+    assert_eq!(strokes.len(), 1, "{lines:?}");
+    let line = strokes[0];
+    println!("{line}");
+    let short = crate::applog::input::short;
+    assert!(line.contains(&format!(", lifted; “{name}” at {} px; pen to paint ", short(size))), "{line}");
+    assert!(line.contains(" ms at most; 3 frames, "), "{line}");
+    assert!(line.contains("; at most 8 samples waiting at once, 8.3 a frame; stamps "), "{line}");
+    // no sample waited longer than the whole stroke took
+    let most: f32 = line
+        .split(" ms at most")
+        .next()
+        .and_then(|l| l.rsplit(", ").next())
+        .and_then(|n| n.parse().ok())
+        .expect("the most");
+    assert!(most <= took.as_secs_f32() * 1000.0, "{most} ms of {took:?}");
+}

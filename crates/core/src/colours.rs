@@ -159,6 +159,45 @@ pub const GRADIENT_SHIFT: f32 = 36.0;
 /// Where the Values page ends (the last track's bottom).
 const VALUES_END: f32 = 458.0;
 
+/// The opacity slider (shown while the colour edited takes an alpha, on every page but Palettes;
+/// 26 tall, its 20 tall track in the middle) and the gap above it take this much at the foot of
+/// the page above: Classic's square and the wheel that much smaller (the wheel kept in the
+/// middle), the floating Values page's parts higher by a share of it, more the lower they sit
+/// ([`colour_values_at`]). On the popover's Values page it sits in the room between the sliders
+/// and the current palette.
+pub const OPACITY_ROOM: f32 = GRADIENT_SHIFT;
+/// The checker under the opacity slider's track (round ends, as every track): squares this wide,
+/// white ones at this strength between clear ones.
+pub const CHECKER: f32 = 5.0;
+pub const CHECKER_ALPHA: f32 = 0.2;
+
+/// The opacity slider's track's top (from the card's top) on page `tab` of the picker as laid out
+/// (`floating`): where Classic's hue bar is without it (the page's foot it takes), or on the
+/// popover's Values page halfway between the sliders' end and the current palette's title.
+#[uniffi::export]
+pub fn colour_opacity_top(floating: bool, tab: ColourTab) -> f32 {
+    if tab == ColourTab::Values && !floating {
+        return (VALUES_END + PALETTE_MID - PALETTE_TITLE_MID - TRACK) / 2.0;
+    }
+    colour_sizes_for(floating).hue_bar_top
+}
+
+/// Where a part of the Values page at `y` (from the card's top, as laid out with neither slider)
+/// goes while the gradient slider (`gradient`) and the opacity slider (`opacity`) show.
+#[uniffi::export]
+pub fn colour_values_at(floating: bool, gradient: bool, opacity: bool, y: f32) -> f32 {
+    let end = if floating { compact_values().end } else { VALUES_END };
+    let mut at = y;
+    if gradient {
+        at += shift_before(y, end);
+    }
+    // the floating page gives up the opacity slider's room at its foot (the popover's has room)
+    if opacity && floating && y.is_finite() {
+        at -= OPACITY_ROOM * ((y - TOP) / (end - TOP)).clamp(0.0, 1.0);
+    }
+    at
+}
+
 /// How far a part of the Values page at `y` (from the popover's top) moves down while the
 /// gradient slider shows: all of [`GRADIENT_SHIFT`] at the content's top, nothing at the page's end.
 #[uniffi::export]
@@ -410,6 +449,9 @@ pub struct ColourSizes {
     pub menu_icon: f32,
     pub menu_arrow: f32,
     pub gradient_shift: f32,
+    pub opacity_room: f32,
+    pub checker: f32,
+    pub checker_alpha: f32,
     /// The layout of the floating panel ([`colour_sizes_for`]).
     pub floating: bool,
     /// Whether the recent colours and the current palette show under the first pages (as a
@@ -571,6 +613,9 @@ fn popover_sizes() -> ColourSizes {
         menu_icon: MENU_ICON,
         menu_arrow: MENU_ARROW,
         gradient_shift: GRADIENT_SHIFT,
+        opacity_room: OPACITY_ROOM,
+        checker: CHECKER,
+        checker_alpha: CHECKER_ALPHA,
         floating: false,
         lists: true,
         kind_left: POPOVER_WIDTH - crate::editor::gradients::KIND_RIGHT - KIND_BOX,
@@ -948,6 +993,31 @@ pub fn track_knob_x(position: f32, width: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_opacity_slider_takes_the_pages_foot_or_the_room_under_the_values() {
+        // Classic and Wheel: where the hue bar is without it, the page giving up its room
+        assert_eq!(colour_opacity_top(false, ColourTab::Classic), HUE_BAR_TOP);
+        assert_eq!(colour_opacity_top(false, ColourTab::Wheel), HUE_BAR_TOP);
+        let z = colour_sizes_for(false);
+        assert!(z.hue_bar_top - OPACITY_ROOM + TRACK < HUE_BAR_TOP - 3.0);
+        // the popover's Values page: between the sliders and the palette's title, nothing moved
+        let top = colour_opacity_top(false, ColourTab::Values);
+        assert!(top - 3.0 > VALUES_END && top + TRACK + 3.0 < PALETTE_MID - PALETTE_TITLE_MID);
+        assert_eq!(colour_values_at(false, false, true, 300.0), 300.0);
+        // floating: the page's parts higher, the hexadecimal field clear of the slider's box
+        let f = colour_sizes_for(true);
+        let top = colour_opacity_top(true, ColourTab::Values);
+        assert_eq!(top, f.hue_bar_top);
+        let hex = colour_values_at(true, false, true, f.hex_top);
+        assert!(hex < f.hex_top && hex + f.hex_height <= top - 3.0, "{hex} {top}");
+        assert_eq!(
+            colour_values_at(true, false, true, f.selector_top),
+            f.selector_top - OPACITY_ROOM * (COMPACT_MARGIN / (compact_values().end - TOP))
+        );
+        // with the gradient slider too: as before at the top
+        assert_eq!(colour_values_at(true, true, false, TOP), TOP + GRADIENT_SHIFT);
+    }
+
     use super::*;
     use crate::Phase;
 

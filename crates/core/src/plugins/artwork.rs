@@ -703,7 +703,8 @@ fn layers_add(state: &mut Call<'_>, args: &Value) -> Answer {
             e.current_drawing().and_then(|d| d.layers.get(at)).map(|l| l.id)
         })
         .ok_or_else(ApiError::no_document)?;
-    id.map(|id| json!({ "id": id })).ok_or_else(|| ApiError::refused("there's no drawing on the current frame"))
+    id.map(|id| json!({ "id": id }))
+        .ok_or_else(|| ApiError::refused("the selected row takes no layer: it is locked or holds no drawings"))
 }
 
 /// `change` made to layer `args.id` of the current drawing, by its place there.

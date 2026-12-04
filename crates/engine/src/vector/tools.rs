@@ -10,10 +10,10 @@ use crate::colour::Rgba;
 use crate::geom::{IRect, Vec2};
 use crate::raster::Raster;
 use crate::vector::boolean::{self, Pieces};
-use crate::vector::fit;
 use crate::vector::path::{PathPoint, Subpath, signed_area};
 use crate::vector::scan::{self, FillRule};
 use crate::vector::{Paint, VectorArt, VectorShape, even_odd_inside};
+use crate::vector::{fit, overlaps};
 
 /// The least alpha (of 255) a traced stroke's outline encloses.
 pub const TRACE_THRESHOLD: u8 = 123;
@@ -254,11 +254,17 @@ fn same_paint(a: &Paint, b: &Paint) -> bool {
     }
 }
 
+/// How far a merged outline may stray (on average squared, as [`fit::fit_outline`] takes it) when
+/// the two can't be joined keeping their curves and the join is fitted with curves again: both
+/// shapes were fitted once already, so the merge keeps closely to what they are; fitted as loosely
+/// as the brush smooths, every stroke merged would reshape the whole outline.
+const MERGED_TOLERANCE: f32 = 0.02;
+
 /// Puts a new brush shape on the layer: on top (or at the bottom when drawn behind), merged into
 /// the shape it lands on when `merge` is on, that shape has no stroke, the same fill and they
-/// overlap (the merged outline fitted with curves again within `tolerance`). Returns the shape's
-/// index.
-pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool, tolerance: f32) -> usize {
+/// overlap. The merged outline keeps both shapes' curves, cut where they meet, so what was drawn
+/// before stays as it was drawn. Returns the shape's index.
+pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool) -> usize {
     let candidate = if behind { 0 } else { art.shapes.len().saturating_sub(1) };
     if merge
         && !shape.has_stroke()
@@ -269,8 +275,10 @@ pub fn place(art: &mut VectorArt, shape: VectorShape, behind: bool, merge: bool,
     {
         let (a, b) = (under.fill_outlines(), shape.fill_outlines());
         if !boolean::intersection(&clean(&a), &clean(&b)).is_empty() {
-            let joined = boolean::union(&[clean(&a), clean(&b)].concat(), FillRule::NonZero);
-            under.subpaths = refit(&joined, tolerance);
+            under.subpaths = overlaps::joined(&under.subpaths, &shape.subpaths).unwrap_or_else(|| {
+                let joined = boolean::union(&[clean(&a), clean(&b)].concat(), FillRule::NonZero);
+                refit(&joined, MERGED_TOLERANCE)
+            });
             return candidate;
         }
     }
@@ -529,22 +537,19 @@ mod tests {
     fn strokes_merge_into_the_shape_below_when_they_overlap_in_its_colour() {
         let mut art = VectorArt::default();
         let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
-        place(&mut art, VectorShape::filled(&[square(0.0, 0.0, 10.0, 10.0)], red), false, true, 0.2);
+        place(&mut art, VectorShape::filled(&[square(0.0, 0.0, 10.0, 10.0)], red), false, true);
         // overlapping, same colour: one shape
-        place(&mut art, VectorShape::filled(&[square(5.0, 5.0, 15.0, 15.0)], red), false, true, 0.2);
+        place(&mut art, VectorShape::filled(&[square(5.0, 5.0, 15.0, 15.0)], red), false, true);
         assert_eq!(art.shapes.len(), 1);
         // apart, or another colour, or merging off: a shape of its own
-        place(&mut art, VectorShape::filled(&[square(50.0, 50.0, 60.0, 60.0)], red), false, true, 0.2);
+        place(&mut art, VectorShape::filled(&[square(50.0, 50.0, 60.0, 60.0)], red), false, true);
         assert_eq!(art.shapes.len(), 2);
-        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, true, 0.2);
+        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, true);
         assert_eq!(art.shapes.len(), 3);
-        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, false, 0.2);
+        place(&mut art, VectorShape::filled(&[square(52.0, 52.0, 58.0, 58.0)], Rgba::BLACK), false, false);
         assert_eq!(art.shapes.len(), 4);
         // behind goes to the bottom
-        assert_eq!(
-            place(&mut art, VectorShape::filled(&[square(0.0, 90.0, 5.0, 95.0)], Rgba::WHITE), true, true, 0.2),
-            0
-        );
+        assert_eq!(place(&mut art, VectorShape::filled(&[square(0.0, 90.0, 5.0, 95.0)], Rgba::WHITE), true, true), 0);
     }
 
     #[test]
@@ -630,5 +635,57 @@ mod tests {
             )],
         };
         assert!(enclosed(&open, Vec2::new(40.0, 30.0)).is_none());
+    }
+
+    #[test]
+    fn a_stroke_merged_into_a_shape_leaves_the_rest_of_it_as_it_was_drawn() {
+        use crate::brush::stroke::{Colours, Sample, StrokeBuilder};
+        use crate::brush::{BrushMode, BrushSettings};
+        use crate::paint::{PaintMode, StrokePaint};
+        // a vector shape brush that smooths its outlines as far as it goes: stamped without
+        // spacing, hard-edged, 41 px wide
+        let brush = BrushSettings {
+            mode: BrushMode::VectorShape,
+            spacing: 0.0,
+            vector_smoothing: 1.0,
+            anti_aliasing: false,
+            ..BrushSettings::new_brush()
+        };
+        let (w, h) = (800u32, 400u32);
+        // a stroke of it from one point to another, as the shape its stamps trace to
+        let stroke = |from: Vec2, to: Vec2| {
+            let ink = Colours { primary: Rgba::BLACK, secondary: Rgba::BLACK };
+            let mut builder = StrokeBuilder::new(&brush, 41.0, ink, 1);
+            let steps = from.distance(to).ceil().max(1.0) as usize;
+            let mut dabs = Vec::new();
+            for k in 0..=steps {
+                let at = from.lerp(to, k as f32 / steps as f32);
+                dabs.extend(builder.add(Sample::new(at.x, at.y, 1.0)));
+            }
+            dabs.extend(builder.finish());
+            let mut stamped = Raster::new(w, h);
+            let mut paint = StrokePaint::new(&Raster::new(w, h), Rgba::BLACK, 1.0, &brush, PaintMode::Paint);
+            let rect = paint.add_dabs(&dabs);
+            paint.apply(&mut stamped, rect);
+            traced_shape(&stamped, Rgba::BLACK, brush.vector_smoothing).unwrap()
+        };
+        let mut art = VectorArt::default();
+        place(&mut art, stroke(Vec2::new(100.0, 300.0), Vec2::new(700.0, 300.0)), false, true);
+        let before = art.render(w, h);
+        // five short strokes off its right half, each merged into it
+        for k in 0..5 {
+            let x = 250.0 + 90.0 * k as f32;
+            let tick = stroke(Vec2::new(x, 300.0), Vec2::new(x + 20.0, 200.0 + 30.0 * k as f32));
+            place(&mut art, tick, false, true);
+        }
+        assert_eq!(art.shapes.len(), 1);
+        let after = art.render(w, h);
+        // its left end, well away from them, is as it was drawn (two of them graze its edge, where
+        // the outlines are joined by a close refit instead, under half a pixel off)
+        let moved = (0..h)
+            .flat_map(|y| (0..200u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| before.pixel(x, y)[3].abs_diff(after.pixel(x, y)[3]) > 64)
+            .count();
+        assert!(moved <= 32, "{moved} pixels of the first stroke's far end moved");
     }
 }

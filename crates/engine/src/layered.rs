@@ -268,18 +268,27 @@ pub fn lay(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
     if src.grid() != (cols, rows) || o <= 0.0 {
         return;
     }
+    let lay_tile = |tile: &mut Tile, top: &Tile| {
+        for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
+            if s[3] == 0 {
+                continue;
+            }
+            let under = d.map(|v| f32::from(v) / 255.0);
+            let over = s.map(|v| f32::from(v) / 255.0 * o);
+            *d = blend_pixel(under, over, mode).map(|v| crate::raster::round_u8(v * 255.0));
+        }
+    };
     for ty in 0..rows {
         for tx in 0..cols {
             let Some(top) = src.tile(tx, ty) else { continue };
             let Some(tile) = dst.tile_mut(tx, ty) else { continue };
-            for (d, s) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(top.px.as_chunks::<4>().0) {
-                if s[3] == 0 {
-                    continue;
-                }
-                let under = d.map(|v| f32::from(v) / 255.0);
-                let over = s.map(|v| f32::from(v) / 255.0 * o);
-                *d = blend_pixel(under, over, mode).map(|v| crate::raster::round_u8(v * 255.0));
-            }
+            lay_tile(tile, &top);
+        }
+    }
+    // (and what lies past the canvas, as laying normally lays it)
+    for (&(tx, ty), top) in src.beyond_tiles().iter().flat_map(|b| b.iter()) {
+        if let Some(tile) = dst.tile_mut_at(tx, ty) {
+            lay_tile(tile, top);
         }
     }
     dst.drop_clear_tiles();
@@ -306,6 +315,15 @@ fn opaque_picture(picture: &Raster) -> Raster {
                     }
                     out.set_tile(tx, ty, Some(Arc::new(Tile { px, version: next_version() })));
                 }
+            }
+        }
+    }
+    // (past the canvas, where it has colour)
+    for (&(tx, ty), t) in picture.beyond_tiles().iter().flat_map(|b| b.iter()) {
+        if let Some(tile) = out.tile_mut_at(tx, ty) {
+            for (d, p) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(t.px.as_chunks::<4>().0) {
+                let c = opaque(p.map(|v| f32::from(v) / 255.0));
+                *d = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
             }
         }
     }
@@ -341,17 +359,29 @@ pub fn group_picture<T>(
                             continue;
                         }
                         if let Some(t) = g.tile_mut(tx, ty) {
-                            for p in t.px.as_chunks_mut::<4>().0 {
-                                let c = tinted(p.map(|v| f32::from(v) / 255.0), *opacity, *tint);
-                                *p = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
-                            }
+                            tint_tile(t, *opacity, *tint);
                         }
+                    }
+                }
+                // (and what lies past the canvas)
+                let past: Vec<(i32, i32)> = g.beyond_tiles().iter().flat_map(|b| b.keys().copied()).collect();
+                for (tx, ty) in past {
+                    if let Some(t) = g.tile_mut_at(tx, ty) {
+                        tint_tile(t, *opacity, *tint);
                     }
                 }
                 g.drop_clear_tiles();
             }
             Some((g, *blend))
         }
+    }
+}
+
+/// Each of `tile`'s pixels at `opacity`, tinted by `tint` (see [`tinted`]).
+fn tint_tile(tile: &mut Tile, opacity: f32, tint: Option<[f32; 3]>) {
+    for p in tile.px.as_chunks_mut::<4>().0 {
+        let c = tinted(p.map(|v| f32::from(v) / 255.0), opacity, tint);
+        *p = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
     }
 }
 

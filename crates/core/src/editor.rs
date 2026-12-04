@@ -42,6 +42,7 @@ pub mod cell_strip;
 mod clip_library;
 mod clipboard;
 pub mod crop;
+mod effect_list;
 pub mod effect_menu;
 mod effects;
 mod flatten;
@@ -91,6 +92,7 @@ pub mod vector;
 mod vector_smudge;
 pub mod video;
 pub mod warp_effect;
+pub mod well_opacity;
 
 pub use bone_bind::{BindingState, BoneBindingRow, BoneBindingsPage};
 pub use bone_tool::{BoneBar, BoneGizmo, BoneKite, BoneMode};
@@ -907,6 +909,8 @@ pub struct Editor {
     /// The effect whose settings card shows; the effect colour the picker edits in place of the
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
+    /// The effects selected beside it (swiped in to the right), in the order they were added.
+    secondary_effects: Vec<Id>,
     colour_target: Option<(effects::Well, f32)>,
     /// The gradient stop the picker edits, whether the colour picker is open (the gradient's
     /// canvas gizmo shows only then), a press on that gizmo and the stop whose Delete a press
@@ -1184,6 +1188,7 @@ impl Editor {
             light: false,
             effects: tooncraft_engine::effects::EffectCache::with_budget(kept_effects_budget_for(memory)),
             effect_pick: None,
+            secondary_effects: Vec::new(),
             colour_target: None,
             gradient_stop: 0,
             picker_open: false,
@@ -4576,9 +4581,13 @@ impl Editor {
     }
 
     /// Adds a pixel layer above the selected one in the current drawing (at the top of it when it
-    /// is an open group), and selects it.
+    /// is an open group), and selects it. On an empty frame, a drawing is made there as Add Drawing
+    /// makes one, and its own layer is the new one.
     pub fn add_drawing_layer(&mut self) -> bool {
         self.step(Step::NewLayer, |e| {
+            if e.current_drawing_index().is_none() {
+                return e.drawing_here_in_step(true);
+            }
             let Some(d) = e.current_drawing() else { return false };
             let name = Project::free_name("Layer", d.layers.iter().map(|l| l.name.as_str()));
             let at = e.selected_drawing_layer();
@@ -4591,6 +4600,26 @@ impl Editor {
             e.drawing_layer = place;
             e.clear_secondary_in_step()
         })
+    }
+
+    /// The Layers panel's "+" on an empty frame, inside its undo step: a drawing on the selected
+    /// row made there as Add Drawing makes one, its one layer selected (`untyped`, of no kind yet,
+    /// as "+" › Layer makes one). False on a row that takes no drawings or is locked.
+    fn drawing_here_in_step(&mut self, untyped: bool) -> bool {
+        let k = self.layer;
+        if !self.clip().and_then(|c| c.layers.get(k)).is_some_and(|r| r.holds_drawings() && !r.locked) {
+            return false;
+        }
+        let mut drawing = self.project.new_drawing(self.frame, self.drawing_length.max(1));
+        if untyped && let Some(first) = drawing.layers.first() {
+            let name = first.name.clone();
+            drawing.layers = vec![self.project.new_untyped_layer(&name)];
+        }
+        if !self.add_on_row(k, drawing) {
+            return false;
+        }
+        self.drawing_layer = 0;
+        self.clear_secondary_in_step()
     }
 
     pub fn set_drawing_layer_visible(&mut self, index: usize, visible: bool) -> bool {
@@ -6850,7 +6879,34 @@ mod tests {
         // an empty frame has none
         e.go_to_frame(9);
         assert!(e.drawing_layers().is_empty());
-        assert!(!e.add_drawing_layer());
+    }
+
+    #[test]
+    fn the_layers_panel_add_on_an_empty_frame_makes_a_drawing_there() {
+        let mut e = editor();
+        let drawings = |e: &Editor| e.clip().unwrap().layers[e.selected_layer()].drawings.len();
+        e.go_to_frame(9);
+        assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
+        // + › Layer: a drawing on the frame, its one layer the new one, of no kind yet and chosen
+        assert!(e.add_drawing_layer());
+        assert_eq!(names(&e), vec!["Layer 1"]);
+        let l = &e.drawing_layers()[0];
+        assert!(l.selected && l.untyped);
+        assert_eq!(drawings(&e), 2);
+        assert!(e.timeline().rows[e.selected_layer()].cells.iter().any(|c| c.start == 9));
+        // one undo step takes it all away
+        assert!(e.undo());
+        assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
+        // + › Group: the drawing, and the group chosen above its layer
+        assert!(e.add_layer_group());
+        assert_eq!(names(&e), vec!["Group", "Layer 1"]);
+        assert!(e.drawing_layers().iter().any(|l| l.selected && l.group));
+        assert!(e.undo());
+        assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
+        // a locked row takes no drawing
+        assert!(e.set_layer_locked(e.selected_layer(), true));
+        assert!(!e.add_drawing_layer() && !e.add_layer_group());
+        assert!(e.drawing_layers().is_empty() && drawings(&e) == 1);
     }
 
     #[test]

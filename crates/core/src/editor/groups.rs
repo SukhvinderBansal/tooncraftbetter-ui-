@@ -121,6 +121,13 @@ impl Editor {
                 .iter()
                 .map(|c| Entry { id: c.id, depth: 0, group: None, locked: false, name: c.name.clone() })
                 .collect(),
+            LayerList::Effects | LayerList::RowEffects => {
+                self.effect_list(list == LayerList::RowEffects).map_or_else(Vec::new, |l| {
+                    l.iter()
+                        .map(|e| Entry { id: e.id, depth: 0, group: None, locked: false, name: e.name.clone() })
+                        .collect()
+                })
+            }
         }
     }
 
@@ -132,11 +139,15 @@ impl Editor {
     /// Adds a group to the current drawing (inside the selected layer when it is an open group, at
     /// its top; else right above it), and selects it. With layers selected beside the selected one
     /// in its group, the group goes right above it and they all move into it, in their order. One
-    /// undo step.
+    /// undo step. On an empty frame, a drawing is made there first as Add Drawing makes one, and
+    /// the group goes above its layer.
     pub fn add_layer_group(&mut self) -> bool {
         let gathered = self.chosen_siblings(LayerList::DrawingLayers);
         let gathering = gathered.len() >= 2;
         self.step(Step::NewGroup, |e| {
+            if e.current_drawing_index().is_none() && !e.drawing_here_in_step(false) {
+                return false;
+            }
             let at = e.selected_drawing_layer();
             let mut group = e.project.new_layer_group(GROUP_NAME);
             let id = group.id;
@@ -192,7 +203,7 @@ impl Editor {
                 self.current_drawing_mut().and_then(|d| d.layers.get_mut(index)).and_then(|l| l.group.as_mut())
             }
             LayerList::Rows => self.clip_mut().and_then(|c| c.layers.get_mut(index)).and_then(|r| r.group.as_mut()),
-            LayerList::Bones | LayerList::Scenes => None,
+            LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => None,
         };
         let Some(g) = group.filter(|g| g.collapsed != collapsed) else { return false };
         g.collapsed = collapsed;
@@ -271,6 +282,7 @@ impl Editor {
             LayerList::Rows => "Animation Layer",
             LayerList::Bones => "Bone",
             LayerList::Scenes => "Scene",
+            LayerList::Effects | LayerList::RowEffects => "Effect",
         };
         Some((name, kind, locked.why))
     }
@@ -289,7 +301,7 @@ impl Editor {
             (LayerList::DrawingLayers, Refused::Hidden) => self.set_drawing_layer_visible(index, true),
             (LayerList::DrawingLayers, _) => self.set_drawing_layer_locked(index, false),
             (LayerList::Rows, _) => self.set_layer_locked(index, false),
-            (LayerList::Bones | LayerList::Scenes, _) => false,
+            (LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects, _) => false,
         }
     }
 }

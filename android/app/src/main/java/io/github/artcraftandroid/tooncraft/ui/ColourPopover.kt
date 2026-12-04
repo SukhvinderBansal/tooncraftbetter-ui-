@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -68,7 +69,8 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import androidx.compose.runtime.DisposableEffect
 import io.github.artcraftandroid.tooncraft.core.ColourKind
 import io.github.artcraftandroid.tooncraft.core.colourSizesFor
-import io.github.artcraftandroid.tooncraft.core.colourValuesShift
+import io.github.artcraftandroid.tooncraft.core.colourOpacityTop
+import io.github.artcraftandroid.tooncraft.core.colourValuesAt
 import io.github.artcraftandroid.tooncraft.core.colourPopoverFit
 import io.github.artcraftandroid.tooncraft.core.colourPopoverSide
 import io.github.artcraftandroid.tooncraft.core.ColourPickerView
@@ -299,21 +301,25 @@ fun ColourPopover(s: Session, vm: CanvasViewModel, w: Float, h: Float, anchorX: 
         val gradient = fill?.takeIf { it.kind != ColourKind.SOLID && view.tab != ColourTab.PALETTES }
         val shift = if (gradient != null) z.gradientShift else 0f
         if (gradient != null) GradientSlider(s, vm, gradient, left + z.left, top + z.top, z.width) { i, at -> stopMenu = i to at }
+        // a colour that takes an alpha: the opacity slider under the page, which gives up its foot
+        val opacity = remember(vm.version) { s.colourOpacity() }
+        val cut = if (opacity != null) z.opacityRoom else 0f
+        if (opacity != null) OpacitySlider(s, vm, opacity, left + z.left, top + colourOpacityTop(z.floating, view.tab))
         when (view.tab) {
             ColourTab.WHEEL -> {
-                Wheel(s, vm, left, top, shift)
+                Wheel(s, vm, left, top, shift, cut)
                 if (z.lists) {
                     Recent(s, vm, state, left, top)
                     CurrentPalette(s, vm, view, left, top, onHold)
                 }
             }
             ColourTab.VALUES -> {
-                Values(s, vm, view, left, top, shift)
+                Values(s, vm, view, left, top, shift, cut)
                 if (z.lists) CurrentPalette(s, vm, view, left, top, onHold)
             }
             ColourTab.PALETTES -> Palettes(s, vm, left, top, renaming, { renaming = null }, { p, at -> menu = p to at }, onHold)
             else -> {
-                Classic(s, vm, state, left, top, shift)
+                Classic(s, vm, state, left, top, shift, cut)
                 if (z.lists) {
                     Recent(s, vm, state, left, top)
                     CurrentPalette(s, vm, view, left, top, onHold)
@@ -389,10 +395,10 @@ private fun Swatches(s: Session, vm: CanvasViewModel, state: ColourState, left: 
 
 /** Classic: the saturation and brightness square and the hue bar. */
 @Composable
-private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float, shift: Float) {
+private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: Float, top: Float, shift: Float, cut: Float) {
     val z = LocalColourSizes.current
     val current by rememberUpdatedState(state)
-    val squareHeight = z.squareHeight - shift
+    val squareHeight = z.squareHeight - shift - cut
     At(left + z.left, top + z.top + shift, z.width, squareHeight) {
         Canvas(Modifier.fillMaxSize().touches { _, x, y ->
             val sat = (x / z.width).coerceIn(0f, 1f)
@@ -407,7 +413,7 @@ private fun Classic(s: Session, vm: CanvasViewModel, state: ColourState, left: F
             knob(k, z.knobRadius, state.primary)
         }
     }
-    At(left + z.left, top + z.hueBarTop, z.width, z.track) {
+    At(left + z.left, top + z.hueBarTop - cut, z.width, z.track) {
         Canvas(Modifier.fillMaxSize().touches { _, x, _ ->
             s.setColourHsv(trackPosition(x, z.width) * 360f, current.saturation, current.brightness)
             vm.changed()
@@ -555,11 +561,11 @@ private fun CurrentPalette(s: Session, vm: CanvasViewModel, view: ColourPickerVi
 
 /** Wheel: the ring of hues round the triangle (white, the hue and black at its corners). */
 @Composable
-private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float, shift: Float) {
+private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float, shift: Float, cut: Float) {
     val z = LocalColourSizes.current
-    val side = z.wheelSide - shift
+    val side = z.wheelSide - shift - cut
     val l = remember(vm.version, side) { s.wheelLayout(side) }
-    At(left + z.wheelLeft + shift / 2f, top + z.top + shift, side, side) {
+    At(left + z.wheelLeft + (shift + cut) / 2f, top + z.top + shift, side, side) {
         Canvas(Modifier.fillMaxSize().touches { phase, x, y ->
             s.wheelTouch(phase, x, y, side)
             vm.changed()
@@ -589,11 +595,11 @@ private fun Wheel(s: Session, vm: CanvasViewModel, left: Float, top: Float, shif
  * floating panel the HSB | RGB switch, the group it picks, then the hexadecimal field.
  */
 @Composable
-private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, shift: Float) {
+private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left: Float, top: Float, shift: Float, cut: Float) {
     val z = LocalColourSizes.current
     val sliders = remember(vm.version) { s.colourValuesShown() }
-    // with the gradient slider, each part lower by its share of the room given up
-    fun down(y: Float) = if (shift > 0f) y + colourValuesShift(z.floating, y) else y
+    // with the gradient slider (and the opacity slider), each part moved by its share of the room given up
+    fun down(y: Float) = colourValuesAt(z.floating, shift > 0f, cut > 0f, y)
     if (z.floating) {
         Segmented(
             listOf("HSB", "RGB"), if (view.valuesRgb) 1 else 0,
@@ -642,6 +648,51 @@ private fun Values(s: Session, vm: CanvasViewModel, view: ColourPickerView, left
     } else {
         TextAt(fx + z.width - z.hexValueInset, fy + z.hexHeight / 2f, view.hex, z.valueTextSize, rgb(Look.theme.text), align = Alignment.CenterEnd)
         Box(Modifier.offset(fx.dp, fy.dp).size(z.width.dp, z.hexHeight.dp).clickable { editing = true })
+    }
+}
+
+/**
+ * The opacity slider at ([x0], [y0]): the track from clear to the colour at full strength over a
+ * checker, the knob at the colour's alpha showing the colour at that alpha; a touch along it sets
+ * the alpha (the core's).
+ */
+@Composable
+private fun OpacitySlider(s: Session, vm: CanvasViewModel, slider: io.github.artcraftandroid.tooncraft.core.OpacitySlider, x0: Float, y0: Float) {
+    val z = LocalColourSizes.current
+    At(x0, y0, z.width, z.track) {
+        Canvas(Modifier.fillMaxSize().touches { _, x, _ ->
+            s.setColourOpacity(trackPosition(x, z.width))
+            vm.changed()
+        }) {
+            val corner = CornerRadius(size.height / 2f)
+            val clip = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, corner)) }
+            clipPath(clip) {
+                // the checker: white squares at a fifth between clear ones
+                val sq = z.checker * density
+                val white = Color.White.copy(alpha = z.checkerAlpha)
+                var row = 0
+                var yy = 0f
+                while (yy < size.height) {
+                    var col = 0
+                    var xx = 0f
+                    while (xx < size.width) {
+                        if ((row + col) % 2 == 0) drawRect(white, Offset(xx, yy), androidx.compose.ui.geometry.Size(sq, sq))
+                        xx += sq
+                        col++
+                    }
+                    yy += sq
+                    row++
+                }
+            }
+            val colours = slider.stops.map { Color(it.toInt()) }
+            drawRoundRect(Brush.horizontalGradient(colours), cornerRadius = corner)
+            val at = Offset(trackKnobX(slider.position, z.width) * density, size.height / 2f)
+            val r = z.knobRadius * density
+            drawCircle(Color.White, r, at)
+            drawCircle(rgb(slider.colour).copy(alpha = slider.position.coerceIn(0f, 1f)), r, at)
+            val ring = z.knobRing * density
+            drawCircle(Color.White, r - ring / 2f, at, style = Stroke(ring))
+        }
     }
 }
 

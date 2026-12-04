@@ -12,6 +12,7 @@ use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::{Gpu, Renderer, wgpu};
 
 use crate::editor::Tool;
+use crate::render_turns::turn_over;
 use crate::{Gathered, Session, gather, gather_away, paint};
 
 /// A whole layer of one colour.
@@ -235,6 +236,47 @@ fn a_frames_effects_are_made_with_the_session_let_go() {
     assert!(g.worked >= before / 2, "{:?} of {before:?}", g.worked);
     assert!(g.took < Duration::from_millis(20), "{:?}", g.took);
     assert!(after * 4 < before, "{after:?} against {before:?}");
+}
+
+/// A render thread's frame whose turn at the window ends while its pictures are made (the window
+/// let go of during a slow blur) gathers nothing, so nothing is drawn into the window, and leaves
+/// the revision drawn as it was: the next thread's first frame draws whatever shows.
+#[test]
+fn a_frame_whose_turn_ends_while_it_is_made_gathers_nothing() {
+    let s = session_on(blurred(2048));
+    let turn = s.with(|st| {
+        st.render_turn += 1;
+        st.render_turn
+    });
+    // the first frame: every picture made
+    assert!(gather_away(&s.shared, 0.0, |st| !turn_over(st, turn)).is_some());
+    touch_first_layer(&s, 10);
+    let drawn = s.with(|st| st.drawn);
+    let (tell_taken, taken) = std::sync::mpsc::channel();
+    let shared = &s.shared;
+    let (gathered, took) = std::thread::scope(|scope| {
+        let frame = scope.spawn(move || {
+            let started = Instant::now();
+            let g = gather_away(shared, 0.0, |st| {
+                let _ = tell_taken.send(());
+                !turn_over(st, turn)
+            });
+            (g, started.elapsed())
+        });
+        // the window let go of (as `detach_window` does) once the frame has taken what its blur is
+        // made from: it is let go of while the blur is made
+        taken.recv().expect("the frame looked at its turn");
+        s.with(|st| st.render_turn += 1);
+        frame.join().expect("the frame ended")
+    });
+    println!("a frame let go of while its blur was made ended after {} ms, gathering nothing", took.as_millis());
+    assert!(gathered.is_none());
+    assert_eq!(s.with(|st| st.drawn), drawn);
+    // the next thread's turn draws the change
+    let next = s.with(|st| st.render_turn);
+    let (_, current) = gather_away(&s.shared, 0.0, |st| !turn_over(st, next)).expect("gathered");
+    assert!(current);
+    assert_ne!(s.with(|st| st.drawn), drawn);
 }
 
 /// A symbol layer's frames and a blurred layer's picture, made away from the session, are the
@@ -473,13 +515,14 @@ fn the_canvas_composites_symbols_frames_on_the_gpu_within_a_level_of_their_pictu
     assert!(most <= 1, "{most}");
     assert!(count * 100 < cpu.len(), "{count}");
     assert!(undrawn, "its picture wasn't drawn for the canvas nor for its thumbnails");
-    // the thumbnails, looked up in the layout (framed by its area, a little wider than the drawn
-    // picture's ink): as much shows, never nothing
+    // the thumbnails, looked up in the layout (framed by its area, wider than the drawn picture's
+    // ink: the turned inner frame's whole box, which may reach past the outer clip's page, as
+    // what a clip holds past its canvas shows): as much shows, never nothing
     let inked = |px: &[u8]| px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
     for (a, b) in [(&cpu_thumbs.0, &gpu_thumbs.0), (&cpu_thumbs.1, &gpu_thumbs.1)] {
         let (a, b) = (inked(a), inked(b));
         println!("a thumbnail: {a} pixels inked from the drawn picture, {b} from the layout");
-        assert!(b > 0 && b * 3 > a && b < a * 3, "{a} {b}");
+        assert!(b > 0 && b * 4 > a && b < a * 4, "{a} {b}");
     }
 }
 

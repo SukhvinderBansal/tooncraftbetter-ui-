@@ -27,7 +27,7 @@ use crate::project::{AnimationLayer, Clip, DrawingLayer};
 use crate::projfile::FileIds;
 use crate::raster::{Raster, TILE, round_u8};
 use crate::symbol::FILL_EVERYWHERE;
-use crate::transform::{is_identity, place, place_exact, snapped};
+use crate::transform::{is_identity, place, place_exact, place_keeping, snapped};
 use crate::vector::VectorArt;
 
 /// How layers are brought to the export's size.
@@ -248,6 +248,9 @@ pub(crate) fn frame_picture_with(
 /// [`draw_once`] drawn into tiles (Standard, not shifted), when the frame is drawn at its canvas's
 /// size: each picture laid only over the tiles it has, a tile it lays whole at full strength over
 /// nothing shared rather than copied (none when the size differs: then it is brought to size).
+/// Without a camera what its pictures lay past the canvas is kept past it, as far as the picture
+/// reaches (see [`Raster::reach`]): a symbol's clip lays straight into its holder, uncut; its
+/// paper stays on its page.
 fn draw_tiles(
     clip: &Clip,
     fx: &EffectCache,
@@ -273,29 +276,34 @@ fn draw_tiles(
         fill(&mut out, paper);
     }
     let (cw, ch) = (canvas.0.max(1), canvas.1.max(1));
+    let past = !camera;
+    let placed_at = |pixels: &Raster, matrix: Affine| {
+        if past { place_keeping(pixels, snapped(matrix), cw, ch, false) } else { place(pixels, matrix, cw, ch, false) }
+    };
     let put = |part: &Part<'_>, out: &mut Raster| {
         let matrix = part.matrix;
         let moved = !is_identity(matrix);
         let placed;
         let pixels = if moved && part.vector.is_none() {
-            placed = place(part.pixels, matrix, cw, ch, false);
+            placed = placed_at(part.pixels, matrix);
             &placed
         } else {
             part.pixels
         };
         match part.vector {
             Some(art) if moved => {
-                let drawn = art.mapped(matrix.then(Affine { a: 1.0, d: 1.0, ..Affine::IDENTITY })).render(w, h);
-                over_tiles(out, &drawn, part.opacity, part.blend);
+                let art = art.mapped(matrix.then(Affine { a: 1.0, d: 1.0, ..Affine::IDENTITY }));
+                let drawn = if past { art.render_reaching(w, h) } else { art.render(w, h) };
+                over_tiles(out, &drawn, part.opacity, part.blend, past);
             }
-            _ => over_tiles(out, pixels, part.opacity, part.blend),
+            _ => over_tiles(out, pixels, part.opacity, part.blend, past),
         }
     };
     let leaf = |part: &Part<'_>, dst: &mut Raster| {
         if is_identity(part.matrix) {
             lay(dst, part.pixels, part.opacity, part.blend);
         } else {
-            lay(dst, &place(part.pixels, part.matrix, cw, ch, false), part.opacity, part.blend);
+            lay(dst, &placed_at(part.pixels, part.matrix), part.opacity, part.blend);
         }
     };
     let like = Raster::new(cw, ch);
@@ -380,7 +388,8 @@ pub(crate) fn nested_layout(
             // laid alone: a moved vector layer drawn again where it shows
             Layered::One(part) => match part.vector {
                 Some(art) if !is_identity(part.matrix) => {
-                    let drawn = art.mapped(part.matrix).render(w, h);
+                    let art = art.mapped(part.matrix);
+                    let drawn = if camera { art.render(w, h) } else { art.render_reaching(w, h) };
                     let source = (part.source.0, REDRAWN);
                     items.push(Layered::One(laid(&plain(&drawn, source).with(part))));
                 }
@@ -670,10 +679,11 @@ fn fill(out: &mut Raster, px: [u8; 4]) {
 const OVER_SHARED_FROM: usize = 16;
 
 /// `src`'s tiles over `dst`'s (pictures from the same corner), pixel for pixel, with `mode`, as
-/// [`over_raster`] lays them on a whole frame's pixels: cut to both pictures' sizes. A tile laid
-/// whole, at full strength, normally, over none, with no clear pixel that holds colour, is shared;
-/// the others are laid on up to eight threads when there are many.
-fn over_tiles(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
+/// [`over_raster`] lays them on a whole frame's pixels: cut to both pictures' sizes (with `past`,
+/// what lies past them laid too, as far as `dst` reaches). A tile laid whole, at full strength,
+/// normally, over none, with no clear pixel that holds colour, is shared; the others are laid on
+/// up to eight threads when there are many.
+fn over_tiles(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode, past: bool) {
     let (cols, rows) = src.grid();
     let (dw, dh) = (dst.width(), dst.height());
     let row_bytes = (TILE * 4) as usize;
@@ -683,8 +693,12 @@ fn over_tiles(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
         for tx in 0..cols {
             let Some(tile) = src.tile(tx, ty) else { continue };
             let (x0, y0) = (tx * TILE, ty * TILE);
-            let n = TILE.min(src.width().saturating_sub(x0)).min(dw.saturating_sub(x0)) as usize;
-            let m = TILE.min(src.height().saturating_sub(y0)).min(dh.saturating_sub(y0)) as usize;
+            let (n, m) = if past && x0 < dw && y0 < dh {
+                (TILE as usize, TILE as usize)
+            } else {
+                let n = TILE.min(src.width().saturating_sub(x0)).min(dw.saturating_sub(x0)) as usize;
+                (n, TILE.min(src.height().saturating_sub(y0)).min(dh.saturating_sub(y0)) as usize)
+            };
             if n == 0 || m == 0 {
                 continue;
             }
@@ -746,6 +760,17 @@ fn over_tiles(dst: &mut Raster, src: &Raster, opacity: f32, mode: BlendMode) {
     for ((tx, ty, ..), px) in work.iter().zip(made) {
         let tile = crate::raster::Tile { px: px.into_boxed_slice(), version: crate::raster::next_version() };
         dst.set_tile(*tx, *ty, Some(std::sync::Arc::new(tile)));
+    }
+    // (what lies past the canvas: only where `src` has tiles there)
+    if past && src.has_beyond() {
+        for (&(tx, ty), top) in src.beyond_tiles().iter().flat_map(|b| b.iter()) {
+            let mut px = dst.tile_at(tx, ty).map_or_else(|| vec![0u8; crate::raster::TILE_BYTES], |t| t.px.to_vec());
+            over(&mut px, &top.px, opacity, mode);
+            if let Some(tile) = dst.tile_mut_at(tx, ty) {
+                tile.px.copy_from_slice(&px);
+            }
+        }
+        dst.mark_past_edge();
     }
 }
 
@@ -1466,5 +1491,47 @@ mod tests {
         let hidden = frame(clip, &FileIds::default(), 1, (40, 40), 40, 40, Resampling::Standard, 2048);
         assert_eq!(at(&hidden, 40, 32, 32)[3], 0);
         assert_eq!(at(&hidden, 40, 15, 15), [128, 128, 128, 128]);
+    }
+
+    /// A path layer filled with a gradient, moved, flipped and scaled by its transform, shows the
+    /// gradient across its shape where the shape is drawn (white in its middle out to blue at its
+    /// rim), whatever the export draws it again at.
+    #[test]
+    fn a_moved_path_layers_gradient_goes_with_its_shape() {
+        use crate::geom::Vec2;
+        use crate::vector::Paint;
+        use crate::vector::path_layer::PathArt;
+        let (w, h) = (200u32, 120u32);
+        let mut p = Project::new("t", w, h, 24);
+        // a 40 × 40 square at (0, 0): white round its middle, blue 20 out (its sides' middles)
+        let fill = serde_json::json!({"g": {"v": 1, "t": 1, "s": [20, 20], "e": [20, 40], "g": {"v": 1, "c": [
+            {"v": 1, "c": {"r": 1, "g": 1, "b": 1, "a": 1}, "l": 0},
+            {"v": 1, "c": {"r": 0, "g": 0, "b": 1, "a": 1}, "l": 1}]}}});
+        let outline = vec![Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(40.0, 40.0), Vec2::new(0.0, 40.0)];
+        let shape = VectorShape { fill: Paint::read(Some(&fill)), ..VectorShape::filled(&[outline], Rgba::BLACK) };
+        let mut layer = p.new_path_layer("square", PathArt { shape, ..PathArt::default() });
+        // its middle to (130, 60), flipped and twice the size: it covers 90..170 × 20..100
+        layer.transform = Transform {
+            position: Vec2::new(130.0, 60.0),
+            scale: Vec2::new(-2.0, 2.0),
+            pivot: Some(Vec2::new(20.0, 20.0)),
+            auto_pivot: false,
+            ..Transform::default()
+        };
+        let row = p.new_animation_layer("row");
+        let clip = &mut p.scenes[0];
+        clip.layers.insert(0, row);
+        clip.layers[0].drawings[0].layers = vec![layer];
+        clip.background_visible = false;
+        let f = frame(clip, &FileIds::default(), 1, (w, h), w, h, Resampling::Standard, 2048);
+        // white at the shape's middle, blue at its sides' middles, blue-white halfway between
+        let middle = at(&f, w, 130, 60);
+        assert!(middle.iter().all(|&v| v >= 250), "{middle:?}");
+        for (x, y) in [(91, 60), (168, 60), (130, 21), (130, 98)] {
+            let [r, g, b, a] = at(&f, w, x, y);
+            assert!(r <= 20 && g <= 20 && b >= 240 && a == 255, "({x}, {y}): {:?}", [r, g, b, a]);
+        }
+        let [r, _, b, _] = at(&f, w, 110, 60);
+        assert!((115..=140).contains(&r) && b >= 250, "{:?}", at(&f, w, 110, 60));
     }
 }

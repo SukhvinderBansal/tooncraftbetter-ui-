@@ -22,7 +22,7 @@
 //! A press moved sideways before the lift, nearly level, swipes the row instead: it follows the
 //! pointer to the right (dragging behind it past [`SWIPE_STRIP`]), and let go it selects the row
 //! beside the selected ones, or takes it out of them, and slides back. To the left it uncovers the
-//! row's actions (Lock, Duplicate, Delete; a scene's Rename, Duplicate, Delete): let go past
+//! row's actions (Lock, Duplicate, Delete; a scene's Rename, Duplicate, Delete; an effect's Delete): let go past
 //! [`SWIPE_STRIP`] they stay uncovered until one is tapped or a press lands anywhere else in a list
 //! (see `swipe`).
 //!
@@ -138,6 +138,11 @@ pub enum LayerList {
     Bones,
     /// The scenes popover's scenes (swiped to the left only).
     Scenes,
+    /// The Properties panel's effects of the selected drawing layer, and of the selected row (its
+    /// tab): swiped to the right one joins the selected ones or leaves them, to the left it
+    /// uncovers Delete.
+    Effects,
+    RowEffects,
 }
 
 /// The picture of a dragged row: its middle, its size and how much it shows.
@@ -464,6 +469,7 @@ impl Editor {
             let height = match list {
                 LayerList::DrawingLayers | LayerList::Bones => chrome::PANEL_ROW,
                 LayerList::Scenes => SCENE_ROW,
+                LayerList::Effects | LayerList::RowEffects => chrome::cards::EFFECT_ROW,
                 LayerList::Rows => chrome::TIMELINE_ROW + under(i) as f32 * chrome::KEY_ROW,
             };
             out.push(Item { id: e.id, height, group: e.group.is_some() });
@@ -522,7 +528,8 @@ impl Editor {
             .collect();
         let slides = lay(&items, None).into_iter().map(|(id, top)| (id, Slide::still(top))).collect();
         let left = self.swipe_buttons(list, id).len() as f32 * SWIPE_BUTTON;
-        let right = matches!(list, LayerList::DrawingLayers | LayerList::Rows);
+        let right =
+            matches!(list, LayerList::DrawingLayers | LayerList::Rows | LayerList::Effects | LayerList::RowEffects);
         self.drag = Some(ListDrag {
             list,
             id,

@@ -85,25 +85,26 @@ pub fn keep_where(picture: &mut Raster, mask: &Raster, inverted: bool) {
     if mask.grid() != (cols, rows) {
         return;
     }
-    for ty in 0..rows {
-        for tx in 0..cols {
-            if picture.tile(tx, ty).is_none() {
-                continue;
-            }
-            let cover = mask.tile(tx, ty);
-            if cover.is_none() && inverted {
-                continue;
-            }
-            let Some(tile) = picture.tile_mut(tx, ty) else { continue };
-            match &cover {
-                None => tile.px.fill(0),
-                Some(c) => {
-                    for (p, m) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(c.px.as_chunks::<4>().0) {
-                        let a = f32::from(m[3]) / 255.0;
-                        let k = if inverted { 1.0 - a } else { a };
-                        for v in p.iter_mut() {
-                            *v = (f32::from(*v) * k).round().clamp(0.0, 255.0) as u8;
-                        }
+    // (its tiles past the canvas too)
+    let past = picture.beyond_tiles().iter().flat_map(|b| b.keys().copied()).collect::<Vec<_>>();
+    let grid = (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx as i32, ty as i32)));
+    for (tx, ty) in grid.chain(past) {
+        if picture.tile_at(tx, ty).is_none() {
+            continue;
+        }
+        let cover = mask.tile_at(tx, ty);
+        if cover.is_none() && inverted {
+            continue;
+        }
+        let Some(tile) = picture.tile_mut_at(tx, ty) else { continue };
+        match &cover {
+            None => tile.px.fill(0),
+            Some(c) => {
+                for (p, m) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(c.px.as_chunks::<4>().0) {
+                    let a = f32::from(m[3]) / 255.0;
+                    let k = if inverted { 1.0 - a } else { a };
+                    for v in p.iter_mut() {
+                        *v = (f32::from(*v) * k).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }

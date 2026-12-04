@@ -85,9 +85,10 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-      # the code only Android builds
+      # the code only Android builds (a thread-local in the shared plugin host is const already:
+      # clippy 1.99 asks for it again when built for Android)
       - name: Clippy for Android
-        run: cargo ndk -t arm64-v8a --platform 28 clippy -p tooncraft-core --lib -- -D warnings
+        run: cargo ndk -t arm64-v8a --platform 28 clippy -p tooncraft-core --lib -- -D warnings -A clippy::missing_const_for_thread_local
       - uses: gradle/actions/setup-gradle@v4
       - name: Release APK and lint
         working-directory: android

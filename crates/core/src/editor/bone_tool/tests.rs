@@ -408,3 +408,21 @@ fn a_rig_with_bones_picked_from_add_mode_turns_the_bone_tool_to_transform_mode()
     assert_eq!((e.tool(), e.bone_mode()), (Tool::Bone, BoneMode::Transform));
     assert!(e.effects_shown() && !e.tool_resting());
 }
+
+/// With the bone tool in hand the rig is the selected effect, so the delete key does what the right
+/// bar's trash does: the rig goes whole (all its bones, the layer left as it was), one undo step
+/// bringing it back.
+#[test]
+fn the_delete_key_takes_the_selected_rig_whole_as_the_trash_does() {
+    let mut e = one_bone();
+    drag(&mut e, &[(200.0, 100.0), (230.0, 140.0), (200.0, 200.0)]);
+    assert_eq!(rig(&e).bones.len(), 2);
+    let layers = e.current_drawing().map(|d| d.layers.len());
+    assert!(crate::keys::run(&mut e, crate::keys::Shortcut::Delete, 0.0));
+    assert!(e.effects(false).is_empty());
+    assert_eq!(e.current_drawing().map(|d| d.layers.len()), layers);
+    assert!(e.undo());
+    let list = e.effect_list(false).unwrap();
+    let EffectKind::Bones(r) = &list[0].kind else { panic!() };
+    assert_eq!(r.bones.len(), 2);
+}

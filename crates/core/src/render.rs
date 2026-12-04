@@ -7,6 +7,10 @@
 //! and then less and less often while that fails ([`tooncraft_gpu::remake_after`]). Nothing of
 //! the project is lost with it: the pictures live on the CPU and the new renderer sends them all
 //! again.
+//!
+//! The thread draws only while its turn at the window is the current one (see `render_turns`): a
+//! window let go of while a slow frame is made is drawn into no more, and the thread ends as soon
+//! as the frame is done.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +19,7 @@ use ndk::native_window::NativeWindow;
 use tooncraft_gpu::{Gpu, Renderer, wgpu};
 
 use crate::Shared;
+use crate::render_turns::turn_over;
 
 /// A device and the surface on the window it draws into.
 struct Device {
@@ -23,8 +28,8 @@ struct Device {
 }
 
 impl Device {
-    /// A new instance, surface and device on `window`.
-    fn make(window: &NativeWindow) -> Result<Device, String> {
+    /// A new instance, surface and device on `window`, for the render thread of `turn`.
+    fn make(window: &NativeWindow, turn: u64) -> Result<Device, String> {
         // (the GPU start record says how far it got: a driver that takes the app down leaves it)
         crate::applog::gpu_start(crate::applog::GpuStart::Trying, None);
         let instance = wgpu::Instance::default();
@@ -33,8 +38,7 @@ impl Device {
         let gpu = Gpu::for_surface(instance, &surface)?;
         crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
         // the effects' blurs and large batches of brush stamps on it too
-        crate::effects_gpu::blur_effects_on(&gpu);
-        crate::effects_gpu::stamps_on(&gpu);
+        crate::effects_gpu::gpu_work_on(&gpu, turn);
         Ok(Device { gpu, surface })
     }
 }
@@ -47,11 +51,11 @@ enum Ended {
     Lost,
 }
 
-pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
+pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     let mut failed = 0u32;
     let mut losses = 0u32;
     loop {
-        let device = match Device::make(&window) {
+        let device = match Device::make(&window, turn) {
             Ok(d) => d,
             Err(e) => {
                 failed += 1;
@@ -60,7 +64,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
                 if failed <= 3 || failed.is_multiple_of(12) {
                     log::error!("{e} (try {failed}; again in {} ms)", wait.as_millis());
                 }
-                if stopped_within(&shared, wait) {
+                if stopped_within(&shared, wait, turn) {
                     break;
                 }
                 continue;
@@ -70,33 +74,39 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        let ended = draw_until_lost(&shared, &device);
-        // (exports smooth on this device only while the canvas draws on it)
-        *shared.export_gpu.lock() = None;
-        // (the effects' blurs let go of the device with the canvas)
-        crate::effects_gpu::blur_effects_off();
-        crate::effects_gpu::stamps_off();
+        let ended = draw_until_lost(&shared, &device, turn);
+        // (exports smooth on this device only while the canvas draws on it; a newer thread's own
+        // device stays)
+        {
+            let mut export = shared.export_gpu.lock();
+            if export.as_ref().is_some_and(|e| e.device == device.gpu.device) {
+                *export = None;
+            }
+        }
+        // (the effects' blurs let go of the device with the canvas, unless a newer thread's took
+        // them)
+        crate::effects_gpu::gpu_work_off(turn);
+        // the surface goes before the device it was configured on
+        let Device { gpu, surface } = device;
+        drop(surface);
+        drop(gpu);
         match ended {
             Ended::Stopped => break,
             Ended::Lost => {
                 losses += 1;
                 // the new device's first frame draws whatever shows
                 shared.state.lock().drawn = 0;
-                // the surface goes before the device it was configured on
-                let Device { gpu, surface } = device;
-                drop(surface);
-                drop(gpu);
             }
         }
     }
     drop(window);
 }
 
-/// Waits `wait` unless told to stop meanwhile; whether it was.
-fn stopped_within(shared: &Shared, wait: Duration) -> bool {
+/// Waits `wait` unless the turn of `turn` ends meanwhile; whether it did.
+fn stopped_within(shared: &Shared, wait: Duration, turn: u64) -> bool {
     let until = Instant::now() + wait;
     let mut st = shared.state.lock();
-    while !st.stop {
+    while !turn_over(&st, turn) {
         let now = Instant::now();
         if now >= until {
             return false;
@@ -106,7 +116,7 @@ fn stopped_within(shared: &Shared, wait: Duration) -> bool {
     true
 }
 
-fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
+fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
     let Device { gpu, surface } = device;
     let mut renderer: Option<Renderer> = None;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
@@ -119,7 +129,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
         let (size, total) = {
             let mut st = shared.state.lock();
             // (pointer moves waiting to be taken in: a frame takes them)
-            while !st.stop
+            while !turn_over(&st, turn)
                 && !st.reconfigure
                 && !reconfigure
                 && st.drawn == st.editor.revision()
@@ -156,7 +166,7 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                     break;
                 }
             }
-            if st.stop {
+            if turn_over(&st, turn) {
                 return Ended::Stopped;
             }
             reconfigure |= std::mem::replace(&mut st.reconfigure, false);
@@ -209,12 +219,21 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
                 continue;
             }
         };
+        // (the window's image taken before the frame is gathered, so the pen's moves it takes in
+        // are the latest when the image comes: waiting for one after them would show them older)
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         // the session held only to take what the frame's heavy pictures are made from and to
         // gather the frame: its pictures are made, sent and its commands made with it let go, so
         // the app's thread never waits on them
         let time = shared.started.elapsed().as_secs_f32();
-        let Some((gathered, _)) = crate::gather_away(shared, time, |st| st.window_size == size) else { continue };
+        let gathered = crate::gather_away(shared, time, |st| st.window_size == size && !turn_over(st, turn));
+        let Some((gathered, _)) = gathered.filter(|_| !gpu.watch.is_lost()) else {
+            // the window resized or let go of, or the device lost, while the frame was made:
+            // nothing drawn into its image (the loop's top sets up again, stops or makes another)
+            drop(view);
+            let_go(gpu, frame);
+            continue;
+        };
         let started = Instant::now();
         let commands = crate::paint(&gathered, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
         gpu.queue.submit([commands]);
@@ -231,6 +250,18 @@ fn draw_until_lost(shared: &Shared, device: &Device) -> Ended {
             drew = true;
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
         }
+    }
+}
+
+/// Lets go of the window's image `frame` without drawing into it. On a lost device it is presented:
+/// wgpu's discard then refuses and keeps the image held, and letting go of the surface after
+/// panics ("a SwapchainAcquireSemaphore still in use"); presenting lets go of it whatever the
+/// device's state, and nothing a lost device draws shows anyway.
+fn let_go(gpu: &Gpu, frame: wgpu::SurfaceTexture) {
+    if gpu.watch.is_lost() {
+        gpu.queue.present(frame);
+    } else {
+        drop(frame);
     }
 }
 

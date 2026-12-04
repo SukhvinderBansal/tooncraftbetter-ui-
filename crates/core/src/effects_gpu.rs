@@ -12,6 +12,8 @@ use tooncraft_gpu::Gpu;
 use tooncraft_gpu::blur::Blur;
 use tooncraft_gpu::stamps::Stamps;
 
+use crate::render_turns::Holder;
+
 /// A blur the GPU refused was told to the log.
 static TOLD: AtomicBool = AtomicBool::new(false);
 
@@ -69,4 +71,26 @@ pub fn stamps_on(gpu: &Gpu) {
 /// Brush stamps back on the processor (the GPU lost or gone).
 pub fn stamps_off() {
     set_stamper(None);
+}
+
+/// The render thread (by its window's turn) whose GPU the effects' blurs and the brush stamps run
+/// on.
+static HOLDER: Holder = Holder::new();
+
+/// The effects' blurs and large batches of brush stamps on `gpu` from now on, the render thread of
+/// `turn` drawing with it (unless a newer render thread has put them on its own).
+pub fn gpu_work_on(gpu: &Gpu, turn: u64) {
+    HOLDER.take(turn, || {
+        blur_effects_on(gpu);
+        stamps_on(gpu);
+    });
+}
+
+/// The effects' blurs and the brush stamps back on the processor as the render thread of `turn`
+/// lets go of its GPU, unless a newer render thread has put them on its own since.
+pub fn gpu_work_off(turn: u64) {
+    HOLDER.give_back(turn, || {
+        blur_effects_off();
+        stamps_off();
+    });
 }

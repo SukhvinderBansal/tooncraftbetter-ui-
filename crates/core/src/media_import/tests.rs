@@ -186,8 +186,11 @@ fn the_sheet_shows_at_once_with_each_files_title_and_cancel_keeps_what_was_read(
     assert!(!s.start_import(ImportFor::Library, Vec::new()));
     // at once, with Cancel; the picture read (half the bar), the movie being looked at: "Importing"
     assert!(s.progress_sheet().unwrap().cancellable);
+    // the bar reaches half once the picture's bytes are in, still "Importing Image" while it is
+    // decoded; "Importing" once the picture is done
     let until = Instant::now() + Duration::from_secs(5);
-    while s.progress_sheet().is_some_and(|p| p.fraction < 0.5) && Instant::now() < until {
+    let reading = |p: &ProgressSheet| p.fraction < 0.5 || p.title == IMPORTING_IMAGE;
+    while s.progress_sheet().is_some_and(|p| reading(&p)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(2));
     }
     let sheet = s.progress_sheet().unwrap();

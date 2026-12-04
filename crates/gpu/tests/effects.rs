@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use tooncraft_engine::distort::{Perspective, Warp};
 use tooncraft_engine::effects::{ADJUSTMENTS, Effect, EffectCache, EffectKind, PERSPECTIVE, PIXELATE, WARP, render};
-use tooncraft_engine::geom::Vec2;
+use tooncraft_engine::geom::{IRect, Vec2};
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::project::{DrawingLayer, Id, Project};
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::symbol::SymbolPictures;
+use tooncraft_engine::transform::Transform;
 use tooncraft_gpu::{Frame, FrameLayer, Gpu, Renderer, wgpu};
 
 fn gpu() -> Option<Gpu> {
@@ -309,6 +310,56 @@ fn effects_inside_a_symbol_and_on_a_moved_one_stay_close_to_the_processors() {
     assert!(differing * 10 <= want.len(), "{differing} channels differ");
 }
 
+/// A symbol clip 300 × 220 whose one picture (painted all over but for a margin) is moved up 70
+/// and left 40: what it shows lies past its canvas's top and left.
+fn symbol_past_its_canvas(p: &mut Project, seed: u32) -> Id {
+    let mut picture = pixel_layer(p, painted(300, 220, seed));
+    picture.transform = Transform { position: Vec2::new(-40.0, -70.0), ..Transform::still_at(Vec2::ZERO) };
+    symbol(p, (300, 220), vec![picture])
+}
+
+/// A scene 300 × 220 showing a symbol holding a picture past its canvas (see
+/// [`symbol_past_its_canvas`]), moved back down 70 and right 40 so what lies past its canvas
+/// shows, under `effects`.
+fn one_picture_past_its_canvas_under(effects: impl Fn(&mut Project) -> Vec<Effect>) -> Project {
+    let mut p = Project::new("fx", 300, 220, 24);
+    let clip = symbol_past_its_canvas(&mut p, 7);
+    let mut shown = p.new_symbol_layer("Shown", clip, Vec2::ZERO);
+    shown.transform.position = Vec2::new(40.0, 70.0);
+    shown.effects = effects(&mut p);
+    p.scenes[0].layers[0].drawings[0].layers = vec![shown];
+    p
+}
+
+/// A symbol whose frame reaches past its canvas carries its effects all the same, over the whole
+/// frame: a pixelate's cells laid from the box round all it paints, a bend over that box with
+/// what it carries kept past the canvas, as the processor's effects over the frame drawn.
+#[test]
+fn effects_on_a_symbol_past_its_canvas_on_the_gpu_are_the_processors() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    const LEANING: [(f32, f32); 4] = [(0.05, 0.1), (-0.1, 0.02), (0.08, -0.06), (-0.03, -0.12)];
+    // (how many channels may differ by more than a level, of 264000)
+    let chains: [(&str, Chain, usize); 5] = [
+        ("pixelate", |p| vec![pixelate(p, 20, (0.5, 0.5))], 0),
+        ("pixelate then adjustments", |p| vec![pixelate(p, 12, (0.25, 1.0)), adjustments(p, 0.5, 0.3, 0.05, 0.25)], 0),
+        ("perspective", |p| vec![perspective(p, LEANING)], 40),
+        ("warp", |p| vec![warp(p, 0.08, false)], 40),
+        ("pixelate then warp", |p| vec![pixelate(p, 9, (0.5, 0.5)), warp(p, 0.08, false)], 40),
+    ];
+    let plain = composite(&gpu, &one_picture_past_its_canvas_under(|_| Vec::new()), false).0;
+    for (name, chain, rim) in chains {
+        let p = one_picture_past_its_canvas_under(chain);
+        let (want, none) = composite(&gpu, &p, false);
+        let (got, carried) = composite(&gpu, &p, true);
+        assert_eq!((none, carried), (0, 1), "{name}");
+        assert_ne!(want, plain, "{name}: the effects change the picture");
+        let (most, differing, far) = compared(name, &got, &want);
+        assert!(far <= rim, "{name}: {far} channels differ by more than a level (the largest {most})");
+        assert!(differing * 20 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
 /// The whole scene composited at frame 1 as the canvas does (its rows and their groups, a row or
 /// a group under effects by its picture), effects shown: with `on_gpu` its symbol layers laid out
 /// for the GPU and every layer, row and group whose effects are carried shown by its frame (none
@@ -527,4 +578,109 @@ fn a_rows_and_a_group_of_layers_effects_on_the_gpu_are_the_processors_within_a_l
         assert!(most <= 1, "a channel differs by {most}");
         assert!(differing * 4 <= want.len(), "{differing} channels differ");
     }
+}
+
+/// A scene 320 × 240: a group of rows under `effects` holding a row for each of `shown` (a
+/// symbol holding a picture past its canvas, see [`symbol_past_its_canvas`], placed with its top
+/// left at the point given), and a row outside it.
+fn group_holding_symbols_past_their_canvas(
+    effects: impl Fn(&mut Project) -> Vec<Effect>,
+    shown: &[(f32, f32)],
+) -> (Project, Id) {
+    let mut p = Project::new("fx", 320, 240, 24);
+    let mut g = p.new_row_group("G");
+    g.effects = effects(&mut p);
+    let group = g.id;
+    let mut rows = vec![g];
+    for (k, &(x, y)) in shown.iter().enumerate() {
+        let clip = symbol_past_its_canvas(&mut p, 3 + k as u32);
+        let mut row = p.new_animation_layer("Row");
+        row.depth = 1;
+        let mut l = p.new_symbol_layer("Shown", clip, Vec2::ZERO);
+        l.transform.position = Vec2::new(x, y);
+        row.drawings[0].layers = vec![l];
+        rows.push(row);
+    }
+    let mut outside = p.new_animation_layer("Outside");
+    outside.drawings[0].layers[0].pixels = painted(320, 240, 9);
+    rows.push(outside);
+    let scene = &mut p.scenes[0];
+    scene.layers = rows;
+    scene.settle_groups();
+    (p, group)
+}
+
+/// The area of the frame group `id` of `p`'s scene carries its effects with, if any.
+fn carried_area(p: &Project, id: Id) -> Option<IRect> {
+    let mut p = p.clone();
+    p.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file).with_gpu(true));
+    let mut fx = EffectCache::default();
+    fx.update(&p.scenes[0], 1, render::cap(render::DEFAULT_QUALITY), &p.file);
+    fx.nested(id).map(|n| n.area)
+}
+
+/// A group of rows holding a symbol whose frame reaches past its canvas carries its effects with
+/// a frame of what it holds all the same. Under a pixelate (worked on at the quality's full size)
+/// the box its cells are laid from is the one round what the canvas shows of it, as the
+/// processor's; under adjustments alone the frame reaches past the canvas as far as the
+/// processor's picture keeps what an unmoved symbol lays there (seen through a symbol showing
+/// the group, moved so that part shows), and a moved one beside such a symbol leaves the group
+/// the processor's (it cuts that one at the canvas).
+#[test]
+fn a_group_holding_a_symbol_past_its_canvas_carries_its_effects_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    let chains: [(&str, Chain); 2] = [
+        ("pixelate and adjustments", |p| vec![pixelate(p, 20, (0.5, 0.5)), adjustments(p, 0.3, 0.2, -0.1, 0.4)]),
+        ("adjustments", |p| vec![adjustments(p, 0.3, 0.2, -0.1, 0.4)]),
+    ];
+    let page = IRect::new(0, 0, 320, 240);
+    for (name, chain) in chains {
+        // moved down and right (what lies past its canvas shows), and unmoved (it doesn't)
+        for (place, at) in [("moved", (40.0, 70.0)), ("unmoved", (0.0, 0.0))] {
+            let name = format!("{name}, {place}");
+            let (p, group) = group_holding_symbols_past_their_canvas(chain, &[at]);
+            let (want, _) = scene(&gpu, &p, false);
+            let (got, carried) = scene(&gpu, &p, true);
+            assert_eq!(carried, vec![group], "{name}");
+            let (most, differing, far) = compared(&name, &got, &want);
+            assert!(most <= 4, "{name}: a channel differs by {most}");
+            assert!(far * 200 <= want.len(), "{name}: {far} channels differ by more than a level");
+            assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
+            let area = carried_area(&p, group).unwrap();
+            let past = area.intersect(page) != area;
+            assert_eq!(past, name == "adjustments, unmoved", "{name}: {area:?}");
+        }
+    }
+    // an unmoved symbol past the canvas beside a moved one: the processor's
+    let (p, group) = group_holding_symbols_past_their_canvas(chains[1].1, &[(0.0, 0.0), (40.0, 70.0)]);
+    assert_eq!(carried_area(&p, group), None);
+    // what the group keeps past its canvas shows through a symbol holding it, moved
+    let (mut p, _) = group_holding_symbols_past_their_canvas(chains[1].1, &[(0.0, 0.0)]);
+    let rows = std::mem::take(&mut p.scenes[0].layers);
+    let clip = p.new_symbol("Outer", (320, 240), 24, rows);
+    let mut outer = p.new_symbol_layer("Outer", clip, Vec2::ZERO);
+    outer.transform.position = Vec2::new(40.0, 70.0);
+    let mut row = p.new_animation_layer("Row");
+    row.drawings[0].layers = vec![outer];
+    p.scenes[0].layers = vec![row];
+    let plain = {
+        let mut q = p.clone();
+        q.symbols.iter_mut().for_each(|s| s.clip.layers.iter_mut().for_each(|r| r.effects.clear()));
+        composite(&gpu, &q, false).0
+    };
+    // (the group carried inside the symbol's frame, with a frame reaching past the canvas)
+    let mut q = p.clone();
+    q.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file).with_gpu(true));
+    let laid = q.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().and_then(|u| u.nested.clone()).unwrap();
+    let parts = laid.items.iter().flat_map(Layered::leaves);
+    let group = parts.filter_map(|part| part.nested.as_ref()).find(|n| !n.effects.is_empty()).unwrap();
+    assert!(group.area.y0 < 0, "{:?}", group.area);
+    let (want, _) = composite(&gpu, &p, false);
+    let (got, _) = composite(&gpu, &p, true);
+    assert_ne!(want, plain, "through a symbol: the effects change the picture");
+    let (most, differing, far) = compared("through a symbol", &got, &want);
+    assert!(most <= 4, "through a symbol: a channel differs by {most}");
+    assert!(far * 200 <= want.len(), "through a symbol: {far} channels differ by more than a level");
+    assert!(differing * 10 <= want.len(), "through a symbol: {differing} channels differ");
 }

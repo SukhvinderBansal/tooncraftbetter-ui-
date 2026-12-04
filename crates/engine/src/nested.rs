@@ -237,16 +237,17 @@ impl Nested {
     /// its map puts it; a frame's found where it is composited), the effects run there and the
     /// result is averaged back. Its parts' maps are then as their layers have them (a move alone
     /// not yet made one by whole pixels: it is scaled first), and all of them count, whether or
-    /// not they reach the canvas.
+    /// not they reach the canvas. What it lays shows within `bound` (the canvas, or as far past it
+    /// as the processor's picture of it keeps).
     pub fn group(
         id: u64,
         size: (u32, u32),
         items: Vec<Layered<NestedPart>>,
         effects: Vec<EffectKind>,
         full: Option<u32>,
+        bound: IRect,
     ) -> Nested {
-        let whole = IRect::new(0, 0, size.0 as i32, size.1 as i32);
-        let area = tile_aligned(items_reach(&items)).intersect(whole);
+        let area = tile_aligned(items_reach(&items)).intersect(bound);
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (id, 0x6E_u8, size, full).hash(&mut h);
         for item in &items {
@@ -283,16 +284,17 @@ impl Nested {
 
     /// This frame with `effects` run over its composite after those it has (a chain the GPU
     /// runs: see [`chain_runs_on_gpu`]): another picture, under a number of its own, covering
-    /// as much more of its size as a bend among them may carry its picture over.
-    pub fn with_effects(&self, effects: Vec<EffectKind>) -> Nested {
+    /// as much more as a bend among them may carry its picture over, within `bound` (where the
+    /// processor's picture of the frame keeps what the effects make: its holder's canvas, or
+    /// that picture's reach past it).
+    pub fn with_effects(&self, effects: Vec<EffectKind>, bound: IRect) -> Nested {
         let key = Nested::effects_key(self.key, &effects);
         let mut all = self.effects.clone();
         all.extend(effects);
-        let whole = IRect::new(0, 0, self.size.0 as i32, self.size.1 as i32);
         let area = match bend_growth(&all, (self.area.width(), self.area.height())) {
-            Some([l, t, r, b]) if !self.area.is_empty() => {
+            Some([l, t, r, b]) if !self.area.is_empty() && [l, t, r, b] != [0; 4] => {
                 let a = self.area;
-                IRect::new(a.x0 - l, a.y0 - t, a.x1 + r, a.y1 + b).intersect(whole)
+                IRect::new(a.x0 - l, a.y0 - t, a.x1 + r, a.y1 + b).intersect(bound)
             }
             _ => self.area,
         };

@@ -664,6 +664,8 @@ impl EffectCache {
         size: (u32, u32),
     ) {
         let (frame, kept) = carried;
+        // (what it lays past the canvas kept there: see [`group_frame`])
+        let past = frame.area.intersect(IRect::from_size(size.0, size.1)) != frame.area;
         self.carried.insert(id, was.filter(|f| f.key == frame.key).unwrap_or_else(|| Arc::new(frame)));
         if self.have(id, &key) {
             return;
@@ -682,7 +684,7 @@ impl EffectCache {
                 Laid::Plain(together) => render::apply(&together, &kinds, cap, IDENTITY).unwrap_or(together),
             }
         };
-        let made = Raster::drawn_when_read(size.0, size.1, false, Arc::new(draw));
+        let made = Raster::drawn_when_read(size.0, size.1, past, Arc::new(draw));
         self.entries.insert(id, (key, Some(made)));
     }
 
@@ -871,7 +873,7 @@ impl EffectCache {
                 let number = Nested::effects_key(n.key, &key.effects);
                 let frame = was_carried
                     .filter(|f| f.key == number)
-                    .unwrap_or_else(|| Arc::new(n.with_effects(key.effects.clone())));
+                    .unwrap_or_else(|| Arc::new(n.with_effects(key.effects.clone(), kept_within(&l.pixels))));
                 self.carried.insert(l.id, frame);
                 if !self.have(l.id, &key) {
                     let (own, kinds) = (l.pixels.clone(), key.effects.clone());
@@ -1106,7 +1108,7 @@ const CARRIED: u32 = 2;
 /// [`nested::chain_runs_on_gpu`]), over a frame drawn at its own size (no camera's) that the
 /// processor would work on as it is, never made smaller first (its longest side within `cap`,
 /// with the two pixels the effects' chain keeps free; under a perspective or a warp, as far as
-/// that carries it too, and nothing of the picture kept past its canvas, where the frame ends).
+/// that carries it too).
 fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<&'a Arc<Nested>> {
     let u = l.symbol.as_ref()?;
     let n = u.nested.as_ref()?;
@@ -1115,8 +1117,14 @@ fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> O
     let bends = effects.iter().any(|k| nested::bend_points(k).is_some());
     let runs = !effects.is_empty()
         && nested::chain_runs_on_gpu(effects)
-        && (!bends || (nested::bends_within(effects, n.area, cap) && !l.pixels.has_beyond()));
+        && (!bends || nested::bends_within(effects, n.area, cap));
     (fits && u.framed.is_none() && runs).then_some(n)
+}
+
+/// Where picture `r` keeps what effects make of it: its canvas, or as far past it as it reaches
+/// when it holds pixels there (see [`Raster::reach`]).
+fn kept_within(r: &Raster) -> IRect {
+    if r.has_beyond() { r.reach() } else { r.bounds() }
 }
 
 /// What group or row `id` shows (`items`, laid on a canvas `size`) as a frame for the GPU carrying
@@ -1125,7 +1133,14 @@ fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> O
 /// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size), nothing
 /// drawn again from shapes or text at that size, and a canvas enough smaller than that size for
 /// the result to be averaged back; else a frame the processor would work on as it is, never made
-/// smaller first. A symbol's frame in it is one with nothing of it past the canvas.
+/// smaller first.
+///
+/// What lies past the canvas: worked on at full size, the processor works on what the canvas
+/// shows (the box round what is painted cut to it, the result brought back to it), and so does
+/// the frame. Else it keeps what a picture laid as it is (unmoved, the canvas's size) holds past
+/// the canvas, as far as a picture reaches, and cuts any other at the canvas: the frame then
+/// reaches as far, and a picture placed anywhere past the canvas beside such a one stays the
+/// processor's.
 fn group_frame(
     items: &[Layered<Shown<'_>>],
     id: Id,
@@ -1140,13 +1155,27 @@ fn group_frame(
     if full && (size.0.max(size.1) + 2) as f32 * 1.01 >= cap as f32 {
         return None;
     }
-    for &(r, _, _, _, redraw, (_, _, frame)) in items.iter().flat_map(Layered::leaves) {
-        // (a frame's pixels are its picture's: but a picture keeps only so much past the canvas)
-        let past = frame.is_some() && r.has_beyond();
-        if past || (full && redraw.is_some()) {
+    let whole = IRect::from_size(size.0, size.1);
+    let (mut unmoved_past, mut moved_past) = (false, false);
+    for &(r, _, m, _, redraw, (_, _, frame)) in items.iter().flat_map(Layered::leaves) {
+        if full && redraw.is_some() {
             return None;
         }
+        let own = frame.map_or_else(|| r.known_bounds(), |n| n.area);
+        let reach = mapped_bounds(if full { m } else { snapped(m) }, own);
+        if reach.intersect(whole) != reach {
+            if is_identity(m) && (r.width(), r.height()) == size {
+                unmoved_past = true;
+            } else {
+                moved_past = true;
+            }
+        }
     }
+    let bound = match (full, unmoved_past, moved_past) {
+        (false, true, true) => return None,
+        (false, true, false) => crate::raster::reach_of(size.0, size.1),
+        _ => whole,
+    };
     let parts = items
         .iter()
         .map(|item| {
@@ -1160,7 +1189,7 @@ fn group_frame(
             })
         })
         .collect();
-    let frame = Nested::group(id, size, parts, effects.to_vec(), full.then_some(cap));
+    let frame = Nested::group(id, size, parts, effects.to_vec(), full.then_some(cap), bound);
     if !full && frame.area.width().max(frame.area.height()).saturating_add(2) > cap {
         return None;
     }
@@ -1506,6 +1535,45 @@ mod tests {
         let shown = cache.get(g).unwrap();
         assert!(!shown.is_undrawn());
         assert_eq!((shown.pixel(11, 11)[3], shown.pixel(51, 11)[3]), (255, 0));
+    }
+
+    /// A group holding a picture past the canvas: under adjustments alone its frame reaches past
+    /// the canvas as far as the processor's picture of it keeps what an unmoved picture holds
+    /// there (its picture, read, keeps that too); under a pixelate (worked on at full size over
+    /// what the canvas shows) it stays within the canvas; and a moved picture reaching past the
+    /// canvas beside the unmoved one leaves it the processor's (which cuts that one there).
+    #[test]
+    fn a_groups_frame_reaches_past_the_canvas_as_far_as_its_picture_keeps() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let adjust = EffectKind::Adjustments { hue: 0.3, saturation: 0.0, brightness: 0.0, contrast: 0.0 };
+        let adjust = effect_of(&mut p, crate::effects::ADJUSTMENTS, adjust);
+        let g = group_under(&mut p, vec![adjust]);
+        // row A's picture holds a block past the canvas's top too
+        p.scenes[0].layers[1].drawings[0].layers[0].pixels.paste_any(20, -40, 8, 8, &[0, 128, 255, 255].repeat(64));
+        let mut cache = EffectCache::default();
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        let page = IRect::new(0, 0, 64, 64);
+        let area = cache.nested(g).map(|n| n.area).unwrap();
+        assert!(area.y0 <= -40 && area.y1 >= 34, "{area:?}");
+        let shown = cache.get(g).unwrap();
+        assert!(shown.is_undrawn() && shown.has_beyond());
+        assert_eq!(shown.pixel_at(23, -37)[3], 255);
+        assert_eq!(shown.pixel(31, 31)[3], 255);
+        // under a pixelate: within the canvas
+        let pivot = crate::geom::Vec2::new(0.5, 0.5);
+        let pixelate = effect_of(&mut p, crate::effects::PIXELATE, EffectKind::Pixelate { cell_size: 3, pivot });
+        p.scenes[0].layers[0].effects.insert(0, pixelate);
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        let area = cache.nested(g).map(|n| n.area).unwrap();
+        assert!(!area.is_empty() && area.intersect(page) == area, "{area:?}");
+        // adjustments alone, row B's picture moved up past the canvas: the processor's
+        p.scenes[0].layers[0].effects.remove(0);
+        let up = crate::geom::Vec2::new(0.0, -40.0);
+        let still = crate::transform::Transform::still_at(crate::geom::Vec2::ZERO);
+        p.scenes[0].layers[2].drawings[0].layers[0].transform = crate::transform::Transform { position: up, ..still };
+        cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
+        assert!(cache.nested(g).is_none());
+        assert!(cache.get(g).is_some_and(|r| !r.is_undrawn()));
     }
 
     /// A group's effects work in its own space: a perspective on a group flipped (by its own

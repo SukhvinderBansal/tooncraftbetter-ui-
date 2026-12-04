@@ -333,8 +333,6 @@ pub struct Plugins {
     list: Mutex<Listed>,
     /// The folder plugins are kept in, `<id>/<version>/` each. None: none can be.
     store: Option<PathBuf>,
-    /// The plugin files the app comes with, by name, and their ids.
-    bundled: Vec<(String, Vec<u8>)>,
     /// The app's own file of each plugin it comes with, by id: what it holds
     /// ([`craft_plugin_host::digest::content_digest`]). Restricted mode trusts a plugin by this alone.
     shipped: Shipped,
@@ -432,10 +430,13 @@ impl Plugins {
         }
         let restricted = store.as_deref().and_then(craft_plugin_host::trust::read_restricted);
         let live = store.as_deref().map(craft_plugin_host::trust::read_live).unwrap_or_default();
+        // each file the app comes with read once (checked, its module too): what the app's own are,
+        // and what is added
+        let read: Vec<(&str, Result<package::Package, package::Refusal>)> =
+            bundled.iter().map(|(name, bytes)| (*name, package::read_package(bytes))).collect();
         let shipped = Shipped(
-            bundled
-                .iter()
-                .filter_map(|(_, b)| package::read_package(b).ok().map(|p| (p.manifest.id, p.manifest.digest)))
+            read.iter()
+                .filter_map(|(_, p)| p.as_ref().ok().map(|p| (p.manifest.id.clone(), p.manifest.digest.clone())))
                 .collect(),
         );
         let plugins = Arc::new_cyclic(|me| {
@@ -445,7 +446,6 @@ impl Plugins {
             Plugins {
                 list: Mutex::new(Listed::default()),
                 store,
-                bundled: bundled.iter().map(|(n, b)| ((*n).to_owned(), b.to_vec())).collect(),
                 shipped,
                 hosts: Mutex::new(Vec::new()),
                 stopped: Mutex::new(Vec::new()),
@@ -469,7 +469,7 @@ impl Plugins {
             }
         });
         plugins.read_store();
-        plugins.add_bundled();
+        plugins.add_bundled(read);
         // Restricted mode as the app first comes to it: on, unless plugins from outside the app were
         // kept before (they go on as they were); written down once
         if restricted.is_none() {
@@ -512,13 +512,13 @@ impl Plugins {
     /// import goes by, off, and from then on like any other plugin. One the folder holds older
     /// takes the newer file, as an import of it would, kept on or off as it was, its settings kept.
     /// Written down as added before it is, so one removed since stays removed.
-    fn add_bundled(&self) {
+    fn add_bundled(&self, read: Vec<(&str, Result<package::Package, package::Refusal>)>) {
         let Some(store) = self.store.clone() else { return };
         let mut taking = Vec::new();
         {
             let mut list = self.listed();
-            for (name, bytes) in &self.bundled {
-                let package = match package::read_package(bytes) {
+            for (name, package) in read {
+                let package = match package {
                     Ok(p) => p,
                     Err(refusal) => {
                         log::warn!("{name}, which comes with the app, doesn't hold up: {refusal:?}");
@@ -536,7 +536,7 @@ impl Plugins {
                 };
                 list.added.insert(id.clone());
                 if take {
-                    taking.push((name.clone(), package, kept.is_none()));
+                    taking.push((name, package, kept.is_none()));
                 }
             }
             write_lines(&store.join(ADDED_FILE), &list.added);
@@ -1300,7 +1300,11 @@ impl Plugins {
         if let Some(parent) = dir.parent() {
             runtime::set_cache_dir(parent.join("plugin-code"));
         }
-        Plugins::kept_in(Some(dir), bundled::BUNDLED)
+        let started = std::time::Instant::now();
+        let plugins = Plugins::kept_in(Some(dir), bundled::BUNDLED);
+        // (on the thread starting the app: the files read and checked; nothing compiled here)
+        log::info!("plugins ready in {} ms, {} running", started.elapsed().as_millis(), plugins.running_count());
+        plugins
     }
 
     /// The projects screen opened: plugins listening are told (`gallery.open`); once each is done

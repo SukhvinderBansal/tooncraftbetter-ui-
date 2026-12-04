@@ -544,12 +544,25 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
         return;
     };
     p.text(pos2(panel.left() + 16.0, title_bottom + 12.0 + 12.0), Align2::LEFT_CENTER, &bone, semibold(20.0), fg);
-    let mut y = title_bottom + 12.0 + 24.0 + 16.0;
+    // the layers scroll up and down once they don't all fit: under the wheel, or a drag
+    let list = Rect::from_min_max(pos2(panel.left(), title_bottom + 12.0 + 24.0 + 16.0), panel.max);
+    let dragged = ui.interact(list, ui.scope_id().with("bindings list"), Sense::drag());
+    let mut scroll = state.bone_bindings_scroll - dragged.drag_delta().y;
+    if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    let content = page.rows.len() as f32 * chrome::PANEL_ROW;
+    state.bone_bindings_scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
+    let p = p.with_clip_rect(list.intersect(p.clip_rect()));
+    let mut y = list.top() - state.bone_bindings_scroll;
     let deepest = page.rows.iter().map(|r| r.depth).max().unwrap_or(0);
     for r in &page.rows {
         let row = Rect::from_min_size(pos2(panel.left(), y), vec2(panel.width(), chrome::PANEL_ROW));
         y += chrome::PANEL_ROW;
-        if row.top() >= panel.bottom() {
+        if row.bottom() <= list.top() {
+            continue;
+        }
+        if row.top() >= list.bottom() {
             break;
         }
         let indent = chrome::list_indent(r.depth, deepest, panel.width());
@@ -589,7 +602,7 @@ fn bone_bindings_page(ui: &mut Ui, session: &Session, state: &mut UiState, panel
             c(crate::ui::ink_on(under)),
         );
         // a tap on the triangle folds, anywhere else on the row binds or lets go
-        let response = ui.interact(row, ui.scope_id().with(("binding row", r.id)), Sense::click());
+        let response = ui.interact(row.intersect(list), ui.scope_id().with(("binding row", r.id)), Sense::click());
         if response.clicked() {
             let at = response.interact_pointer_pos();
             match triangle {

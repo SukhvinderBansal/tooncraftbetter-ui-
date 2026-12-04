@@ -3409,3 +3409,54 @@ fn the_bone_hierarchy_pages_bones_scroll_to_the_last_on_a_short_window() {
     let rows = session.bone_hierarchy();
     assert_eq!(rows.iter().position(|r| r.selected), Some(15), "{rows:?}");
 }
+
+#[test]
+fn the_bone_bindings_pages_layers_scroll_to_the_last_on_a_short_window() {
+    let ctx = context();
+    let session = Session::new();
+    session.add_drawing();
+    for _ in 0..11 {
+        session.add_drawing_layer();
+    }
+    session.set_timeline_expanded(false);
+    let mut state = UiState::default();
+    let screen = (1024.0, 424.0);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // a rig on the row, its one bone selected: the row and its twelve layers on the page
+    session.add_effect(true, 122);
+    pen_lines(&session, &[((200.0, 150.0), (320.0, 150.0))]);
+    session.open_bone_bindings();
+    let page = session.bone_bindings_page().unwrap();
+    assert!(page.bone.is_some());
+    let n = page.rows.len();
+    assert_eq!(n, 13);
+    // the quick guide the rig brings, put away (it covers the panel)
+    for _ in 0..8 {
+        if session.quick_guide(screen.0, screen.1).is_none() {
+            break;
+        }
+        session.quick_guide_skip();
+    }
+    state.properties_open = true;
+    state.bone_bindings_page = true;
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.quick_guide(screen.0, screen.1).is_none());
+    let h = tooncraft_core::chrome::timeline_height_dragged(2, 0, false, false, None, screen.1);
+    let panel =
+        crate::layers::panel_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen.0, screen.1)), h, 0.0);
+    let row = tooncraft_core::chrome::PANEL_ROW;
+    let list_top = panel.top() + tooncraft_core::brush_sizes().editor_header + 16.0 + 20.0 + 12.0 + 24.0 + 16.0;
+    let visible = panel.bottom() - list_top;
+    let content = n as f32 * row;
+    assert!(content > visible + row, "{content} in {visible}");
+    let last = n as f32 - 1.0;
+    assert!(list_top + last * row > panel.bottom(), "the last layer starts out of sight");
+    // the wheel over the layers takes them to their end, where a tap on the last binds it
+    let middle = egui::pos2(panel.center().x, list_top + visible / 2.0);
+    wheel_down(&ctx, screen, middle, |ui| ui::editor(ui, &session, &mut state));
+    let y = list_top + last * row - (content - visible) + row / 2.0;
+    feed_at(&ctx, screen, click_at(egui::pos2(panel.center().x, y)), |ui| ui::editor(ui, &session, &mut state));
+    let rows = session.bone_bindings_page().unwrap().rows;
+    let bound: Vec<usize> = (0..n).filter(|&i| rows[i].state == tooncraft_core::editor::BindingState::Bound).collect();
+    assert_eq!(bound, [n - 1], "{rows:?}");
+}

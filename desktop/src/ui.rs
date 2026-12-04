@@ -252,6 +252,8 @@ pub struct UiState {
     pub bone_hierarchy_scroll: f32,
     /// The rig's Bone Bindings page pushed over the Properties panel.
     pub bone_bindings_page: bool,
+    /// How far the Bone Bindings page's layers are scrolled.
+    pub bone_bindings_scroll: f32,
     /// The Transform card's field being typed into, with what is typed; the transform menu's card
     /// as last shown (the canvas leaves its presses to it).
     pub transform_edit: Option<(tooncraft_core::TransformField, String)>,

@@ -631,11 +631,20 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
     }
     val listTop = titleBottom + 12f + 24f + 16f
     val deepest = page.rows.maxOfOrNull { it.depth } ?: 0u
-    page.rows.forEachIndexed { i, r ->
-        val y = listTop + i * z.panelRow
-        if (y + z.panelRow > top + height + 0.5f) return@forEachIndexed
-        key(r.id) {
-            At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+    // the layers scroll up and down (with a glide) once they don't fit
+    val visible = (top + height - listTop).coerceAtLeast(0f)
+    val content = page.rows.size * z.panelRow
+    var scroll by remember { mutableFloatStateOf(0f) }
+    val shown = scrollWithin(scroll, content, visible)
+    val latestShown by rememberUpdatedState(shown)
+    val latestSpan by rememberUpdatedState(content to visible)
+    Window(left, listTop, width, visible, onScroll = { d -> scroll = scrollWithin(latestShown + d, latestSpan.first, latestSpan.second) }, canScroll = content > visible) {
+        page.rows.forEachIndexed { i, r ->
+            val y = listTop + i * z.panelRow - shown
+            if (y >= listTop + visible || y + z.panelRow <= listTop) return@forEachIndexed
+            key(r.id) {
+                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+            }
         }
     }
 }

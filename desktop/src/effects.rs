@@ -396,6 +396,7 @@ pub(crate) fn setting_row(
                     }
                     EffectControl::BoneBindings => {
                         state.bone_bindings_page = true;
+                        state.bone_bindings_scroll = 0.0;
                         session.open_bone_bindings();
                     }
                     _ => {}

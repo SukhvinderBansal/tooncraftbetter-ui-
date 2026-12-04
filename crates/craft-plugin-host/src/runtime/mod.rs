@@ -477,6 +477,8 @@ static WARMING: std::sync::Mutex<Warming> =
 
 std::thread_local! {
     /// Whether this is the thread [`warm`] makes modules on.
+    // (already const: clippy 1.99 asks for it again when built for Android)
+    #[allow(clippy::missing_const_for_thread_local)]
     static WARMING_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

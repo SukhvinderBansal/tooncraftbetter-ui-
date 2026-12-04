@@ -2,7 +2,8 @@
 //! fields in every app; `docs/plugins.md`): its `actions` (rows on its card, each sending it a
 //! command), its `brush_engines` (behind the `brush_engine` door) and its folder `controls` (a
 //! folder someone picks for it outside the app, granted to it under the control's key). Controls of
-//! other kinds are another app's to show and are passed over, as fields a later app adds are.
+//! other kinds are another app's to show and are passed over, as fields a later app adds are. Its
+//! words are this app's own where it gives them (`labels` over `label`, by app id).
 
 use craft_plugin_host::brushes::Engine;
 use serde_json::Value;
@@ -46,7 +47,7 @@ const MOST_ACTIONS: usize = 32;
 const MOST_CONTROLS: usize = 64;
 
 fn words(v: &Value, key: &str, most: usize) -> Option<String> {
-    let text = v.get(key)?.as_str()?;
+    let text = craft_plugin_host::manifest::words_for(v, key, super::package::APP_ID)?;
     super::api::plain(text, most).then(|| text.to_owned())
 }
 
@@ -157,6 +158,14 @@ mod tests {
         assert_eq!(card.switches, [CardSwitch { key: "keep".into(), label: "Keep things".into(), on: false }]);
         // nothing of it: an empty card
         assert_eq!(read(br#"{"id": "jane.x"}"#), Some(Card::default()));
+        // a label in this app's own words where it gives them, another app's passed over
+        let own = json!({ "controls": [
+            { "key": "keep", "type": "feature", "label": "Keep artworks", "labels": { "tooncraft": "Keep projects" } },
+            { "key": "send", "type": "feature", "label": "Send them", "labels": { "procraft": "Send artworks" } }
+        ] });
+        let labels: Vec<String> =
+            read(own.to_string().as_bytes()).unwrap().switches.into_iter().map(|s| s.label).collect();
+        assert_eq!(labels, ["Keep projects", "Send them"]);
         // a studio that isn't one of its actions, an ending that isn't plain, two of one key
         for bad in [
             json!({ "brush_engines": [{ "key": "pens", "label": "Pens", "accepts": ["pens"], "studio": "nope" }] }),

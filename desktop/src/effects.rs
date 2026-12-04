@@ -390,9 +390,13 @@ pub(crate) fn setting_row(
             // the pages links push: the rig's hierarchy and its bindings
             if ui.interact(r, key, Sense::click()).clicked() {
                 match spec.control {
-                    EffectControl::BoneHierarchy => state.bone_hierarchy_page = true,
+                    EffectControl::BoneHierarchy => {
+                        state.bone_hierarchy_page = true;
+                        state.bone_hierarchy_scroll = 0.0;
+                    }
                     EffectControl::BoneBindings => {
                         state.bone_bindings_page = true;
+                        state.bone_bindings_scroll = 0.0;
                         session.open_bone_bindings();
                     }
                     _ => {}

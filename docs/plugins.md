@@ -215,7 +215,7 @@ every method.
 | `drawings.list { row? }` | A row's drawings (the selected row's if none): `{ "id", "start", "length", "layers" }`. |
 | `drawings.add` | A blank drawing on the selected row at the current frame: `{ "id" }`. |
 | `layers.list { row?, frame? }` | The layers of a row's drawing at a frame (the selected row and the current frame if none), top first: `{ "id", "name", "kind", "visible", "locked", "opacity", "alpha_lock", "depth", "current", "row", "drawing", "width", "height" }`; `kind` is `pixel`, `vector`, `group`, `symbol`, `path`, `text` or `other`. |
-| `layers.add { name? }` | A new pixel layer above the selected one in the current drawing: `{ "id" }`. |
+| `layers.add { name? }` | A new pixel layer above the selected one in the current drawing (on an empty frame, in a new drawing made there): `{ "id" }`. |
 | `layers.select { id }` | Its row selected and the frame moved onto its drawing. |
 | `layers.delete { id }`, `layers.duplicate { id }` | The current drawing's layers. |
 | `layers.set { id, name?, visible?, locked?, opacity?, alpha_lock? }` | Any layer of the open scene. |

@@ -139,11 +139,15 @@ impl Editor {
     /// Adds a group to the current drawing (inside the selected layer when it is an open group, at
     /// its top; else right above it), and selects it. With layers selected beside the selected one
     /// in its group, the group goes right above it and they all move into it, in their order. One
-    /// undo step.
+    /// undo step. On an empty frame, a drawing is made there first as Add Drawing makes one, and
+    /// the group goes above its layer.
     pub fn add_layer_group(&mut self) -> bool {
         let gathered = self.chosen_siblings(LayerList::DrawingLayers);
         let gathering = gathered.len() >= 2;
         self.step(Step::NewGroup, |e| {
+            if e.current_drawing_index().is_none() && !e.drawing_here_in_step(false) {
+                return false;
+            }
             let at = e.selected_drawing_layer();
             let mut group = e.project.new_layer_group(GROUP_NAME);
             let id = group.id;

@@ -9,9 +9,8 @@
 //! near it, a tap on the selected bone opens its menu, a tap away lets it go.
 //!
 //! While effects show (the FX switch) the tool works on the bones as posed at the frame and a drag
-//! keys them where their channels have keys or keyframe mode adds them (their rest values
-//! otherwise); with effects hidden it works on the rest pose. New bones always go in at rest. Each
-//! press is one undo step.
+//! keys what it changes at the frame, in keyframe mode or out of it, keys kept or not; with effects
+//! hidden it works on the rest pose. New bones always go in at rest. Each press is one undo step.
 
 use std::f32::consts::TAU;
 
@@ -706,28 +705,25 @@ impl Editor {
     }
 
     /// Sets bone `i`'s values (channel names and values): its rest values when `rest`; else keyed
-    /// at the frame where the channel has keys or keyframe mode adds them (a first key also going
-    /// on the host's first frame with the rest value, as Settings says), its rest value otherwise.
-    /// Whether anything changed.
+    /// at the frame whatever keyframe mode and Settings' Automatically Add Keyframes say (a first
+    /// key also going on the host's first frame with the rest value, as Settings says). Whether
+    /// anything changed.
     fn write_bone(&mut self, host: RigHost, i: usize, values: &[(&str, f32)], rest: bool) -> bool {
         if values.iter().any(|(_, v)| !v.is_finite()) {
             return false;
         }
         let local = self.effect_frame(host.row);
-        let adds = self.auto_keys && self.keyframe_mode;
         let first = self.first_frame_key;
         let easing = self.default_easing.clone();
         self.edit_rig(host, |rig, keys| {
             let Some(b) = rig.bones.get_mut(i) else { return false };
             let before = (b.clone(), keys.clone());
             for &(name, v) in values {
-                let id = bones::channel(name, i);
-                let keyed = keys.channel(&id).is_some_and(|c| !c.keys.is_empty());
-                if !rest && (keyed || adds) {
-                    let base = first.then(|| KeyValue::Float(rest_value(b, name)));
-                    super::keys::key(keys, &id, local, KeyValue::Float(v), &easing, base);
-                } else {
+                if rest {
                     set_rest_value(b, name, v);
+                } else {
+                    let base = first.then(|| KeyValue::Float(rest_value(b, name)));
+                    super::keys::key(keys, &bones::channel(name, i), local, KeyValue::Float(v), &easing, base);
                 }
             }
             *b != before.0 || *keys != before.1

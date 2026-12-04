@@ -1777,7 +1777,8 @@ impl Editor {
             }
             self.tool_before = before;
             self.tool = tool;
-            crate::applog::trail("tool", &format!("the {} taken up", crate::applog::input::tool_name(tool)));
+            let taken = format!("the {} taken up", crate::applog::input::tool_name(tool));
+            crate::applog::note_with(log::Level::Info, "tool", crate::applog::actions::TOOLS, &taken);
             // a Liquify session ends with the smudge tool (and one starts with it)
             self.liquify_settle();
             if tool == Tool::Path {

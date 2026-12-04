@@ -1452,6 +1452,7 @@ impl Plugins {
 
     /// Turns plugin `id` on or off, kept for the next start. Why it couldn't go on, if it couldn't.
     pub fn set_on(&self, id: String, on: bool) -> Option<String> {
+        crate::applog::work::told("plugin", false, &format!("plugin {id} turned {}", if on { "on" } else { "off" }));
         {
             let mut list = self.listed();
             let Some(p) = list.files.iter_mut().find(|p| p.manifest.id == id) else {

@@ -29,7 +29,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_VERSION }}
-          targets: aarch64-apple-darwin
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       # the desktop's sound (cpal) links ALSA
@@ -39,10 +38,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends libasound2-dev >/dev/null
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # the code only a Mac builds, checked without linking: no Mac needed
-      - name: Clippy for macOS
-        run: cargo clippy --target aarch64-apple-darwin -p tooncraft-desktop -- -D warnings
       - run: cargo test --workspace
+
+  # The code only a Mac builds (its fonts, help pages and log folder), checked on a Mac with Apple's
+  # compiler: the plugins' compiler builds a small C part of its own for every Unix target, which a
+  # Linux runner can't make for the Mac. Never in a private copy, where a Mac's minutes cost ten
+  # times a Linux runner's.
+  macos:
+    name: Clippy for macOS
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-darwin
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --target aarch64-apple-darwin -p tooncraft-desktop -- -D warnings
 
   android:
     name: Android (clippy, lint, unit tests, release APK)

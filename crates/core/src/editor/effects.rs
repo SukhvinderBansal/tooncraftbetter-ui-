@@ -22,6 +22,8 @@ pub struct EffectInfo {
     pub kind: i64,
     pub visible: bool,
     pub selected: bool,
+    /// Selected beside the selected one (swiped in to the right).
+    pub secondary: bool,
 }
 
 /// One effect the Add Effect page lists.
@@ -699,6 +701,7 @@ impl Editor {
                     kind: e.kind.file_kind(),
                     visible: e.visible,
                     selected: self.effect_pick == Some(e.id),
+                    secondary: self.effect_beside(e.id),
                 })
                 .collect()
         })
@@ -786,10 +789,11 @@ impl Editor {
     }
 
     /// Selects effect `id` (or none); another effect selected lets keyframe mode's selected rows go
-    /// (the selected keys stay).
+    /// (the selected keys stay), and the effects selected beside the old one.
     pub(super) fn set_effect_pick(&mut self, id: Option<Id>) {
         if self.effect_pick != id {
             self.effect_pick = id;
+            self.secondary_effects.clear();
             self.key_pick.row = None;
             self.key_pick.header = false;
             self.key_pick.rows.clear();
@@ -835,7 +839,8 @@ impl Editor {
         })
     }
 
-    /// Deletes effect `id`: one undo step.
+    /// Deletes effect `id`: one undo step. The effects selected beside the selected one are
+    /// dropped.
     pub fn delete_effect(&mut self, row: bool, id: Id) -> bool {
         let done = self.step(Step::EffectDeleted, |e| {
             let Some(list) = e.effect_list_mut(row) else { return false };
@@ -843,8 +848,11 @@ impl Editor {
             list.retain(|x| x.id != id);
             list.len() != before
         });
-        if done && self.effect_pick == Some(id) {
-            self.set_effect_pick(None);
+        if done {
+            self.secondary_effects.clear();
+            if self.effect_pick == Some(id) {
+                self.set_effect_pick(None);
+            }
         }
         done
     }

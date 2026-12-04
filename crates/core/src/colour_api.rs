@@ -68,6 +68,16 @@ pub struct ColourPickerView {
     pub values_rgb: bool,
 }
 
+/// The opacity slider under the picker's page: the alpha of the colour edited (its knob's place
+/// along the track), the track's colours (`0xAARRGGBB`, evenly spaced from clear to the colour at
+/// full strength, drawn over a checker) and the colour (`0xRRGGBB`).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct OpacitySlider {
+    pub position: f32,
+    pub stops: Vec<u32>,
+    pub colour: u32,
+}
+
 fn palette_view(p: &palette::Palette, current: bool) -> PaletteView {
     let mut slots = p.slot_colours();
     slots.resize(palette::CAPACITY.max(slots.len()), None);
@@ -315,6 +325,24 @@ impl Session {
         let Some(rgb) = palette::parse_hex(&text) else { return false };
         self.edit(|e| e.set_colour(Rgba::from_rgb_hex(rgb)));
         true
+    }
+
+    // ---- opacity ----
+
+    /// The opacity slider, while the colour edited takes an alpha (a path layer's fill or stroke, a
+    /// text layer's colours, a drop shadow's or a stroke's colour, the ruler's) and the page isn't
+    /// Palettes; none otherwise.
+    pub fn colour_opacity(&self) -> Option<OpacitySlider> {
+        if self.with(|st| st.picker.tab) == ColourTab::Palettes {
+            return None;
+        }
+        let c = self.edit(|e| e.well_opacity())?;
+        Some(OpacitySlider { position: c.a, stops: crate::editor::well_opacity::opacity_stops(c), colour: c.rgb_hex() })
+    }
+
+    /// The opacity slider moved to `position` (0..1 along it): the colour's alpha.
+    pub fn set_colour_opacity(&self, position: f32) {
+        self.edit(|e| e.set_well_opacity(position));
     }
 
     // ---- palettes ----

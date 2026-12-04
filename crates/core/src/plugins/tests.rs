@@ -1021,12 +1021,16 @@ fn the_apps_own_plugins_are_known_by_what_their_file_holds() {
     assert_eq!(plugins.install(changed), None);
     assert!(!card(&plugins).bundled);
     assert!(wait_for(Duration::from_secs(10), || plugins.host("jane.own").is_none()));
-    // so across a start: what is kept is what counts
+    // at the next start the app's own file takes its place (as it takes the place of an earlier
+    // build's file under that version, which it can't tell from a changed copy), on as it was set:
+    // the change never runs while Restricted mode is on
     plugins.stop_all();
     drop(plugins);
     let again = Plugins::kept_in(Some(dir.clone()), &bundled);
-    assert!(!card(&again).bundled);
-    // the app's own file imported again is the app's own again
+    let shown = card(&again);
+    assert!(shown.bundled && shown.on && shown.problem.is_none(), "{shown:?}");
+    assert!(wait_for(Duration::from_secs(10), || again.host("jane.own").is_some()));
+    // the app's own file imported again is still the app's own
     assert_eq!(again.install(own.clone()), None);
     assert!(card(&again).bundled);
     again.stop_all();
@@ -1049,6 +1053,57 @@ fn a_newer_copy_the_app_comes_with_takes_the_older_ones_place_as_an_import_would
     assert!(card.on && card.bundled, "{card:?}");
     assert!(dir.join("jane.own/1.1.0/files.json").is_file() && !dir.join("jane.own/1.0.0").exists());
     plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A plugin the app comes with, kept from an earlier build's file under the same version (its
+/// contents changed between the builds), is the app's own after an update: the app's file takes its
+/// place, on as it was with what was set on it, and it runs with Restricted mode on, which still
+/// turns off and on again.
+#[test]
+fn a_plugin_the_app_comes_with_kept_from_an_earlier_builds_file_of_its_version_is_its_own_again() {
+    let dir = store("bundled-same-version");
+    let code = module(START_AND_MESSAGE);
+    let mut m = manifest("jane.own", "1.0.0");
+    m["settings"] = json!([{ "type": "slider", "key": "size", "label": "Size", "least": 1, "most": 10, "value": 2 }]);
+    let mut then = m.clone();
+    then["description"] = json!("A plugin for the tests, as an earlier build had it.");
+    let earlier = package_of(&then, &code, &[]);
+    let now = package_of(&m, &code, &[]);
+    assert_ne!(earlier, now);
+    let card = |p: &Plugins| p.plugins().into_iter().find(|c| c.id == "jane.own").unwrap();
+    // the earlier build: Restricted mode on, a setting changed, the plugin on and running
+    let before = Plugins::kept_in(Some(dir.clone()), &[("own", earlier.as_slice())]);
+    assert!(before.restricted());
+    assert_eq!(before.set_slider("jane.own.size".into(), 7.0), Some(7.0));
+    assert_eq!(before.set_on("jane.own".into(), true), None);
+    assert!(wait_for(Duration::from_secs(10), || before.host("jane.own").is_some()));
+    before.stop_all();
+    drop(before);
+    // this build: its own file under the same version
+    let after = Plugins::kept_in(Some(dir.clone()), &[("own", now.as_slice())]);
+    let shown = card(&after);
+    assert!(shown.bundled && shown.problem.is_none(), "held as from outside the app: {shown:?}");
+    assert_eq!(shown.description, "A plugin for the tests.", "the app's file in its place");
+    assert!(shown.on, "on, as it was");
+    let kept = api::Kept::read(Some(&dir), "jane.own").settings;
+    assert_eq!(kept.get("size").and_then(Value::as_f64), Some(7.0), "what was set is kept: {kept:?}");
+    assert!(wait_for(Duration::from_secs(10), || after.host("jane.own").is_some()), "it runs");
+    // Restricted mode turns off, and on again, the plugin running throughout
+    assert!(after.restricted());
+    assert!(after.set_restricted(false));
+    assert!(!after.restricted());
+    assert!(after.set_restricted(true));
+    assert!(after.restricted() && after.host("jane.own").is_some());
+    assert!(card(&after).problem.is_none());
+    // a later start of the same build leaves it be
+    after.stop_all();
+    drop(after);
+    let again = Plugins::kept_in(Some(dir.clone()), &[("own", now.as_slice())]);
+    let shown = card(&again);
+    assert!(shown.bundled && shown.on && shown.problem.is_none(), "{shown:?}");
+    assert!(wait_for(Duration::from_secs(10), || again.host("jane.own").is_some()));
+    again.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

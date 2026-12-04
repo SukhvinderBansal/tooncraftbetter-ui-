@@ -213,7 +213,7 @@ pub(crate) fn is_guide_control(control: EffectControl) -> bool {
     )
 }
 
-const RULER_SLOT: usize = 3;
+pub(super) const RULER_SLOT: usize = 3;
 
 /// The well a colour control opens: the chosen guide's three, then the ruler's.
 pub(crate) fn colour_slot(control: EffectControl) -> Option<usize> {

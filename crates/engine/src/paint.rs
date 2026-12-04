@@ -572,6 +572,9 @@ impl StrokePaint {
         let reach = if smooth { tiles.iter().map(|t| t.reach(&ready)).sum::<usize>() } else { 0 };
         // (the work: what can still change, below which the processor lays the batch untimed)
         let work = (smooth && reach >= gpu_from()).then(stamper).flatten().map(|s| (open_work(&tiles, &ready), s));
+        // (the time laying it goes on the stamps' clock, the processor's or the GPU's)
+        let laying = std::time::Instant::now();
+        let mut laid_on_gpu = false;
         let tiles = match work.filter(|(work, _)| *work >= gpu_from() as f64) {
             Some((work, stamper)) => {
                 let size = ready.iter().map(|r| r.dab.radius * 2.0).fold(1.0, f32::max);
@@ -593,10 +596,12 @@ impl StrokePaint {
                     chooser.tell(on_gpu, probe && on_gpu == gpu, work, started.elapsed().as_secs_f64());
                     learn(key, chooser);
                 }
+                laid_on_gpu = on_gpu;
                 tiles
             }
             None => lay_tiles(tiles, &ready, self.every_pixel, self.alone),
         };
+        stamps_took(laid_on_gpu, laying.elapsed());
         let mut changed = IRect::EMPTY;
         for t in tiles {
             if let (Some(m), Some(slot)) = (t.mask, self.mask.get_mut(t.index)) {
@@ -1244,6 +1249,27 @@ pub fn set_gpu_from(pixels: usize) {
 
 fn gpu_from() -> usize {
     GPU_FROM_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The time spent laying batches of stamps since the app started (nanoseconds), on the processor
+/// and on the GPU (see [`stamps_time`]).
+static STAMPS_CPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STAMPS_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A batch of stamps laid in `took`, on the GPU or the processor.
+fn stamps_took(gpu: bool, took: std::time::Duration) {
+    let clock = if gpu { &STAMPS_GPU_NS } else { &STAMPS_CPU_NS };
+    clock.fetch_add(u64::try_from(took.as_nanos()).unwrap_or(u64::MAX), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The time every stroke's batches of stamps have taken to lay since the app started, on the
+/// processor and on the GPU (a batch the GPU refused, the processor's): a stroke's share is the
+/// difference over it (for the log).
+pub fn stamps_time() -> (std::time::Duration, std::time::Duration) {
+    let read = |clock: &std::sync::atomic::AtomicU64| {
+        std::time::Duration::from_nanos(clock.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    (read(&STAMPS_CPU_NS), read(&STAMPS_GPU_NS))
 }
 
 /// The words a stamp takes in a [`StampJob`] (each a `u32`; numbers as their bits): its middle,

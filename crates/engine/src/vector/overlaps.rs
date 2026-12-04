@@ -12,7 +12,7 @@ use crate::geom::Vec2;
 use crate::groups;
 use crate::project::{DrawingLayer, Project};
 
-use super::path::{PathPoint, Subpath};
+use super::path::{PathPoint, Subpath, flatten_all};
 use super::{Paint, VectorShape};
 
 /// How near (pixels) a meeting may be to a curve's end and leave the curve whole, and how near
@@ -371,6 +371,108 @@ pub fn cut_where_they_meet(items: &[Vec<Subpath>]) -> Option<Vec<Vec<Subpath>>> 
         })
         .collect();
     changed.then_some(out)
+}
+
+/// How finely (pixels) an outline is flattened to tell whether a piece of curve lies inside it.
+const INSIDE_FLATNESS: f32 = 0.01;
+/// How near (pixels) the middle of a piece may come to the other outline before it counts as lying
+/// along it: twice the flattening, so a piece any farther off is told inside or out for sure.
+const ALONG: f64 = 2.0 * INSIDE_FLATNESS as f64;
+/// How near (pixels) two pieces' ends must be to link: cuts put both at the very same place, and a
+/// meeting left uncut lies within [`MEET`] of the curve's end.
+const LINK: f64 = 2.0 * MEET;
+
+/// Two shapes' outlines (closed runs, filled even-odd) joined into one, each keeping its own
+/// curves: both cut where they meet, the pieces of each that lie outside the other kept and linked
+/// end to end into closed runs. None when that can't be told for sure (an open run, a piece lying
+/// along the other outline, more or fewer than two ends meeting at a point), for the caller to
+/// join them another way.
+pub fn joined(a: &[Subpath], b: &[Subpath]) -> Option<Vec<Subpath>> {
+    if !a.iter().chain(b).all(|r| r.closed) {
+        return None;
+    }
+    let items = [a.to_vec(), b.to_vec()];
+    let cut = cut_where_they_meet(&items).unwrap_or_else(|| items.to_vec());
+    let curves: Vec<Vec<Cubic>> =
+        cut.iter().map(|subs| subs.iter().filter(|s| s.points.len() >= 2).flat_map(curves_of).collect()).collect();
+    let outlines: Vec<Vec<Vec<Vec2>>> = items.iter().map(|subs| flatten_all(subs, INSIDE_FLATNESS)).collect();
+    let mut kept = Vec::new();
+    for (i, list) in curves.iter().enumerate() {
+        let (Some(others), Some(other_outline)) = (curves.get(1 - i), outlines.get(1 - i)) else { return None };
+        for c in list {
+            // a piece that is only a point
+            if bounds(c)[2] - bounds(c)[0] + bounds(c)[3] - bounds(c)[1] <= FLAT {
+                continue;
+            }
+            let mid = at(c, 0.5);
+            let spot = [mid.x, mid.y, mid.x, mid.y];
+            // a piece lying along the other outline can't be told inside or out
+            if others.iter().any(|o| boxes_meet(bounds(o), spot, ALONG) && nearest_on(o, mid).1 <= ALONG) {
+                return None;
+            }
+            if !inside(other_outline, mid) {
+                kept.push(*c);
+            }
+        }
+    }
+    linked(&kept)
+}
+
+/// Whether `p` is inside `outlines` filled even-odd.
+fn inside(outlines: &[Vec<Vec2>], p: P) -> bool {
+    let mut odd = false;
+    for o in outlines {
+        for (a, b) in o.iter().zip(o.iter().cycle().skip(1)) {
+            let (a, b) = (P::of(*a), P::of(*b));
+            if (a.y > p.y) != (b.y > p.y) && a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) > p.x {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+/// Pieces of curve linked end to end into closed runs (a piece turned round where its far end is
+/// the one that meets). None unless every end meets exactly one other piece's end.
+fn linked(pieces: &[Cubic]) -> Option<Vec<Subpath>> {
+    let mut used = vec![false; pieces.len()];
+    let mut runs = Vec::new();
+    for first in 0..pieces.len() {
+        if used.get(first) != Some(&false) {
+            continue;
+        }
+        let mut run: Vec<Cubic> = vec![*pieces.get(first)?];
+        let mut here = first;
+        if let Some(u) = used.get_mut(first) {
+            *u = true;
+        }
+        loop {
+            let end = run.last()?[3];
+            let mut meets = pieces
+                .iter()
+                .enumerate()
+                .filter(|&(j, c)| j != here && (c[0].distance(end) <= LINK || c[3].distance(end) <= LINK));
+            let (Some((next, c)), None) = (meets.next(), meets.next()) else { return None };
+            if next == first {
+                if c[0].distance(end) > LINK {
+                    return None;
+                }
+                break;
+            }
+            if used.get(next) != Some(&false) {
+                return None;
+            }
+            if let Some(u) = used.get_mut(next) {
+                *u = true;
+            }
+            let mut c = if c[0].distance(end) <= LINK { *c } else { [c[3], c[2], c[1], c[0]] };
+            c[0] = end;
+            run.push(c);
+            here = next;
+        }
+        runs.push(Subpath { points: points_of(&run), closed: true });
+    }
+    Some(runs)
 }
 
 /// Whether a stroke of `paint`, `width` wide, shows anything (a colour or a gradient stop with

@@ -77,6 +77,19 @@ impl Paint {
         }
     }
 
+    /// The paint as it shows on its shape mapped by `m`: a gradient's points carried with the
+    /// shape (see [`gradient::Gradient::mapped`]); a colour or none as it is.
+    pub fn mapped(&self, m: Affine) -> Paint {
+        let Paint::Gradient(v) = self else { return self.clone() };
+        let Some(g) = gradient::Gradient::read(v).map(|g| g.mapped(m)) else { return self.clone() };
+        let mut out = v.clone();
+        if let Some(points) = out.get_mut("g").and_then(Value::as_object_mut) {
+            points.insert("s".into(), Value::Array(vec![num(g.start.x), num(g.start.y)]));
+            points.insert("e".into(), Value::Array(vec![num(g.end.x), num(g.end.y)]));
+        }
+        Paint::Gradient(out)
+    }
+
     /// The colour it stands for where one colour is wanted (a gradient's first stop's).
     pub fn colour(&self) -> Option<Rgba> {
         match self {
@@ -352,11 +365,14 @@ impl VectorShape {
         self.has_fill() && slack > 0.0 && near(0.0)
     }
 
-    /// The shape moved, turned or scaled by `m` (its stroke width scaled with it).
+    /// The shape moved, turned or scaled by `m` (its stroke width scaled with it, its gradients'
+    /// points carried with it).
     pub fn mapped(&self, m: Affine) -> VectorShape {
         let mut s = self.clone();
         s.subpaths = self.subpaths.iter().map(|p| p.mapped(m)).collect();
         s.stroke_width = self.stroke_width * m.scale_factor();
+        s.fill = self.fill.mapped(m);
+        s.stroke = self.stroke.mapped(m);
         s
     }
 

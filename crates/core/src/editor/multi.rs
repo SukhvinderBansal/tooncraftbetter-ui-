@@ -64,6 +64,10 @@ impl Editor {
             LayerList::Rows => self.layer,
             LayerList::Bones => self.bone_place(),
             LayerList::Scenes => self.scene,
+            // the selected effect's place (none selected: no place)
+            LayerList::Effects | LayerList::RowEffects => {
+                self.effect_pick.and_then(|id| self.nest_of(list).iter().position(|e| e.id == id)).unwrap_or(usize::MAX)
+            }
         }
     }
 
@@ -72,6 +76,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => &self.secondary_layers,
             LayerList::Rows => &self.secondary_rows,
+            LayerList::Effects | LayerList::RowEffects => &self.secondary_effects,
             LayerList::Bones | LayerList::Scenes => &[],
         }
     }
@@ -80,6 +85,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => Some(&mut self.secondary_layers),
             LayerList::Rows => Some(&mut self.secondary_rows),
+            LayerList::Effects | LayerList::RowEffects => Some(&mut self.secondary_effects),
             LayerList::Bones | LayerList::Scenes => None,
         }
     }
@@ -163,6 +169,10 @@ impl Editor {
     /// them; the selected one, with others beside it, hands the selection to the topmost of them
     /// (the rest dropped); alone, it stays.
     pub(crate) fn swipe_entry(&mut self, list: LayerList, id: Id) {
+        if matches!(list, LayerList::Effects | LayerList::RowEffects) {
+            self.swipe_effect(list == LayerList::RowEffects, id);
+            return;
+        }
         let nest = self.nest_of(list);
         let Some(at) = nest.iter().position(|e| e.id == id) else { return };
         if at != self.primary_of(list) {
@@ -181,7 +191,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => self.select_drawing_layer(next),
             LayerList::Rows => self.select_layer(next),
-            LayerList::Bones | LayerList::Scenes => {}
+            LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => {}
         }
     }
 
@@ -199,7 +209,7 @@ impl Editor {
                         e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)).map(|l| &mut l.locked)
                     }
                     LayerList::Rows => e.clip_mut().and_then(|c| c.layers.get_mut(i)).map(|r| &mut r.locked),
-                    LayerList::Bones | LayerList::Scenes => None,
+                    LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => None,
                 };
                 if let Some(l) = slot {
                     changed |= std::mem::replace(l, locked) != locked;
@@ -225,7 +235,7 @@ impl Editor {
             return match list {
                 LayerList::DrawingLayers => self.duplicate_drawing_layer(index),
                 LayerList::Rows => self.duplicate_layer(index),
-                LayerList::Bones | LayerList::Scenes => false,
+                LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => false,
             };
         }
         let nest = self.nest_of(list);
@@ -272,7 +282,7 @@ impl Editor {
                             found
                         })
                     }
-                    LayerList::Bones | LayerList::Scenes => None,
+                    LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => None,
                 };
                 if let Some(id) = copied.and_then(|c| c.first().copied()) {
                     chosen = Some(id);
@@ -297,7 +307,7 @@ impl Editor {
             return match list {
                 LayerList::DrawingLayers => self.delete_drawing_layer(index),
                 LayerList::Rows => self.delete_layer(index),
-                LayerList::Bones | LayerList::Scenes => false,
+                LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => false,
             };
         }
         let nest = self.nest_of(list);
@@ -327,7 +337,7 @@ impl Editor {
                             c.layers.remove(i);
                         }
                     }
-                    LayerList::Bones | LayerList::Scenes => {}
+                    LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => {}
                 }
             }
             let last = e.nest_of(list).len().saturating_sub(1);
@@ -368,7 +378,7 @@ impl Editor {
                 }
                 self.layer = k;
             }
-            LayerList::Bones | LayerList::Scenes => {}
+            LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => {}
         }
     }
 
@@ -377,7 +387,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => groups::move_block(&mut self.current_drawing_mut()?.layers, from, to),
             LayerList::Rows => groups::move_block(&mut self.clip_mut()?.layers, from, to),
-            LayerList::Bones | LayerList::Scenes => None,
+            LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => None,
         }
     }
 
@@ -413,7 +423,7 @@ impl Editor {
         match list {
             LayerList::DrawingLayers => self.recentre_layer_groups(&gs),
             LayerList::Rows => self.recentre_row_groups(&gs),
-            LayerList::Bones | LayerList::Scenes => false,
+            LayerList::Bones | LayerList::Scenes | LayerList::Effects | LayerList::RowEffects => false,
         };
     }
 
@@ -421,6 +431,10 @@ impl Editor {
     /// `to`, keeping their order, as one undo step; the selection stays on what it was on. Leaving
     /// or joining a locked group moves nothing: the group comes back.
     pub(crate) fn move_entries(&mut self, list: LayerList, ids: &[Id], to: DropOn) -> Result<bool, LockedGroup> {
+        // effects: moved in their layer's list (they have no groups)
+        if matches!(list, LayerList::Effects | LayerList::RowEffects) {
+            return Ok(self.move_effects(list == LayerList::RowEffects, ids, to));
+        }
         let nest = self.nest_of(list);
         // a scene: moved in the scenes' list (they have no groups)
         if list == LayerList::Scenes {

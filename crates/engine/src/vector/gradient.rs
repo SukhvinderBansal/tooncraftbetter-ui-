@@ -7,7 +7,7 @@
 use serde_json::{Map, Value};
 
 use crate::colour::{Rgba, mix_oklab};
-use crate::geom::Vec2;
+use crate::geom::{Affine, Vec2};
 use crate::projfile::json::{array_at, f64_at, get, i64_at, num};
 
 use super::{pair, rgba, rgba_json};
@@ -218,6 +218,28 @@ impl Gradient {
         true
     }
 
+    /// The gradient as it shows on its shape mapped by `m` (moved, turned, flipped or scaled): its
+    /// start mapped; a linear one's end set so that every point keeps its place along it (exact
+    /// under any map), a radial one's end mapped (exact while `m` scales evenly).
+    pub fn mapped(&self, m: Affine) -> Gradient {
+        let start = m.apply(self.start);
+        let mapped_end = m.apply(self.end);
+        let d = self.end - self.start;
+        let along = d.dot(d);
+        let end = match (self.kind, m.inverse()) {
+            // a point's place is (p − s)·d / |d|²; on the map it is (p′ − s′)·v, v = M⁻ᵀd / |d|²,
+            // which a line from s′ to s′ + v / |v|² gives
+            (GradientKind::Linear, Some(inv)) if along > 0.0 => {
+                let v = Vec2::new(inv.a * d.x + inv.b * d.y, inv.c * d.x + inv.d * d.y) * (1.0 / along);
+                let reach = v.dot(v);
+                let end = start + v * (1.0 / reach);
+                if reach > 0.0 && end.is_finite() { end } else { mapped_end }
+            }
+            _ => mapped_end,
+        };
+        Gradient { start, end, ..self.clone() }
+    }
+
     /// The gradient a share `k` of the way from `self` to `b`: the stops paired by place in the
     /// list (colours mixed in OKLab, alpha and places straight), the longer one's extra stops as
     /// they are, the points mixed straight, the kind `self`'s.
@@ -358,5 +380,24 @@ mod tests {
         assert_eq!(m.stops.len(), 3);
         assert!((m.stops[1].at - 0.75).abs() < 1e-6);
         assert_eq!(m.stops[2], b.stops[2]);
+    }
+
+    #[test]
+    fn a_mapped_gradient_gives_each_mapped_point_the_place_it_had() {
+        // squashed, sheared, turned and moved: a linear gradient keeps every point's place exactly
+        let m = Affine { a: 1.5, b: 0.4, c: -0.3, d: 0.6, e: 70.0, f: -12.0 };
+        let mut linear = red_to_blue();
+        (linear.start, linear.end) = (Vec2::new(10.0, 20.0), Vec2::new(50.0, 35.0));
+        let moved = linear.mapped(m);
+        for p in [Vec2::new(10.0, 20.0), Vec2::new(30.0, 0.0), Vec2::new(44.0, 61.0), Vec2::new(90.0, 35.0)] {
+            assert!((moved.place(m.apply(p)) - linear.place(p)).abs() < 1e-4, "{p:?}");
+        }
+        // a radial one flipped and scaled evenly keeps them too
+        let radial = Gradient { kind: GradientKind::Radial, ..linear };
+        let even = Affine { a: -2.0, b: 0.0, c: 0.0, d: 2.0, e: 100.0, f: 5.0 }.then(Affine::rotate(0.3));
+        let moved = radial.mapped(even);
+        for p in [Vec2::new(10.0, 20.0), Vec2::new(30.0, 0.0), Vec2::new(44.0, 61.0)] {
+            assert!((moved.place(even.apply(p)) - radial.place(p)).abs() < 1e-4, "{p:?}");
+        }
     }
 }

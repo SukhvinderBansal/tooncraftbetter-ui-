@@ -563,6 +563,53 @@ impl FullPicture {
     }
 }
 
+/// The sizes a picture worked on at the quality's full size goes through under effects that leave
+/// its size alone (see [`full_work`]), for the GPU to do the processor's sums over the same pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FullWork {
+    /// The picture as it is drawn: its size, and the map from the layer's pixels onto it.
+    pub drawn: (u32, u32),
+    pub to: Affine,
+    /// The size the effects work at (the picture made that little smaller first, to leave the
+    /// two pixels their chain keeps free), and its pixels per layer pixel.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// The layer's pixels the result is brought back to (each the average of what it covers).
+    pub placed: IRect,
+}
+
+/// What [`FullPicture::draw`] and then [`FullPicture::apply`] do with what lies in `bounds` of a
+/// layer `canvas` big, under effects that neither grow nor move the picture (the adjustments, a
+/// pixelate), as sizes: none for an empty box, or where the result isn't brought back by
+/// averaging (the working picture no larger than the layer's pixels).
+pub fn full_work(bounds: IRect, cap: u32, canvas: (u32, u32)) -> Option<FullWork> {
+    let s = full_size_scale(bounds, cap)?;
+    let cap = cap.max(4);
+    let side = |v: u32| (v as f32 * s).ceil().clamp(1.0, cap as f32) as u32;
+    let (w, h) = (side(bounds.width()), side(bounds.height()));
+    let origin = Vec2::new(bounds.x0 as f32, bounds.y0 as f32);
+    let to = Affine { a: s, b: 0.0, c: 0.0, d: s, e: -origin.x * s, f: -origin.y * s };
+    // the first effect's fit, as [`run_all_keeping`] works it out (nothing grows)
+    let grown = w.max(h) as usize;
+    let room = cap as usize - 2;
+    let fit = if grown > room { room as f32 / grown as f32 } else { 1.0 };
+    let (size, scale) = if fit < 1.0 {
+        let w2 = ((w as f32 * fit).round() as u32).max(1);
+        let h2 = ((h as f32 * fit).round() as u32).max(1);
+        ((w2, h2), s * (w2 as f32 / w.max(1) as f32))
+    } else {
+        ((w, h), s)
+    };
+    if scale.is_nan() || scale <= 1.0 {
+        return None;
+    }
+    let x0 = origin.x.floor().max(0.0) as i32;
+    let y0 = origin.y.floor().max(0.0) as i32;
+    let x1 = (origin.x + size.0 as f32 / scale).ceil().min(canvas.0 as f32) as i32;
+    let y1 = (origin.y + size.1 as f32 / scale).ceil().min(canvas.1 as f32) as i32;
+    (x1 > x0 && y1 > y0).then_some(FullWork { drawn: (w, h), to, size, scale, placed: IRect::new(x0, y0, x1, y1) })
+}
+
 /// Runs `effects` on the shapes `art` (in a layer `width` × `height`), drawn at the quality's full
 /// size (see [`full_size_scale`]) rather than at the layer's pixels, the result brought back to them.
 /// None when there is nothing to draw differently.
@@ -1082,24 +1129,32 @@ pub(super) fn drop_shadow(
     out
 }
 
+/// The pixel each of `n` pixels along an axis shows under a pixelate of cells `cell` long (above
+/// 0), the grid moved back by `pivot`'s share of what the cells overhang the axis by: its cell's
+/// first pixel (the nearest edge one past the picture).
+fn pixelate_shown(n: usize, cell: f32, pivot: f32) -> Vec<usize> {
+    let g = (cell - n as f32 % cell) * pivot;
+    (0..n)
+        .map(|i| {
+            let c = ((i as f32 + 0.5 + g) / cell).floor() * cell;
+            (c.floor() as isize).clamp(0, n as isize - 1) as usize
+        })
+        .collect()
+}
+
+/// The pixel each column and each row of a working picture `w` × `h` shows under a pixelate of
+/// cells `cell` working pixels a side anchored by `pivot` (see [`pixelate`]); none where it changes
+/// nothing.
+pub fn pixelate_maps((w, h): (usize, usize), cell: f32, pivot: Vec2) -> Option<(Vec<usize>, Vec<usize>)> {
+    super::positive(cell).then(|| (pixelate_shown(w, cell, pivot.x), pixelate_shown(h, cell, pivot.y)))
+}
+
 /// Cells of `cell` pixels, each showing one pixel of the picture, the grid anchored by `pivot`.
 pub(super) fn pixelate(img: &mut Img, cell: f32, pivot: Vec2) {
     if !super::positive(cell) {
         return;
     }
-    let (w, h) = (img.w as f32, img.h as f32);
-    let gx = (cell - w % cell) * pivot.x;
-    let gy = (cell - h % cell) * pivot.y;
-    // the pixel each column and each row shows (the nearest edge one past the picture)
-    let shown = |n: usize, g: f32| -> Vec<usize> {
-        (0..n)
-            .map(|i| {
-                let c = ((i as f32 + 0.5 + g) / cell).floor() * cell;
-                (c.floor() as isize).clamp(0, n as isize - 1) as usize
-            })
-            .collect()
-    };
-    let (cols, rows) = (shown(img.w, gx), shown(img.h, gy));
+    let (cols, rows) = (pixelate_shown(img.w, cell, pivot.x), pixelate_shown(img.h, cell, pivot.y));
     let src = std::mem::replace(img, Img::new(img.w, img.h));
     let iw = src.w;
     in_bands(&mut img.px, iw, &|y0, band| {

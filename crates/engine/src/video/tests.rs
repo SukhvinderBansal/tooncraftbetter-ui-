@@ -116,7 +116,7 @@ fn in_a_scene_the_video_plays_at_its_own_rate_from_the_current_frame() {
     let (mut p, v, clip) = project_with_video(30.0, 2.0, (32, 24), false);
     p.videos[0].source = Some(Painted::new((32, 24), &[]));
     let mut scene = p.scenes[0].clone();
-    let at = InsertAt { selected: Some(0), frame: 5, first_frame: false, drawing_length: 1 };
+    let at = InsertAt { selected: Some(0), frame: 5, first_frame: false, drawing_length: 1, whole_canvas: false };
     let row = p.insert_symbol_row(&mut scene, (64, 48), clip, at).unwrap();
     // 60 frames at 30 fps last trunc(24 / 30 × 60) = 48 frames at 24
     let d = &scene.layers[row].drawings[0];
@@ -142,7 +142,7 @@ fn a_picture_still_coming_shows_its_neighbour_and_is_drawn_again() {
     let source = Painted::new((16, 16), &[3]);
     p.videos[0].source = Some(source.clone());
     let mut scene = p.scenes[0].clone();
-    let at = InsertAt { selected: Some(0), frame: 1, first_frame: true, drawing_length: 1 };
+    let at = InsertAt { selected: Some(0), frame: 1, first_frame: true, drawing_length: 1, whole_canvas: false };
     let row = p.insert_symbol_row(&mut scene, (64, 48), clip, at).unwrap();
     p.scenes[0] = scene;
     let mut pictures = crate::symbol::SymbolPictures::default();

@@ -1,6 +1,7 @@
 use super::*;
 use crate::sound::pieces;
 use tooncraft_engine::audio::{Pcm, to_i16};
+use tooncraft_engine::geom::Vec2;
 use tooncraft_engine::project::Project;
 
 fn editor() -> Editor {
@@ -147,6 +148,40 @@ fn a_picture_goes_in_as_a_clip_or_as_a_pixel_layer() {
     assert!(e.undo());
     assert!(e.undo());
     assert_eq!(row_names(&e), ["Layer 1"]);
+}
+
+/// A clear picture `w` × `h` with one red block over `[x0, y0, x1, y1]`.
+fn clear_with_block(w: u32, h: u32, [x0, y0, x1, y1]: [u32; 4]) -> Picture {
+    let px = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| if (x0..x1).contains(&x) && (y0..y1).contains(&y) { [255, 0, 0, 255] } else { [0; 4] })
+        .collect();
+    Picture { width: w, height: h, frames: vec![(px, 0)] }
+}
+
+#[test]
+fn a_see_through_picture_goes_in_whole_its_clear_parts_kept() {
+    let mut e = editor();
+    // the canvas's size, a block in its top left corner: placed by the whole picture, the block
+    // stays in the corner (not moved to the middle as if the clear parts were cut away)
+    assert!(e.import_image("corner.png", &clear_with_block(64, 48, [2, 4, 10, 12]), true));
+    let t = e.clip().unwrap().layers[0].drawings[0].layers[0].transform;
+    assert_eq!(
+        (t.pivot, t.position, t.scale),
+        (Some(Vec2::new(32.0, 24.0)), Vec2::new(32.0, 24.0), Vec2::new(1.0, 1.0))
+    );
+    // twice the canvas: the whole picture shrunk to fit (a half), though its block would fit
+    assert!(e.import_image("big.png", &clear_with_block(128, 96, [0, 0, 8, 8]), true));
+    let t = e.clip().unwrap().layers[0].drawings[0].layers[0].transform;
+    assert_eq!(
+        (t.pivot, t.position, t.scale),
+        (Some(Vec2::new(64.0, 48.0)), Vec2::new(32.0, 24.0), Vec2::new(0.5, 0.5))
+    );
+    // into the current drawing (Settings' Insert Images Into Existing Drawing) the same way
+    e.set_library_insert(true);
+    assert!(e.import_image("corner.png", &clear_with_block(64, 48, [2, 4, 10, 12]), true));
+    let t = e.current_drawing_mut().unwrap().layers[0].transform;
+    assert_eq!((t.pivot, t.scale), (Some(Vec2::new(32.0, 24.0)), Vec2::new(1.0, 1.0)));
 }
 
 #[test]

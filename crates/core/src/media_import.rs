@@ -393,7 +393,9 @@ impl Session {
                 } else if let Some((name, picture)) = pictures.pop() {
                     let still = picture.frames.len() <= 1;
                     let done = if as_symbols || !still {
-                        self.edit(|e| e.library_add_picture(&name, &picture).is_some_and(|id| e.insert_clip(id)))
+                        self.edit(|e| {
+                            e.library_add_picture(&name, &picture).is_some_and(|id| e.insert_picture_clip(id))
+                        })
                     } else {
                         self.edit(|e| e.import_image(&name, &picture, false))
                     };

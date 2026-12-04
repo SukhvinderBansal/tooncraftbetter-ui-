@@ -159,6 +159,15 @@ fn one_file_from_the_library_goes_into_the_open_clip_too_and_the_library_closes(
     assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Rock.png", &png())]));
     assert!(done(&s).close_library);
     assert_eq!(row_names(&s)[0], "Rock");
+    // a see-through one goes in whole: one red pixel in a clear 4 × 4 corner keeps its place
+    let mut dot = [0u8; 4 * 16];
+    dot[..4].copy_from_slice(&[255, 0, 0, 255]);
+    let dot = tooncraft_engine::projfile::png::encode(4, 4, &dot).unwrap();
+    s.open_clip_library();
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Dot.png", &dot)]));
+    assert!(done(&s).close_library);
+    let pivot = s.edit(|e| e.clip().unwrap().layers[0].drawings[0].layers[0].transform.pivot);
+    assert_eq!(pivot, Some(tooncraft_engine::geom::Vec2::new(2.0, 2.0)));
     // one that can't be taken: told, the Library stays
     assert!(s.start_import(ImportFor::Library, vec![file(&dir, "notes.txt", b"x")]));
     let report = done(&s);

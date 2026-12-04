@@ -180,7 +180,7 @@ impl Editor {
     pub(crate) fn import_image(&mut self, name: &str, picture: &Picture, as_symbol: bool) -> bool {
         if as_symbol {
             let Some(id) = self.image_clip(name, picture) else { return false };
-            return self.insert_clip(id);
+            return self.insert_picture_clip(id);
         }
         self.step(Step::Import, |e| e.place_picture(name, picture))
     }

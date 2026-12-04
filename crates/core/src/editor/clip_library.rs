@@ -775,9 +775,20 @@ impl Editor {
     /// one-frame clip with Settings' Insert Images Into Existing Drawing goes on top of the current
     /// drawing instead. One undo step.
     pub fn insert_clip(&mut self, id: Id) -> bool {
+        self.insert_clip_placed(id, false)
+    }
+
+    /// Picture clip `id`, just taken in, put into the open clip as [`Editor::insert_clip`] puts
+    /// clips in, but centred and fitted by the whole picture, its see-through parts too: what
+    /// it holds keeps its place in it. One undo step.
+    pub(crate) fn insert_picture_clip(&mut self, id: Id) -> bool {
+        self.insert_clip_placed(id, true)
+    }
+
+    fn insert_clip_placed(&mut self, id: Id, whole_canvas: bool) -> bool {
         let Some(n) = self.project.symbol(id).map(|s| s.clip.length()) else { return false };
         if n <= 1 && self.clip_library.into_drawing {
-            return self.insert_clip_into_drawing(id);
+            return self.insert_clip_into_drawing(id, whole_canvas);
         }
         self.step(Step::SymbolInserted, |e| {
             let canvas = e.canvas_size();
@@ -788,6 +799,7 @@ impl Editor {
                 frame,
                 first_frame: e.first_frame_start,
                 drawing_length: e.drawing_length,
+                whole_canvas,
             };
             let Some(place) = e.project.insert_symbol_row(&mut clip, canvas, id, at) else { return false };
             e.project.show_row_symbols(&mut clip, place, frame, canvas);
@@ -802,7 +814,7 @@ impl Editor {
 
     /// Clip `id` on top of the current drawing's layers (a new row first when the selected one
     /// can't take it, a new drawing on an empty frame), chosen.
-    fn insert_clip_into_drawing(&mut self, id: Id) -> bool {
+    fn insert_clip_into_drawing(&mut self, id: Id, whole_canvas: bool) -> bool {
         self.step(Step::SymbolInserted, |e| {
             let canvas = e.canvas_size();
             let usable = e.clip().and_then(|c| c.layers.get(e.layer)).is_some_and(|r| r.holds_drawings() && !r.locked);
@@ -829,7 +841,7 @@ impl Editor {
                 }
             }
             let Some(target) = e.clip().map(|c| insert_target(c, canvas, e.frame)) else { return false };
-            let Some(layer) = e.project.placed_symbol_layer(id, target) else { return false };
+            let Some(layer) = e.project.placed_symbol_layer(id, target, whole_canvas) else { return false };
             let Some(d) = e.current_drawing_mut() else { return false };
             d.layers.insert(0, layer);
             e.drawing_layer = 0;

@@ -510,7 +510,10 @@ impl Plugins {
 
     /// Each plugin the app comes with, added the first time it comes with it: through the door an
     /// import goes by, off, and from then on like any other plugin. One the folder holds older
-    /// takes the newer file, as an import of it would, kept on or off as it was, its settings kept.
+    /// takes the newer file, as an import of it would, kept on or off as it was, its settings kept;
+    /// so does one the folder holds under the same version from another file than the app's (an
+    /// earlier build came with other contents under that version, or the copy was changed), which
+    /// would otherwise count as from outside the app and be held by Restricted mode.
     /// Written down as added before it is, so one removed since stays removed.
     fn add_bundled(&self, read: Vec<(&str, Result<package::Package, package::Refusal>)>) {
         let Some(store) = self.store.clone() else { return };
@@ -531,8 +534,13 @@ impl Plugins {
                 let take = match &kept {
                     // removed since it was added
                     None => !noted,
-                    // taken again only if this one is newer
-                    Some(kept) => package::version_is_older(kept, &package.manifest.version),
+                    // taken again if this one is newer, or if it is as new and what is kept isn't
+                    // the app's own file of it (never over a newer one imported since)
+                    Some(kept) => {
+                        let version = &package.manifest.version;
+                        package::version_is_older(kept, version)
+                            || (!package::version_is_older(version, kept) && self.community(&list, &id))
+                    }
                 };
                 list.added.insert(id.clone());
                 if take {

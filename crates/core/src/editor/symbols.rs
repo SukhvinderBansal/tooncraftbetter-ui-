@@ -139,7 +139,7 @@ fn clip_picture(
     pictures: &mut tooncraft_engine::symbol::SymbolPictures,
 ) -> Raster {
     let shown = p.with_symbols_kept(clip, frame, canvas, pictures);
-    let cap = tooncraft_engine::effects::render::cap(tooncraft_engine::effects::render::DEFAULT_QUALITY);
+    let cap = pictures.effect_cap();
     let bytes = render::frame(&shown, &p.file, frame, canvas, canvas.0, canvas.1, Resampling::Standard, cap);
     let mut r = Raster::new(canvas.0, canvas.1);
     r.paste(0, 0, canvas.0, canvas.1, &bytes);
@@ -290,6 +290,12 @@ impl Editor {
     pub(crate) fn set_symbol_processor_budget(&mut self, bytes: u64) {
         self.symbol_pictures.set_processor_budget(bytes);
         self.context_symbols.set_processor_budget(bytes.min(CONTEXT_FRAMES_MOST));
+    }
+
+    /// The picture behind an open symbol has its clips' effects worked on within `cap` pixels a
+    /// side from now on (the effect quality; see `SymbolPictures::set_effect_cap`).
+    pub(crate) fn set_context_effect_cap(&mut self, cap: u32) {
+        self.context_symbols.set_effect_cap(cap);
     }
 
     /// What symbols hold may have changed: their pictures are made again.
@@ -763,6 +769,26 @@ mod tests {
 
     /// A step changing only the scene keeps the symbols' frames drawn (a big rig isn't drawn again
     /// after each stroke beside it); one changing a symbol's clip lets them go.
+    /// Settings' effect quality reaches the effects inside symbols (the canvas's frames of them
+    /// and the picture behind an open one), whose pictures kept are made again; the same quality
+    /// set again keeps them.
+    #[test]
+    fn the_effect_quality_is_the_symbols_too_and_their_pictures_are_made_again() {
+        use tooncraft_engine::effects::render::{DEFAULT_QUALITY, cap};
+        let mut e = Editor::new(Project::new("q", 64, 64, 24));
+        assert_eq!(e.symbol_pictures.effect_cap(), cap(DEFAULT_QUALITY));
+        let before = e.kept.symbols;
+        e.set_effect_quality(0);
+        assert_eq!((e.symbol_pictures.effect_cap(), e.context_symbols.effect_cap()), (cap(0), cap(0)));
+        assert_ne!(e.kept.symbols, before, "pictures made before aren't taken in");
+        let kept = e.kept.symbols;
+        e.set_effect_quality(0);
+        assert_eq!(e.kept.symbols, kept);
+        e.set_effect_quality(3);
+        assert_eq!(e.symbol_pictures.effect_cap(), cap(3));
+        assert_ne!(e.kept.symbols, kept);
+    }
+
     #[test]
     fn a_step_in_the_scene_keeps_the_symbols_frames_and_one_in_a_symbol_lets_them_go() {
         for gpu in [true, false] {

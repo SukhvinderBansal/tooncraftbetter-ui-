@@ -215,13 +215,30 @@ pub fn frame_picture(
     height: u32,
     cap: u32,
 ) -> Raster {
-    let mut fx = EffectCache::default();
+    frame_picture_with(clip, &mut EffectCache::default(), ids, frame, canvas, width, height, cap)
+}
+
+/// As [`frame_picture`], its effects' pictures brought up to date in `fx` (kept from a frame of
+/// the clip drawn before: a picture whose effects work on what they worked on then isn't made
+/// again).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_picture_with(
+    clip: &Clip,
+    fx: &mut EffectCache,
+    ids: &FileIds,
+    frame: u32,
+    canvas: (u32, u32),
+    width: u32,
+    height: u32,
+    cap: u32,
+) -> Raster {
     fx.update(clip, frame, cap, ids);
-    if let Some(r) = draw_tiles(clip, &fx, frame, canvas, width, height) {
+    let fx = &*fx;
+    if let Some(r) = draw_tiles(clip, fx, frame, canvas, width, height) {
         return r;
     }
     let (w, h) = (width.max(1), height.max(1));
-    let (bytes, _) = draw_once(clip, &fx, frame, canvas, w, h, Resampling::Standard, (0.0, 0.0));
+    let (bytes, _) = draw_once(clip, fx, frame, canvas, w, h, Resampling::Standard, (0.0, 0.0));
     let mut r = Raster::new(w, h);
     r.paste(0, 0, w, h, &bytes);
     r.drop_clear_tiles();

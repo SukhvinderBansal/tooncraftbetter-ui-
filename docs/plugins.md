@@ -84,6 +84,7 @@ A `.craft-plugin` file is a zip holding:
 | `api` | required | The interface it is built against: `1` imports from `craft@1`. |
 | `author` | required | Who made it, at most 60 characters. |
 | `description` | required | One sentence, at most 200 characters. |
+| `descriptions` | optional | Apps' own descriptions, by app id (`{ "tooncraft": "…" }`), each shown in its app over `description`: one file for every app, in each app's words. A control's `label` likewise comes with `labels`. |
 | `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
 | `repo` | optional | `owner/name` of its GitHub repository. |
 | `settings` | optional | Its settings as `ui.settings` takes them: what its card shows before it first runs. |

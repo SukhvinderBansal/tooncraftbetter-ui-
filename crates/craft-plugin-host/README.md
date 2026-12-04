@@ -7,7 +7,9 @@ copied into each app (ProCraft: `crates/craft-plugin-host`) by its `tools/sync_c
   the same), modules import `craft@1` (`procraft@1`, `tooncraft@1` link to the same functions), and a
   manifest's `apps` names the apps it runs in with the oldest version of each.
 - `package`, `manifest`, `zip`, `digest`, `text`: plugin files and kept folders, checked before
-  anything in them is used.
+  anything in them is used. A manifest's text may carry an app's own words, so one file reads right
+  in every app: `descriptions` (by app id) over `description`, and on a card a field's plural over
+  it (`labels` over `label`, through `manifest::words_for`).
 - `abi`: the version 2 interface a module is built against.
 - `trust`: the app's own plugins known by what their file holds, Restricted mode, safe mode.
 - `runtime`: the engines, behind one interface shaped like wasmi's. wasmi everywhere; with the

@@ -1020,6 +1020,23 @@ fn vector_rigged(rig: Bones, keys: Keyframes, path: bool) -> (Project, Id) {
 }
 
 #[test]
+fn a_shape_bent_past_its_layers_picture_still_shows_there() {
+    for path in [false, true] {
+        // the bone turned a quarter up about its head: the line runs from (20, 100) up to
+        // (20, -20), past the picture's top edge, and shows there as the shape unbent would
+        let mut k = Keyframes::default();
+        key(&mut k, ROTATION, 0, 0, -FRAC_PI_2);
+        let (p, id) = vector_rigged(bar_rig(false), k, path);
+        let r = shown(&p, id).unwrap();
+        for y in [90, 50, 5, -5, -15] {
+            assert!(r.pixel_at(20, y)[3] > 0, "path {path}, y {y}");
+        }
+        assert_eq!(r.pixel_at(100, 100)[3], 0, "path {path}");
+        assert_eq!(r.pixel_at(20, -30)[3], 0, "path {path}");
+    }
+}
+
+#[test]
 fn a_vector_layers_shapes_bend_with_its_bones_point_by_point() {
     for path in [false, true] {
         // at rest: as drawn

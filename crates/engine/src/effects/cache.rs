@@ -723,7 +723,9 @@ impl EffectCache {
                 let text = l.text.as_ref().filter(|_| full && art.is_none());
                 let made = match (art, text) {
                     (None, None) => {
-                        let shaped = bent.as_ref().map(|art| art.render(size.0, size.1));
+                        // drawn past the picture's edges as far as it reaches, as the shapes unbent
+                        // are: a bone may carry a shape out of its layer's own box
+                        let shaped = bent.as_ref().map(|art| art.render_reaching(size.0, size.1));
                         let made = render::apply(shaped.as_ref().unwrap_or(own), &key.effects, cap, linear);
                         match &key.bend {
                             Some(bend) if l.is_pixel() => {

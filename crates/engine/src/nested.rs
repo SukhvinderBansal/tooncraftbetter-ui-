@@ -10,12 +10,17 @@
 //! screen shows what the processor would draw, within a level where the two round a sum on
 //! either side of a half. Nothing is drawn on the processor for it but what the frame itself
 //! makes (effects, keyed paths and text, moved vector layers drawn again in place).
+//!
+//! A symbol layer under effects the GPU runs (see [`runs_on_gpu`]) has them carried with its frame
+//! ([`Nested::effects`]): the GPU runs them over the frame's composite, as the processor runs them
+//! over the frame drawn, so neither the frame nor its effects are made on the processor.
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::brush::BlendMode;
+use crate::effects::EffectKind;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::layered::{Layered, colour_over};
 use crate::project::DrawingLayer;
@@ -38,6 +43,16 @@ pub struct Nested {
     /// The bytes of the pictures made for it alone (its effects', vector layers drawn again in
     /// place, a page's paper through a camera): the rest it shares with the project's layers.
     pub made: u64,
+    /// The effects run over its composite, in order, each the GPU's to run (see [`runs_on_gpu`]):
+    /// its picture is what they make of what it lays (see [`Nested::with_effects`]).
+    pub effects: Vec<EffectKind>,
+}
+
+/// Whether the GPU runs effect `kind` over a laid-out frame's composite as the processor runs it
+/// over the frame drawn: the adjustments (each pixel's colour changed) and the pixelate (over the
+/// box round what is painted, found there).
+pub fn runs_on_gpu(kind: &EffectKind) -> bool {
+    matches!(kind, EffectKind::Adjustments { .. } | EffectKind::Pixelate { .. })
 }
 
 /// One picture of a laid-out frame: its texture's number, its pixels or the symbol frame it shows,
@@ -130,7 +145,34 @@ impl Nested {
         for item in &items {
             hash_item(item, &mut h);
         }
-        Nested { key: h.finish(), size, area, paper, items, made }
+        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new() }
+    }
+
+    /// The number of the frame numbered `key` under `effects` (see [`Nested::with_effects`]).
+    pub fn effects_key(key: u64, effects: &[EffectKind]) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (key, 0xEF_u8, effects.len()).hash(&mut h);
+        for kind in effects {
+            match kind {
+                EffectKind::Adjustments { hue, saturation, brightness, contrast } => {
+                    (1u8, [hue, saturation, brightness, contrast].map(|v| v.to_bits())).hash(&mut h);
+                }
+                EffectKind::Pixelate { cell_size, pivot } => {
+                    (2u8, cell_size, pivot.x.to_bits(), pivot.y.to_bits()).hash(&mut h);
+                }
+                _ => 0u8.hash(&mut h),
+            }
+        }
+        h.finish()
+    }
+
+    /// This frame with `effects` run over its composite after those it has (each the GPU's to
+    /// run: see [`runs_on_gpu`]): another picture, under a number of its own.
+    pub fn with_effects(&self, effects: Vec<EffectKind>) -> Nested {
+        let key = Nested::effects_key(self.key, &effects);
+        let mut all = self.effects.clone();
+        all.extend(effects);
+        Nested { key, effects: all, ..self.clone() }
     }
 
     /// Every frame laid out in it, in turn (each once), those inside another before it, then
@@ -186,11 +228,12 @@ impl Nested {
         colour_over(under, &self.items, &|p: &NestedPart| {
             let back = back_map(p.matrix);
             let c = match &p.nested {
-                Some(n) => {
+                Some(n) if n.effects.is_empty() => {
                     let q = back.map_or(Vec2::new(x, y), |m| m.apply(Vec2::new(x, y)));
                     n.colour_at(q.x, q.y)
                 }
-                None => pixel_under(&p.pixels, back, x, y).map(|v| f32::from(v) / 255.0),
+                // (a frame under effects: its picture, which they are made over when it is read)
+                _ => pixel_under(&p.pixels, back, x, y).map(|v| f32::from(v) / 255.0),
             };
             (c.map(|v| v * p.opacity.clamp(0.0, 1.0)), p.blend)
         })
@@ -241,7 +284,7 @@ fn hash_item(item: &Layered<NestedPart>, h: &mut impl Hasher) {
 /// its own), premultiplied, 0..1: a symbol's picture not drawn yet (see `symbol`) read from its
 /// frame laid out (`nested`) instead, so that looking it up never draws it.
 pub fn colour_under(pixels: &Raster, nested: Option<&Nested>, back: Option<Affine>, x: f32, y: f32) -> [f32; 4] {
-    match nested.filter(|_| pixels.is_undrawn()) {
+    match nested.filter(|n| pixels.is_undrawn() && n.effects.is_empty()) {
         Some(n) => {
             let q = back.map_or(Vec2::new(x, y), |m| m.apply(Vec2::new(x, y)));
             n.colour_at(q.x, q.y)

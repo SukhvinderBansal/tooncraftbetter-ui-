@@ -36,7 +36,8 @@
 //! and kept (within [`NESTED_BUDGET`]) for the composites after. The passes stay within the
 //! budgets as they go: each one's pictures are sent just before it, those of the passes before
 //! letting go past the layer budget, and frames already laid in all their holders past the frames'
-//! budget.
+//! budget. A frame carrying effects (a symbol layer's that the GPU runs: see `effects`) has them
+//! run over its composite, each a pass, before anything lays it.
 //!
 //! An export's smoothing ([`Smoother`]) composites each of a frame's passes the same way (each a
 //! frame laid out, shifted by part of a pixel), adds their bytes into whole-number sums and reads
@@ -57,6 +58,7 @@ use tooncraft_engine::transform::mapped_bounds;
 
 pub use wgpu;
 
+mod effects;
 mod smooth;
 pub use smooth::Smoother;
 pub mod blur;
@@ -1299,6 +1301,8 @@ pub struct Renderer {
     nested_pass: PassTextures,
     nested_params: wgpu::Buffer,
     nested_capacity: u64,
+    /// The effects run over symbol frames' composites.
+    effects: effects::EffectPasses,
     composed: Option<u64>,
     layers: HashMap<u64, LayerTex>,
     renders: u64,
@@ -1596,6 +1600,7 @@ impl Renderer {
             nested_pass: PassTextures::default(),
             nested_params: params_buffer(device, params_capacity),
             nested_capacity: params_capacity,
+            effects: effects::EffectPasses::new(device),
             composed: None,
             layers: HashMap::new(),
             renders: 0,
@@ -1646,7 +1651,8 @@ impl Renderer {
         });
         let scratch = |s: &Scratch| side(s.texture.width(), s.texture.height());
         let composite = canvas + self.pass.bytes() + self.below.as_ref().map_or(0, |b| scratch(&b.scratch));
-        let nested = self.nested.values().map(NestedTex::bytes).sum::<u64>() + self.nested_pass.bytes();
+        let nested =
+            self.nested.values().map(NestedTex::bytes).sum::<u64>() + self.nested_pass.bytes() + self.effects.bytes();
         TextureBytes { layers, composite, nested }
     }
 
@@ -1783,6 +1789,7 @@ impl Renderer {
         frame: &Frame<'_>,
     ) -> (HashMap<u64, [f32; 2]>, bool) {
         let renders = self.renders;
+        self.effects.begin(renders);
         let max_side = device.limits().max_texture_dimension_2d;
         let mut order: Vec<&Nested> = Vec::new();
         let mut seen = HashSet::new();
@@ -1912,6 +1919,8 @@ impl Renderer {
                 let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
                 let target = Target::whole(&tex.texture, &tex.view);
                 self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+                // the effects it carries, over what it lays
+                self.effects.run(device, queue, encoder, (&tex.texture, &tex.view), &n.effects, renders);
             }
             self.note_nested_peak();
             // frames no pass after this lays and the canvas doesn't show, kept within the budget

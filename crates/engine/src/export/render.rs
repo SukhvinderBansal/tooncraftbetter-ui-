@@ -113,6 +113,8 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
                 .filter(|_| opacity > 0.0 && fx.get(layer.id).is_none());
             let part = match fx.get(layer.id) {
                 _ if opacity <= 0.0 => None,
+                // (a symbol's frame carrying the effects, where the GPU runs them: laid out in
+                // place of the picture)
                 Some(pixels) => Some(Part {
                     pixels,
                     vector: None,
@@ -120,7 +122,7 @@ fn parts<'a>(clip: &'a Clip, frame: u32, fx: &'a EffectCache, view: Affine) -> V
                     blend,
                     matrix,
                     source: (layer.id, EFFECTS),
-                    nested: None,
+                    nested: fx.nested(layer.id),
                 }),
                 None if layer.is_clear() && fills.is_none() => None,
                 None => Some(Part {

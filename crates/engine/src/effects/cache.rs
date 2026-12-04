@@ -12,6 +12,11 @@
 //! opacity in Normal, with its effects run over that, as one picture laid at its own opacity and
 //! mode (Pass Through as Normal); groups inside groups first.
 //!
+//! A symbol layer whose frame is laid out for the screen's GPU (see `nested`), under effects the
+//! GPU runs, has them carried with that frame instead (see [`EffectCache::nested`]): the GPU runs
+//! them over the frame's composite, and the picture kept here is made, on the processor as any
+//! other, only when something reads it.
+//!
 //! Pictures made for frames shown before are kept while their layers, groups and rows are out of
 //! sight (within a budget of memory), so that a scene played again, or a frame gone back to, shows
 //! them without making them again.
@@ -19,6 +24,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::render::FullPicture;
 use super::{EffectKind, drawn_at, render};
@@ -32,6 +38,7 @@ use crate::groups::{block_end, hidden_by};
 use crate::keyframes::Keyframes;
 use crate::layered::{Layered, clip_part, composite, drawing_part, lay, row_items};
 use crate::mask::Masking;
+use crate::nested::{self, Nested};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id};
 use crate::projfile::FileIds;
 use crate::raster::Raster;
@@ -221,6 +228,9 @@ pub struct EffectCache {
     /// The scene frame each of `entries` was made for.
     made_at: HashMap<Id, u32>,
     placed: HashMap<Id, Affine>,
+    /// The frames laid out for the GPU of symbol layers whose effects are carried with them, by
+    /// the layer's id (see [`EffectCache::nested`]).
+    carried: HashMap<Id, Arc<Nested>>,
     /// What layers, groups and rows whose effects work at the quality's full size show, drawn at
     /// that size: kept while only their effects change (a warp being dragged draws only the warp).
     full: HashMap<Id, (FullKey, FullPicture)>,
@@ -263,6 +273,7 @@ impl EffectCache {
             entries: HashMap::new(),
             made_at: HashMap::new(),
             placed: HashMap::new(),
+            carried: HashMap::new(),
             full: HashMap::new(),
             kept: HashMap::new(),
             kept_bytes: 0,
@@ -319,6 +330,7 @@ impl EffectCache {
         }
         self.made_at.clear();
         self.placed.clear();
+        self.carried.clear();
         self.full.clear();
         self.trim_kept();
     }
@@ -415,6 +427,14 @@ impl EffectCache {
         self.entries.get(&id).and_then(|(_, r)| r.as_ref())
     }
 
+    /// Symbol layer `id`'s frame laid out for the GPU with the layer's effects carried (run over
+    /// its composite there), for the frame last updated: shown in place of the picture
+    /// [`EffectCache::get`] gives, which is then never read for it (reading it makes it on the
+    /// processor). None: the layer shows that picture, or itself.
+    pub fn nested(&self, id: Id) -> Option<&Arc<Nested>> {
+        self.carried.get(&id)
+    }
+
     /// Where layer `l` of `row` lies on the canvas with the row at `time`, `local` frames into its
     /// drawing: where bones carry it (a text or symbol layer reached by a posed rig, at the frame
     /// last updated), else where its transform puts it (with its Noise and Spin, `modifiers`).
@@ -466,6 +486,7 @@ impl EffectCache {
             }
         }
         self.made_at.retain(|id, _| live.contains(id));
+        self.carried.retain(|id, _| live.contains(id));
         self.full.retain(|id, _| live.contains(id));
         let held = ids_in(clip);
         let length = self.length;
@@ -679,6 +700,8 @@ impl EffectCache {
             // with a Mesh or Warp effect, only that effect's points
             let at = InScene { clip: scene.clip, times: scene.times, row: r, drawing: d, layer: i };
             let (effects, bend) = self.effects_of(scene, &at, l, local);
+            // (its frame with effects carried, if it had one: kept below while it is the same)
+            let was_carried = self.carried.remove(&l.id);
             // a pixel layer whose only effect drawing is a mesh too small to draw shows nothing
             if l.is_pixel() && empty_mesh_only(&l.effects) {
                 live.insert(l.id);
@@ -697,6 +720,28 @@ impl EffectCache {
             // paper too (over the box round its ink alone), the paper's colour part of what
             // they're made from
             let paper = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| !effects.is_empty());
+            // a symbol's frame laid out for the GPU under effects the GPU runs: carried with the
+            // frame and run over its composite there, the picture here made only when read
+            if let Some(n) = carried_frame(l, &effects, cap).filter(|_| bend.is_none() && paper.is_none()) {
+                let place = (Masking::default(), 0, 0, false, true);
+                let key = Key { sources: vec![(vec![n.key], CARRIED, [0; 6], place)], effects, cap, bend: None };
+                let number = Nested::effects_key(n.key, &key.effects);
+                let frame = was_carried
+                    .filter(|f| f.key == number)
+                    .unwrap_or_else(|| Arc::new(n.with_effects(key.effects.clone())));
+                self.carried.insert(l.id, frame);
+                if !self.have(l.id, &key) {
+                    let (own, kinds) = (l.pixels.clone(), key.effects.clone());
+                    let made = Raster::drawn_when_read(
+                        own.width(),
+                        own.height(),
+                        own.has_beyond(),
+                        Arc::new(move |_, _| render::apply(&own, &kinds, cap, IDENTITY).unwrap_or_else(|| own.clone())),
+                    );
+                    self.entries.insert(l.id, (key, Some(made)));
+                }
+                continue;
+            }
             // the effects work in the layer's own space; a shadow in global space reads its turn
             // and scale
             let m = self.world(row, l, time, local, fps, true);
@@ -881,6 +926,23 @@ impl EffectCache {
             )
         })
     }
+}
+
+/// What marks a source as a symbol's frame laid out for the GPU, named by the frame's number (in
+/// the place of a picture's opacity, which a layer's own source leaves 0).
+const CARRIED: u32 = 2;
+
+/// The frame laid out for the GPU of symbol layer `l` when its effects `effects` (worked on
+/// within `cap` pixels a side) can be carried with it: each the GPU's to run (see
+/// [`nested::runs_on_gpu`]), over a frame drawn at its own size (no camera's) that the processor
+/// would work on as it is, never made smaller first (its longest side within `cap`, with the two
+/// pixels the effects' chain keeps free).
+fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<&'a Arc<Nested>> {
+    let u = l.symbol.as_ref()?;
+    let n = u.nested.as_ref()?;
+    let longest = n.area.width().max(n.area.height());
+    let fits = !n.area.is_empty() && longest.saturating_add(2) <= cap.max(4);
+    (fits && u.framed.is_none() && !effects.is_empty() && effects.iter().all(nested::runs_on_gpu)).then_some(n)
 }
 
 /// The ids of every row, drawing layer and group `clip` holds (on any frame).

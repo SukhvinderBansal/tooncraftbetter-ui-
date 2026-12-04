@@ -5599,12 +5599,15 @@ impl Editor {
                             let Some(lift) = lifted.filter(|lift| lift.layer == l.id) else {
                                 let effected = self.effects.get(l.id);
                                 // a symbol laid out for the GPU shows its frame composited there (its
-                                // picture, drawn when read, is never read for it)
-                                let nested = l
-                                    .symbol
-                                    .as_ref()
-                                    .and_then(|u| u.nested.as_ref())
-                                    .filter(|_| effected.is_none() && self.liquify_preview(l.id).is_none());
+                                // picture, drawn when read, is never read for it); under effects the
+                                // GPU runs, the frame carrying them (their picture is never read either)
+                                let nested = self
+                                    .effects
+                                    .nested(l.id)
+                                    .or_else(|| {
+                                        l.symbol.as_ref().and_then(|u| u.nested.as_ref()).filter(|_| effected.is_none())
+                                    })
+                                    .filter(|_| self.liquify_preview(l.id).is_none());
                                 // a layer Liquify works on shows through its map
                                 // (a picture still packed: a clear one in its place until it is unpacked;
                                 // playing, unpacked now: every frame shows whole)

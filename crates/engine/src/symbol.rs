@@ -2907,6 +2907,101 @@ mod tests {
         }
     }
 
+    /// A scene showing a clip (one picture) inside another clip, the inner symbol layer and the
+    /// scene's each under an Adjustments effect: the project, the scene's layer's id and the effect.
+    fn symbols_under_adjustments() -> (Project, Id, crate::effects::EffectKind) {
+        let mut p = Project::new("c", 96, 96, 24);
+        let mut row = p.new_animation_layer("Row");
+        let mut d = p.new_drawing(1, 1);
+        d.layers[0].pixels = Raster::new(96, 96);
+        d.layers[0].pixels.paste(8, 8, 40, 40, &[200, 40, 10, 255].repeat(1600));
+        row.drawings = vec![d];
+        let inner = p.new_symbol("Inner", (96, 96), 24, vec![row]);
+        let kind =
+            crate::effects::EffectKind::Adjustments { hue: 0.3, saturation: 0.0, brightness: 0.0, contrast: 0.0 };
+        let adjust = |p: &mut Project| {
+            let mut e = crate::effects::Effect::new(p.new_id(), crate::effects::ADJUSTMENTS);
+            e.kind = kind.clone();
+            e
+        };
+        let mut held = p.new_symbol_layer("Held", inner, Vec2::ZERO);
+        held.effects = vec![adjust(&mut p)];
+        let mut row = p.new_animation_layer("Row");
+        let mut d = p.new_drawing(1, 1);
+        d.layers = vec![held];
+        row.drawings = vec![d];
+        let outer = p.new_symbol("Outer", (96, 96), 24, vec![row]);
+        let mut shown = p.new_symbol_layer("Shown", outer, Vec2::ZERO);
+        shown.effects = vec![adjust(&mut p)];
+        let id = shown.id;
+        p.scenes[0].layers[0].drawings[0].layers = vec![shown];
+        (p, id, kind)
+    }
+
+    /// A symbol layer's effects the GPU runs are carried with its frame laid out, on the canvas
+    /// and inside a clip's frame: the frame under another number, the effects with it, neither the
+    /// frame nor the effects' picture made on the processor until that picture is read, which is
+    /// then the processor's. Effects the GPU doesn't run, a working size the frame doesn't fit, or
+    /// a symbol drawn on the processor: the effects' picture made as before.
+    #[test]
+    fn a_symbol_layers_effects_the_gpu_runs_are_carried_with_its_frame() {
+        let (p, id, kind) = symbols_under_adjustments();
+        let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
+        let all = IRect::new(0, 0, 96, 96);
+        // drawn on the processor: nothing carried, the picture made
+        let mut cpu = p.clone();
+        cpu.show_symbols(0, None, 1, &mut SymbolPictures::of(&p.file));
+        let mut fx = EffectCache::default();
+        fx.update(&cpu.scenes[0], 1, cap, &p.file);
+        assert!(fx.nested(id).is_none());
+        let want = fx.get(id).unwrap().read_rect(all);
+        assert_ne!(want, cpu.scenes[0].layers[0].drawings[0].layers[0].pixels.read_rect(all));
+        // laid out for the GPU
+        let mut gpu = p.clone();
+        let mut pictures = SymbolPictures { gpu: true, ..SymbolPictures::of(&p.file) };
+        gpu.show_symbols(0, None, 1, &mut pictures);
+        let l = &gpu.scenes[0].layers[0].drawings[0].layers[0];
+        let plain = l.symbol.as_ref().unwrap().nested.clone().unwrap();
+        let mut fx = EffectCache::default();
+        fx.update(&gpu.scenes[0], 1, cap, &p.file);
+        let carried = fx.nested(id).cloned().unwrap();
+        assert_eq!(carried.effects, vec![kind.clone()]);
+        assert_ne!(carried.key, plain.key);
+        assert_eq!((carried.size, carried.area, carried.items.len()), (plain.size, plain.area, plain.items.len()));
+        assert!(plain.effects.is_empty());
+        // inside the clip's frame: the inner symbol's frame carries its effects too
+        let part = plain.items.iter().flat_map(|i| i.leaves()).next().unwrap();
+        assert_eq!(part.nested.as_ref().map(|n| n.effects.clone()), Some(vec![kind.clone()]));
+        // nothing was made on the processor
+        assert!(fx.get(id).unwrap().is_undrawn() && l.pixels.is_undrawn() && part.pixels.is_undrawn());
+        assert_eq!(pictures.frames_kept().0, 0);
+        // the same frame again: the frame carried kept
+        fx.update(&gpu.scenes[0], 1, cap, &p.file);
+        assert!(Arc::ptr_eq(fx.nested(id).unwrap(), &carried));
+        // a point looked up reads the effects' picture, as does anything reading it: the processor's
+        let at = crate::nested::colour_under(fx.get(id).unwrap(), fx.nested(id).map(|n| &**n), None, 20.0, 20.0);
+        assert_eq!(
+            at.map(|v| (v * 255.0).round() as u8),
+            [want[(20 * 96 + 20) * 4], want[(20 * 96 + 20) * 4 + 1], want[(20 * 96 + 20) * 4 + 2], 255]
+        );
+        assert_eq!(fx.get(id).unwrap().read_rect(all), want);
+        // hidden: nothing carried
+        fx.set_aside();
+        assert!(fx.nested(id).is_none() && fx.get(id).is_none());
+        // a working size the frame (a tile's box) doesn't fit: made on the processor
+        let mut small = EffectCache::default();
+        small.update(&gpu.scenes[0], 1, 64, &p.file);
+        assert!(small.nested(id).is_none() && small.get(id).is_some_and(|r| !r.is_undrawn()));
+        // an effect the GPU doesn't run among them: made on the processor
+        let mut blurred = gpu.clone();
+        let mut blur = crate::effects::Effect::new(blurred.new_id(), crate::effects::GAUSSIAN_BLUR);
+        blur.kind = crate::effects::EffectKind::GaussianBlur { radius: 2.0, clip_to_bounds: true };
+        blurred.scenes[0].layers[0].drawings[0].layers[0].effects.push(blur);
+        let mut fx = EffectCache::default();
+        fx.update(&blurred.scenes[0], 1, cap, &p.file);
+        assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
+    }
+
     /// Frames drawn ahead taken in within their budget (half the processor's): past it those
     /// farthest ahead of the frame shown are let go of first, playing round the clip's end.
     #[test]

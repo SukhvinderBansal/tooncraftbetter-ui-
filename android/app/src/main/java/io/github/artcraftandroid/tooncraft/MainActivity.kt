@@ -21,6 +21,7 @@ import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.logAppClosed
+import io.github.artcraftandroid.tooncraft.core.logAppInBackground
 import io.github.artcraftandroid.tooncraft.core.logAppReopened
 import io.github.artcraftandroid.tooncraft.core.logDevice
 import io.github.artcraftandroid.tooncraft.core.logLine
@@ -73,12 +74,16 @@ class MainActivity : ComponentActivity() {
         MainThreadWatch.start()
     }
 
-    /** Going to the background saves anything changed since (nothing, as a rule). */
+    /**
+     * Going to the background saves anything changed since (nothing, as a rule); the log says the run's
+     * worst moments so far (the system may end the app any time after).
+     */
     override fun onStop() {
         super.onStop()
         MainThreadWatch.stop()
         vm.plugins.setForeground(false)
         vm.save()
+        runCatching { logAppInBackground() }
     }
 
     /**

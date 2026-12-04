@@ -619,6 +619,7 @@ fn run_all_keeping(
         work.shrink(cap as f32 / longest as f32);
     }
     for kind in effects {
+        let started = std::time::Instant::now();
         let (l, t, r, b) = growth(kind, (work.scale, work.origin), linear, (work.img.w, work.img.h));
         let grown = (work.img.w + l + r).max(work.img.h + t + b);
         let fit = if grown > cap - 2 { (cap - 2) as f32 / grown as f32 } else { 1.0 };
@@ -629,6 +630,7 @@ fn run_all_keeping(
             None => bend_pass(kind, &mut work, fit),
         };
         work.origin = work.origin - shift * (1.0 / work.scale);
+        super::timing::record(kind, started.elapsed());
     }
     place(work, width, height, past)
 }

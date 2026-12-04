@@ -673,9 +673,13 @@ impl App {
                 if front && let Some(session) = &self.session {
                     system_clipboard::look(session);
                 }
-                // no longer in front: the project is saved, as when the app goes
+                // no longer in front: the project is saved, as when the app goes; the log says the
+                // run's worst moments so far
                 if !front && let Some(session) = &self.session {
                     save_aside(session);
+                }
+                if !front {
+                    tooncraft_core::applog::log_app_in_background();
                 }
             }
             WindowEvent::Resized(size) => {

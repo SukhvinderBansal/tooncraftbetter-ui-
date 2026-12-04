@@ -23,11 +23,13 @@ pub mod render;
 mod shrunk;
 mod stroke;
 pub mod timeline;
+pub mod timing;
 pub mod turbulence;
 pub mod warp;
 
 pub use cache::{EffectCache, KEPT_BYTES};
 pub use timeline::TimelineEntry;
+pub use timing::{EffectTime, Owner as EffectOwner};
 
 use serde_json::{Map, Value, json};
 

@@ -599,6 +599,7 @@ impl EngineDoors {
             }
             Ok(read)
         };
+        let at = std::time::Instant::now();
         let begun = (|| {
             if !loaded.contains(&binding.id()) && !load(code, loaded)? {
                 return Ok(None);
@@ -615,6 +616,7 @@ impl EngineDoors {
             }
         })();
         drop(held);
+        crate::applog::frame_costs::plugin_call(&id, || "brush engine: a stroke begun".into(), at, at.elapsed());
         match begun {
             Ok(Some(number)) => Some((copy, number)),
             Ok(None) => None,
@@ -700,6 +702,7 @@ impl OutsideEngine for Run {
                     time_ms: s.time.map_or(0.0, |t| ((t - first) * 1000.0).max(0.0)),
                 })
                 .collect();
+            let at = std::time::Instant::now();
             let answer = {
                 let mut held = locked(&self.copy);
                 let Copy { copy, calls, .. } = &mut *held;
@@ -708,6 +711,8 @@ impl OutsideEngine for Run {
                     None => Ok(Vec::new()),
                 }
             };
+            let said = || "brush engine: a stroke's samples".into();
+            crate::applog::frame_costs::plugin_call(&self.plugin, said, at, at.elapsed());
             match answer {
                 Ok(dabs) => out.extend(self.dabs(dabs)),
                 Err(stop) => self.stopped(stop),
@@ -718,6 +723,7 @@ impl OutsideEngine for Run {
 
     fn finish(&mut self) -> Vec<Dab> {
         let Some(number) = self.number.take() else { return Vec::new() };
+        let at = std::time::Instant::now();
         let answer = {
             let mut held = locked(&self.copy);
             let Copy { copy, calls, .. } = &mut *held;
@@ -726,6 +732,12 @@ impl OutsideEngine for Run {
                 None => Ok(Vec::new()),
             }
         };
+        crate::applog::frame_costs::plugin_call(
+            &self.plugin,
+            || "brush engine: a stroke ended".into(),
+            at,
+            at.elapsed(),
+        );
         match answer {
             Ok(dabs) => self.dabs(dabs),
             Err(stop) => {

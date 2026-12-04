@@ -767,7 +767,11 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
             shared.started.store(true, Ordering::Release);
             shared.wake_if_dirty();
             while let Some(work) = shared.next_message() {
+                let at = Instant::now();
                 let used = guarded(|| running.deliver(&work));
+                // (a long one named in the log's slow frames it ran beside)
+                let what = || crate::applog::frame_costs::message_what(&work.text);
+                crate::applog::frame_costs::plugin_call(&shared.id, what, at, at.elapsed());
                 shared.done();
                 let used = used?;
                 shared.handled.fetch_add(1, Ordering::Relaxed);

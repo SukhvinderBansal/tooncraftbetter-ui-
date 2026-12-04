@@ -5,7 +5,8 @@
 //! files. Each is told at the start and when it changes, bounded, never per frame.
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -28,19 +29,114 @@ pub fn thermal_words(status: i32) -> &'static str {
     }
 }
 
+/// The thermal status in one word: `none`, `light`, `moderate`, `severe`, `critical`,
+/// `emergency`, `shutdown` (`not known` past them).
+pub fn thermal_word(status: i32) -> &'static str {
+    match status {
+        0 => "none",
+        1 => "light",
+        2 => "moderate",
+        3 => "severe",
+        4 => "critical",
+        5 => "emergency",
+        6 => "shutdown",
+        _ => "not known",
+    }
+}
+
+/// How hot the device runs and the battery saver, as last told.
+struct Heat {
+    /// The thermal status and since when (none told yet, as on a computer).
+    thermal: Mutex<Option<(i32, Instant)>>,
+    /// The battery saver is on.
+    saver: AtomicBool,
+}
+
+impl Heat {
+    const fn new() -> Heat {
+        Heat { thermal: Mutex::new(None), saver: AtomicBool::new(false) }
+    }
+}
+
+#[cfg(not(test))]
+static HEAT: Heat = Heat::new();
+
+#[cfg(test)]
+thread_local! {
+    // (each test thread its own: a test telling them reaches no other test's slow lines)
+    static HEAT: Heat = const { Heat::new() };
+}
+
+/// `f` on how hot the device runs and the battery saver, as last told.
+#[cfg(not(test))]
+fn with_heat<R>(f: impl FnOnce(&Heat) -> R) -> R {
+    f(&HEAT)
+}
+
+/// `f` on how hot the device runs and the battery saver, as this test thread last told them.
+#[cfg(test)]
+fn with_heat<R>(f: impl FnOnce(&Heat) -> R) -> R {
+    HEAT.with(f)
+}
+
+/// The line telling the thermal status is `status`: with the one before and how long it lasted
+/// (`before`), when it was another.
+pub(crate) fn thermal_line(status: i32, before: Option<(i32, Duration)>) -> String {
+    let mut line = format!("thermal status {status}, {}", thermal_words(status));
+    if let Some((was, lasted)) = before.filter(|(was, _)| *was != status) {
+        let secs = lasted.as_secs();
+        let lasted = if secs < 120 { format!("{secs} s") } else { format!("{} min", secs / 60) };
+        line.push_str(&format!(" (was {was}, {}, for {lasted})", thermal_word(was)));
+    }
+    line
+}
+
 /// How hot the device runs changed to `status` (Android's thermal status, 0 to 6; told at the start
-/// as well).
+/// as well): a line saying it, and the one before; slow frames' lines say it from now on.
 #[uniffi::export]
 pub fn log_thermal(status: i32) {
+    let now = Instant::now();
+    let before = with_heat(|h| {
+        let mut kept = h.thermal.lock();
+        let before = *kept;
+        // (the same again keeps when it began)
+        if before.is_none_or(|(was, _)| was != status) {
+            *kept = Some((status, now));
+        }
+        before.map(|(was, since)| (was, now.saturating_duration_since(since)))
+    });
     let level = if status >= 2 { log::Level::Warn } else { log::Level::Info };
-    note_with(level, "thermal", DEVICE, &format!("thermal status {status}, {}", thermal_words(status)));
+    note_with(level, "thermal", DEVICE, &thermal_line(status, before));
 }
 
 /// The battery saver is on or off (told at the start as well).
 #[uniffi::export]
 pub fn log_power_save(on: bool) {
+    with_heat(|h| h.saver.store(on, Ordering::Relaxed));
     let text = if on { "the battery saver is on: the system may slow the app" } else { "the battery saver is off" };
     note_with(log::Level::Info, "power", DEVICE, text);
+}
+
+/// How hot the device runs and the battery saver in words, for a slow frame's line: `device:
+/// thermal status 2 (moderate), the battery saver on`; none when neither is told (a computer).
+pub(crate) fn heat_words(thermal: Option<i32>, saver: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(status) = thermal {
+        parts.push(format!("thermal status {status} ({})", thermal_word(status)));
+    }
+    if saver {
+        parts.push("the battery saver on".to_owned());
+    }
+    (!parts.is_empty()).then(|| format!("device: {}", parts.join(", ")))
+}
+
+/// How hot the device runs and the battery saver now, as last told (see [`heat_words`]); never
+/// waits.
+pub(crate) fn heat_said() -> Option<String> {
+    with_heat(|h| {
+        let thermal = h.thermal.try_lock().and_then(|t| t.map(|(status, _)| status));
+        heat_words(thermal, h.saver.load(Ordering::Relaxed))
+    })
 }
 
 /// The display the app's window is on, and the window, as the interface's system tells it.
@@ -342,10 +438,13 @@ mod tests {
     }
 
     /// How hot the device runs, the battery saver and the free space are told in words; under a
-    /// gigabyte free says so.
+    /// gigabyte free says so. A change of the thermal status says the one before and how long it
+    /// lasted; slow frames' lines (the canvas's and the interface's) then say how hot it runs.
+    /// (In tests they are each thread's own.)
     #[test]
     fn heat_the_battery_saver_and_free_space_are_told_in_words() {
         let ((), lines) = captured(|| {
+            log_thermal(0);
             log_thermal(0);
             log_thermal(3);
             log_power_save(true);
@@ -355,11 +454,52 @@ mod tests {
             lines,
             [
                 "thermal: thermal status 0, none (cool)",
-                "thermal: thermal status 3, severe: the system slows the app a lot",
+                "thermal: thermal status 0, none (cool)",
+                "thermal: thermal status 3, severe: the system slows the app a lot (was 0, none, for 0 s)",
                 "power: the battery saver is on: the system may slow the app",
                 "storage: 0.5 GB free of 64.0 GB where the app keeps its files (as a save failed); under a gigabyte free",
             ]
         );
         assert_eq!(thermal_words(42), "not known");
+        assert_eq!(thermal_word(42), "not known");
+        let heat = "device: thermal status 3 (severe), the battery saver on";
+        assert_eq!(heat_said().as_deref(), Some(heat));
+        // the canvas's slow frame
+        let s = crate::Session::new();
+        let g = crate::gather(&mut s.shared.state.lock(), 0.0);
+        let line = crate::SlowFrames::default().look(Duration::from_millis(150), Duration::ZERO, &g).unwrap();
+        assert!(line.ends_with(&format!("; {heat}")), "{line}");
+        // the interface's
+        let ((), lines) = captured(|| s.note_interface_frame(240, "layout 200 ms".into()));
+        assert!(lines.len() == 1 && lines[0].ends_with(&format!("; {heat}")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_thermal_change_says_the_status_before_and_how_long_it_lasted() {
+        let s = Duration::from_secs;
+        assert_eq!(thermal_line(1, None), "thermal status 1, light: the system may slow the app a little");
+        assert_eq!(thermal_line(1, Some((1, s(30)))), "thermal status 1, light: the system may slow the app a little");
+        assert_eq!(
+            thermal_line(2, Some((1, s(95)))),
+            "thermal status 2, moderate: the system slows the app (was 1, light, for 95 s)"
+        );
+        assert_eq!(thermal_line(0, Some((2, s(600)))), "thermal status 0, none (cool) (was 2, moderate, for 10 min)");
+        assert_eq!(heat_words(None, false), None);
+        assert_eq!(heat_words(Some(0), false).as_deref(), Some("device: thermal status 0 (none)"));
+        assert_eq!(heat_words(None, true).as_deref(), Some("device: the battery saver on"));
+    }
+
+    /// Saying how hot the device runs costs next to nothing (a slow frame's line is made a few
+    /// times a minute at most; well under ten microseconds even so).
+    #[test]
+    fn saying_how_hot_the_device_runs_costs_next_to_nothing() {
+        let n = 10_000u32;
+        let started = Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(heat_said());
+        }
+        let each = started.elapsed() / n;
+        println!("how hot the device runs, said: {each:?}");
+        assert!(each < Duration::from_micros(10), "{each:?}");
     }
 }

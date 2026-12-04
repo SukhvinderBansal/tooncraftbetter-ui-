@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::render::FullPicture;
+use super::timing::{self, EffectTime, Owner};
 use super::{EffectKind, drawn_at, render};
 use crate::bones::bind::{Bend, InScene, RowInScene};
 use crate::bones::{self, Follows};
@@ -178,11 +179,15 @@ enum Laid {
 /// `size` big: drawn at the quality's full size when `full` asks (and they show something), else
 /// laid out as they show.
 fn laid_for(items: &[Layered<Shown<'_>>], to: Affine, size: (u32, u32), cap: u32, full: bool) -> Laid {
+    let started = std::time::Instant::now();
     let bounds = items_bounds(items, to, size);
     if full && let Some(p) = FullPicture::draw(bounds, cap, |m, w, h| laid_out_at(items, to.then(m), (w, h))) {
+        timing::record_as(timing::DRAWN_FULL_SIZE, started.elapsed());
         return Laid::Full(p);
     }
-    Laid::Plain(laid_out_at(items, to, size))
+    let laid = Laid::Plain(laid_out_at(items, to, size));
+    timing::record_as(timing::LAID_TOGETHER, started.elapsed());
+    laid
 }
 
 /// Where a group's effects work when its own space isn't the canvas's (the group, or a group round
@@ -283,6 +288,8 @@ pub struct EffectCache {
     /// The frame being brought up to date, and the scene's length.
     frame: u32,
     length: u32,
+    /// What each effect run took since they were last asked for (see [`EffectCache::take_times`]).
+    times: Vec<EffectTime>,
     /// How many pictures were drawn at full size, and how many pictures effects made (for the
     /// tests).
     #[cfg(test)]
@@ -319,6 +326,7 @@ impl EffectCache {
             kept_count: 0,
             frame: 1,
             length: 1,
+            times: Vec::new(),
             #[cfg(test)]
             draws: 0,
             #[cfg(test)]
@@ -347,6 +355,12 @@ impl EffectCache {
     /// when their effects next change. The pictures the effects made stay.
     pub fn let_full_go(&mut self) {
         self.full.clear();
+    }
+
+    /// What each effect run since the last ask took, with what it ran on (at most
+    /// [`timing::TIMES_MOST`], the slowest), for the log's slow frames.
+    pub fn take_times(&mut self) -> Vec<EffectTime> {
+        std::mem::take(&mut self.times)
     }
 
     /// How many pictures effects made so far.
@@ -671,9 +685,12 @@ impl EffectCache {
         if !self.have(group.id, &key) {
             let full = render::needs_full_size(&key.effects);
             let (to, at) = OwnSpace::laying(own.as_ref(), size);
-            let laid = (!self.full_from(group.id, &key))
-                .then(|| laid_for(&self.rows_shown(clip, frame, inside), to, at, cap, full));
-            self.keep_group(group.id, key, laid, size, own);
+            let ((), list) = timing::timed(|| {
+                let laid = (!self.full_from(group.id, &key))
+                    .then(|| laid_for(&self.rows_shown(clip, frame, inside), to, at, cap, full));
+                self.keep_group(group.id, key, laid, size, own);
+            });
+            timing::keep(&mut self.times, Owner::RowGroup, &group.name, list);
         }
     }
 
@@ -783,7 +800,7 @@ impl EffectCache {
                 let full = render::needs_full_size(&key.effects);
                 let art = bent.as_ref().or_else(|| l.shapes()).filter(|_| full);
                 let text = l.text.as_ref().filter(|_| full && art.is_none());
-                let made = match (art, text) {
+                let (made, list) = timing::timed(|| match (art, text) {
                     (None, None) => {
                         // drawn past the picture's edges as far as it reaches, as the shapes unbent
                         // are: a bone may carry a shape out of its layer's own box
@@ -791,7 +808,10 @@ impl EffectCache {
                         let made = render::apply(shaped.as_ref().unwrap_or(own), &key.effects, cap, linear);
                         match &key.bend {
                             Some(bend) if l.is_pixel() => {
-                                bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made)
+                                let started = std::time::Instant::now();
+                                let bent = bones::skin::bent(made.as_ref().unwrap_or(&l.pixels), bend).or(made);
+                                timing::record_as(timing::BENT_BY_BONES, started.elapsed());
+                                bent
                             }
                             _ => made.or(shaped),
                         }
@@ -799,6 +819,7 @@ impl EffectCache {
                     (art, text) => {
                         let fkey = full_key(&key);
                         if self.full.get(&l.id).is_none_or(|(k, _)| *k != fkey) {
+                            let started = std::time::Instant::now();
                             let drawn = match (art, text) {
                                 (Some(art), _) => {
                                     FullPicture::draw(art.bounds(), cap, |m, w, h| art.mapped(m).render(w, h))
@@ -808,6 +829,7 @@ impl EffectCache {
                                 }),
                                 (None, None) => None,
                             };
+                            timing::record_as(timing::DRAWN_FULL_SIZE, started.elapsed());
                             #[cfg(test)]
                             {
                                 self.draws += usize::from(drawn.is_some());
@@ -819,8 +841,9 @@ impl EffectCache {
                         }
                         self.full.get(&l.id).map(|(_, p)| p.apply(size, &key.effects, cap, linear))
                     }
-                };
+                });
                 self.entries.insert(l.id, (key, made));
+                timing::keep(&mut self.times, Owner::Layer, &l.name, list);
             }
         }
         // groups of layers, those inside others first: what each holds laid together
@@ -844,9 +867,12 @@ impl EffectCache {
             if !self.have(g.id, &key) {
                 let full = render::needs_full_size(&key.effects);
                 let (to, at) = OwnSpace::laying(own.as_ref(), size);
-                let laid = (!self.full_from(g.id, &key))
-                    .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), to, at, cap, full));
-                self.keep_group(g.id, key, laid, size, own);
+                let ((), list) = timing::timed(|| {
+                    let laid = (!self.full_from(g.id, &key))
+                        .then(|| laid_for(&self.layers_shown(row, d, (time, fps), inside), to, at, cap, full));
+                    self.keep_group(g.id, key, laid, size, own);
+                });
+                timing::keep(&mut self.times, Owner::LayerGroup, &g.name, list);
             }
         }
         let effects = self.row_effects(scene, r, d, time);
@@ -881,10 +907,13 @@ impl EffectCache {
         // a row's drawing's layers worked on at the quality's full size under a bending effect, a
         // pixelate or a halftone
         let full = render::needs_full_size(&key.effects);
-        let laid = (!self.full_from(row.id, &key)).then(|| {
-            laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), Affine::IDENTITY, size, cap, full)
+        let ((), list) = timing::timed(|| {
+            let laid = (!self.full_from(row.id, &key)).then(|| {
+                laid_for(&self.layers_shown(row, d, (time, fps), 0..d.layers.len()), Affine::IDENTITY, size, cap, full)
+            });
+            self.keep_group(row.id, key, laid, size, None);
         });
-        self.keep_group(row.id, key, laid, size, None);
+        timing::keep(&mut self.times, Owner::Row, &row.name, list);
     }
 }
 
@@ -1008,6 +1037,41 @@ mod tests {
         // a frame with no drawing there: let go
         cache.update(clip, 5, 2048, &FileIds::default());
         assert!(cache.get(id).is_none());
+    }
+
+    /// Each effect run is timed with what it ran on, the row's effects over its layers laid
+    /// together too; a picture already made isn't timed again, and asking empties the times.
+    #[test]
+    fn each_effect_run_is_timed_with_what_it_ran_on() {
+        let mut p = Project::new("t", 64, 64, 24);
+        let blur = Effect::new(p.new_id(), effects::GAUSSIAN_BLUR);
+        let stroke = Effect::new(p.new_id(), effects::STROKE);
+        let shadow = Effect::new(p.new_id(), effects::DROP_SHADOW);
+        let clip = &mut p.scenes[0];
+        clip.layers[0].name = "Ink row".into();
+        clip.layers[0].effects.push(shadow);
+        let l = &mut clip.layers[0].drawings[0].layers[0];
+        l.name = "Ink".into();
+        l.pixels.paste(20, 20, 4, 4, &[255; 64]);
+        l.effects.push(blur);
+        l.effects.push(stroke);
+        let mut cache = EffectCache::default();
+        cache.update(clip, 1, 2048, &FileIds::default());
+        let times = cache.take_times();
+        let said: Vec<(&str, Owner, &str)> = times.iter().map(|t| (t.kind, t.owner, t.name.as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                ("Gaussian Blur", Owner::Layer, "Ink"),
+                ("Stroke", Owner::Layer, "Ink"),
+                (timing::LAID_TOGETHER, Owner::Row, "Ink row"),
+                ("Drop Shadow", Owner::Row, "Ink row"),
+            ]
+        );
+        assert!(cache.take_times().is_empty(), "asked once");
+        // nothing changed: nothing made, nothing timed
+        cache.update(clip, 1, 2048, &FileIds::default());
+        assert!(cache.take_times().is_empty());
     }
 
     #[test]

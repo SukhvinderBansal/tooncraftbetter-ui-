@@ -1206,6 +1206,32 @@ impl Shared {
         if let Some(line) = line {
             applog::note_with(log::Level::Warn, "slow frame", SLOW_FRAMES, &line);
         }
+        // what it showed, for the run's worst moments; a slow one among them?
+        applog::worst::shown(g.about);
+        let total = g.took + g.worked + drawn;
+        if total >= SLOW_FRAME {
+            let ms = u64::try_from(total.as_millis()).unwrap_or(u64::MAX);
+            applog::worst::offer(ms, applog::worst::Moment::Canvas, || self.canvas_moment(g, drawn));
+        }
+    }
+
+    /// What the app was doing in the slow frame `g` (drawn in `drawn`), for the run's worst
+    /// moments: where its time went, the tool and brush in hand (if the session is free to say),
+    /// what it showed, the effects it made and how hot the device ran.
+    fn canvas_moment(&self, g: &Gathered, drawn: std::time::Duration) -> String {
+        let brush = self.state.try_lock().and_then(|st| applog::interface::brush_in_hand(&st.editor));
+        let mut doing = format!(
+            "{} ms gathering, {} ms making its pictures, {} ms drawing; {}",
+            g.took.as_millis(),
+            g.worked.as_millis(),
+            drawn.as_millis(),
+            g.about.doing(brush.as_deref(), Some(g.pictures()))
+        );
+        if let Some(effects) = applog::frame_costs::effects_said(&g.effects) {
+            doing.push_str("; ");
+            doing.push_str(&effects);
+        }
+        applog::worst::with_heat(doing)
     }
 }
 
@@ -1600,6 +1626,8 @@ pub(crate) struct Gathered {
     /// the session let go (see [`gather_away`]).
     pub(crate) took: std::time::Duration,
     pub(crate) worked: std::time::Duration,
+    /// What each effect it made took (for a slow frame's line).
+    effects: Vec<tooncraft_engine::effects::EffectTime>,
     /// Which open of a project it shows (see [`State::opens`]).
     opens: u64,
     /// What it shows, for a slow frame's line in the log.
@@ -1821,6 +1849,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         grid,
         took: started.elapsed(),
         worked: std::time::Duration::ZERO,
+        effects: st.editor.take_effect_times(),
         opens: st.opens,
         about: applog::interface::CanvasAbout::of(&st.editor),
         began: started,
@@ -1897,15 +1926,16 @@ impl SlowFrames {
         g: &Gathered,
     ) -> Option<String> {
         let worked = g.worked;
-        if held + worked + drawn < SLOW_FRAME {
+        let total = held + worked + drawn;
+        if total < SLOW_FRAME {
             return None;
         }
         self.seen += 1;
-        Some(format!(
+        let mut line = format!(
             "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms making its pictures \
              away from it, {} ms sending and drawing; {} pictures on a {}×{} canvas; {}",
             self.seen,
-            (held + worked + drawn).as_millis(),
+            total.as_millis(),
             held.as_millis(),
             worked.as_millis(),
             drawn.as_millis(),
@@ -1913,7 +1943,23 @@ impl SlowFrames {
             g.canvas.0,
             g.canvas.1,
             g.about
-        ))
+        );
+        // what its time went on: the effects it made, the plugins' calls while it was drawn
+        if let Some(effects) = applog::frame_costs::effects_said(&g.effects) {
+            line.push_str("; ");
+            line.push_str(&effects);
+        }
+        let now = Instant::now();
+        if let Some(calls) = applog::frame_costs::calls_during(now.checked_sub(total).unwrap_or(now), now) {
+            line.push_str("; ");
+            line.push_str(&calls);
+        }
+        // how hot the device runs (the system slows a hot one)
+        if let Some(heat) = applog::device::heat_said() {
+            line.push_str("; ");
+            line.push_str(&heat);
+        }
+        Some(line)
     }
 }
 

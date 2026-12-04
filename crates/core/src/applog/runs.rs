@@ -23,6 +23,7 @@ pub const GPU_START_RECORD: &str = "gpu-start.txt";
 pub const RUN_BEFORE: &str = "the run before: ";
 pub const RECORD_LEFT: &str = "GPU start record left by the run before: ";
 pub const SYSTEM_SAYS: &str = "the system says the run before ended: ";
+pub const DONE_BEFORE: &str = "in the run before, ";
 const SYSTEM_SAYS_EARLIER: &str = "the system says an earlier run ended: ";
 
 /// The line a run's log ends with when the app closes as it should.
@@ -134,13 +135,20 @@ pub fn log_device(facts: DeviceFacts) {
 /// before the system's own handler ends the app.
 #[uniffi::export]
 pub fn log_crash(text: String) {
-    log::error!(target: "crash", "{CRASHED}{text}");
+    log::error!(target: "crash", "{}", crash_text(&text));
     log::logger().flush();
+}
+
+/// A crash's lines in the log: [`CRASHED`], what the interface said of it (`text`), and the last
+/// things the person did.
+pub(crate) fn crash_text(text: &str) -> String {
+    format!("{CRASHED}{text}{}", super::actions::actions_block())
 }
 
 /// The app closes as it should: the log's last line says so, so that the next run can tell.
 #[uniffi::export]
 pub fn log_app_closed() {
+    super::tell_worst("the app closed");
     super::tell_left_out("this run");
     log::info!(target: "runs", "{CLOSED}");
     log::logger().flush();
@@ -215,7 +223,15 @@ fn message_of(line: &str) -> Option<(&str, &str)> {
 /// ends ([`RUN_BEFORE`]) and the GPU start record it left ([`RECORD_LEFT`]), if any.
 pub(crate) fn run_before_lines(dir: &Path) -> Vec<String> {
     let before = super::share::read_bounded(&dir.join(super::PREVIOUS_LOG_FILE), 0, READ_MOST);
-    let mut lines = vec![format!("{RUN_BEFORE}{}", run_end(before.as_deref()))];
+    let end = run_end(before.as_deref());
+    let closed = end.starts_with("it closed as it should");
+    let mut lines = vec![format!("{RUN_BEFORE}{end}")];
+    // one that didn't close as it should: the last things the person did in it (a crash in native
+    // code or the GPU's driver says nothing itself)
+    let done = before.as_deref().filter(|_| !closed).map(super::actions::actions_in_log).unwrap_or_default();
+    if !done.is_empty() {
+        lines.push(format!("{DONE_BEFORE}{}", super::actions::done_words(&done)));
+    }
     if let Some(record) = read_record(dir) {
         lines.push(format!("{RECORD_LEFT}{record}"));
     }
@@ -495,6 +511,23 @@ mod tests {
         assert_eq!(lines[4], "screen: 2880 × 1800 px, 1.50 px a unit (1920 × 1200)");
     }
 
+    /// A crash in the interface's code is told with the last things the person did under it, and
+    /// the run's end read from it says what the crash said alone.
+    #[test]
+    fn a_crash_is_told_with_the_last_things_done() {
+        let text = super::super::actions::capture::captured(|| {
+            super::super::actions::remember("interface", "settings opened");
+            super::super::actions::remember("plugin", "plugin jane.timer turned on");
+            crash_text("uncaught on thread \"main\": java.lang.IllegalStateException: no")
+        });
+        let (said, done) = text.split_once('\n').unwrap();
+        assert_eq!(said, "the app crashed: uncaught on thread \"main\": java.lang.IllegalStateException: no");
+        assert!(done.starts_with("the last 2 things the person did, the oldest first:\n  "), "{done}");
+        assert!(done.ends_with(" plugin: plugin jane.timer turned on"), "{done}");
+        let log = format!("14:03:07.250 ERROR crash: {text}\n");
+        assert_eq!(run_end(Some(&log)), format!("it crashed: {}", said.trim_start_matches(CRASHED)));
+    }
+
     #[test]
     fn a_runs_end_is_told_from_its_log_in_either_apps_form() {
         let android = |level: &str, msg: &str| format!("14:03:07.250 {level} runs: {msg}");
@@ -550,6 +583,21 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // nothing yet
         assert_eq!(run_before_lines(&dir), [format!("{RUN_BEFORE}no log of it")]);
+        // a run whose log stops: the last things the person did in it
+        std::fs::write(
+            dir.join(crate::applog::PREVIOUS_LOG_FILE),
+            "09:00:00.000 INFO tool: the eraser taken up\n09:00:01.000 INFO stroke: a stroke\n\
+             09:00:02.000 INFO export: export started from the Video tab\n",
+        )
+        .unwrap();
+        let lines = run_before_lines(&dir);
+        assert_eq!(
+            lines[1],
+            format!(
+                "{DONE_BEFORE}the last 2 things the person did, the oldest first:\n  09:00:00.000 tool: the eraser \
+                 taken up\n  09:00:02.000 export: export started from the Video tab"
+            )
+        );
         std::fs::write(dir.join(crate::applog::PREVIOUS_LOG_FILE), format!("09:00:00.000 INFO runs: {CLOSED}\n"))
             .unwrap();
         std::fs::write(dir.join(GPU_START_RECORD), record_text(GpuStart::Made, "Vulkan", "Adreno 750")).unwrap();

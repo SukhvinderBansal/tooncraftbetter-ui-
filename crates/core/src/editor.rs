@@ -1777,7 +1777,8 @@ impl Editor {
             }
             self.tool_before = before;
             self.tool = tool;
-            crate::applog::trail("tool", &format!("the {} taken up", crate::applog::input::tool_name(tool)));
+            let taken = format!("the {} taken up", crate::applog::input::tool_name(tool));
+            crate::applog::note_with(log::Level::Info, "tool", crate::applog::actions::TOOLS, &taken);
             // a Liquify session ends with the smudge tool (and one starts with it)
             self.liquify_settle();
             if tool == Tool::Path {
@@ -5503,6 +5504,12 @@ impl Editor {
         }
         let this = &*self;
         this.frame_layers()
+    }
+
+    /// What each effect run since the last ask took, with what it ran on (for the log's slow
+    /// frames).
+    pub(crate) fn take_effect_times(&mut self) -> Vec<tooncraft_engine::effects::EffectTime> {
+        self.effects.take_times()
     }
 
     /// The memory the effects' pictures kept for frames out of sight hold, and their budget.

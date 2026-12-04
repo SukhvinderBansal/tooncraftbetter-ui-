@@ -170,6 +170,28 @@ fn session_on(p: Project) -> std::sync::Arc<Session> {
     s
 }
 
+/// A slow frame's line names each effect it made with what it ran on, whichever way its pictures
+/// were made (with the session held, or away from it); a frame that made none names none.
+#[test]
+fn a_slow_frame_names_the_effects_it_made() {
+    let mut p = blurred(64);
+    p.scenes[0].layers[0].drawings[0].layers[0].name = "Ink".into();
+    let s = session_on(p);
+    let slow = Duration::from_millis(150);
+    let away = gather_away(&s.shared, 0.0, |_| true).unwrap().0;
+    let line = crate::SlowFrames::default().look(slow, Duration::ZERO, &away).unwrap();
+    assert!(line.contains("; effects made: Gaussian Blur on layer \"Ink\" "), "{line}");
+    // made already: nothing to name
+    let again = gather(&mut s.shared.state.lock(), 0.0);
+    let line = crate::SlowFrames::default().look(slow, Duration::ZERO, &again).unwrap();
+    assert!(!line.contains("effects made"), "{line}");
+    // painted again, made with the session held
+    touch_first_layer(&s, 7);
+    let held = gather(&mut s.shared.state.lock(), 0.0);
+    let line = crate::SlowFrames::default().look(slow, Duration::ZERO, &held).unwrap();
+    assert!(line.contains("; effects made: Gaussian Blur on layer \"Ink\" "), "{line}");
+}
+
 /// What a gathered frame shows, in order: each picture (a symbol's frame laid out for the GPU by
 /// its number: its picture is drawn only when read).
 fn pictures(g: &Gathered) -> Vec<(u64, Shown)> {

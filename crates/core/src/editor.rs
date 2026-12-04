@@ -1245,17 +1245,20 @@ impl Editor {
     }
 
     pub(crate) fn changed(&mut self) {
-        // the bone tool works on the rig the Effects card has selected: without one it gives way
-        // to the transform tool
+        self.tools_give_way();
+        self.revision = self.revision.wrapping_add(1);
+        self.shown_revision = self.shown_revision.wrapping_add(1);
+    }
+
+    /// The bone tool works on the rig the Effects card has selected and the mesh tool on the Mesh
+    /// effect selected: without it they give way to the transform tool.
+    fn tools_give_way(&mut self) {
         if self.tool == Tool::Bone && self.rig_host().is_none() {
             self.tool = Tool::Pointer;
         }
-        // and the mesh tool on the Mesh effect selected
         if self.tool == Tool::Mesh && self.mesh_host().is_none() {
             self.tool = Tool::Pointer;
         }
-        self.revision = self.revision.wrapping_add(1);
-        self.shown_revision = self.shown_revision.wrapping_add(1);
     }
 
     /// Only the view moved (a pinch, a drag of the canvas, a glide): the screen is drawn again,
@@ -1679,20 +1682,34 @@ impl Editor {
 
     /// Whether no tool is in hand: an effect added or picked while the tool in hand showed the
     /// layers without their effects (a brush, the eraser, the smudge, the fill, the selection, text
-    /// or path tool) puts it down, so the effect shows at once. The tool bar then shows none
-    /// chosen and the top bar no options, a press on the canvas draws nothing, and any tool picked
-    /// takes one up again.
+    /// or path tool, or the transform tool on a pixel layer's pixels) puts it down, so the effect
+    /// shows at once. The tool bar then shows none chosen and the top bar no options nor the
+    /// canvas a box, a press on the canvas draws nothing, and any tool picked takes one up again.
     pub fn tool_resting(&self) -> bool {
         self.tool_resting
     }
 
-    /// Puts the tool down when it hides the layers' effects (see [`Editor::tool_resting`]).
-    pub(crate) fn rest_tool_for_effects(&mut self) {
-        if !self.tool_resting && !self.tool_shows_effects() {
-            self.tool_resting = true;
-            self.tool_banner = None;
-            self.changed();
+    /// An effect added or picked shows at once: the FX switch turns on and, when the tool in hand
+    /// shows the layers without their effects, the bone or mesh tool's add mode turns to its
+    /// transform mode and any other tool is put down (see [`Editor::tool_resting`]). The bone or
+    /// mesh tool left without its rig or mesh picked gives way to the transform tool first, so the
+    /// tool looked at is the one in hand after the pick (the transform tool on a pixel layer works
+    /// on its pixels, which shows it without its effects).
+    pub(crate) fn show_effects_for_pick(&mut self) {
+        self.tools_give_way();
+        self.set_effects_enabled(true);
+        if self.tool_resting || self.tool_shows_effects() {
+            return;
         }
+        match self.tool {
+            Tool::Bone => self.bt.mode = bone_tool::BoneMode::Transform,
+            Tool::Mesh => self.mt.mode = mesh_tool::MeshMode::Transform,
+            _ => {
+                self.tool_resting = true;
+                self.tool_banner = None;
+            }
+        }
+        self.changed();
     }
 
     /// Picks `tool`; true when it was already the tool (a second tap, which opens its options).

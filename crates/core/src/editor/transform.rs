@@ -1121,8 +1121,8 @@ impl Editor {
     /// What the transform tool shows over the canvas now (none when the tool isn't picked or the
     /// selected layer, or the selection on it, is empty).
     pub fn transform_gizmo(&mut self) -> Option<TransformGizmo> {
-        // (the gradient tool standing in shows only its own handles)
-        if self.tool != super::Tool::Pointer || self.playing() || self.gradient_tool_on() {
+        // (the gradient tool standing in shows only its own handles; the tool put down, none)
+        if self.tool != super::Tool::Pointer || self.tool_resting() || self.playing() || self.gradient_tool_on() {
             return None;
         }
         // (moving an onion skin's neighbour: its box, not the layer's or an effect's)

@@ -345,3 +345,21 @@ fn a_rig_on_the_row_lays_bones_in_the_rows_space() {
     assert!(near(r.bones[0].position, 50.0, 60.0));
     assert!((r.bones[0].rotation - FRAC_PI_2).abs() < 1e-5);
 }
+
+/// A rig with bones picked while the bone tool lays bones in add mode (which shows the layers
+/// without their effects): the tool turns to its transform mode, so the pose shows, as an effect
+/// picked shows the effects.
+#[test]
+fn a_rig_with_bones_picked_from_add_mode_turns_the_bone_tool_to_transform_mode() {
+    let mut e = one_bone();
+    let on_layer = e.effects(false)[0].id;
+    assert_eq!(e.bone_mode(), BoneMode::Add);
+    // a rig on the row (no bones: add mode)
+    assert!(e.add_effect(true, effects::BONES));
+    assert_eq!((e.tool(), e.bone_mode()), (Tool::Bone, BoneMode::Add));
+    assert!(!e.effects_shown());
+    // the layer's rig picked again
+    e.select_effect(Some(on_layer));
+    assert_eq!((e.tool(), e.bone_mode()), (Tool::Bone, BoneMode::Transform));
+    assert!(e.effects_shown() && !e.tool_resting());
+}

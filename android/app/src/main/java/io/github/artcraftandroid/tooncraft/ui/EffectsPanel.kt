@@ -3,7 +3,6 @@ package io.github.artcraftandroid.tooncraft.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -18,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,9 +39,11 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.EffectCard
 import io.github.artcraftandroid.tooncraft.core.EffectControl
+import io.github.artcraftandroid.tooncraft.core.EffectInfo
 import io.github.artcraftandroid.tooncraft.core.EffectRow
 import io.github.artcraftandroid.tooncraft.core.EffectRowKind
 import io.github.artcraftandroid.tooncraft.core.Icon
+import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.effectIcon
 import io.github.artcraftandroid.tooncraft.core.effectListTop
@@ -77,10 +79,67 @@ private fun Badge(x: Float, y: Float, kind: Long) {
     }
 }
 
+/** The room at a row's right its eye takes (presses there are the eye's). */
+private const val EYE_ROOM = 50f
+
+/**
+ * Effect [e]'s row [w] wide, from its own top left: a rounded strip inset from the card's sides (the
+ * selected one in the accent, those selected beside it in the second selection colour), the badge,
+ * the name (or the field renaming it) and the eye.
+ */
+@Composable
+private fun EffectListRow(s: Session, vm: CanvasViewModel, row: Boolean, e: EffectInfo, w: Float) {
+    val t = Look.theme
+    val ground = when {
+        e.selected -> t.rowSelected
+        e.secondary -> t.rowSecondary
+        else -> t.effectRow
+    }
+    val ink = rgb(inkOn(ground))
+    Box(Modifier.offset(ROW_INSET.dp, 0.dp).size((w - 2 * ROW_INSET).dp, ROW.dp).background(rgb(ground), RoundedCornerShape(ROW_RADIUS.dp)))
+    Badge(26f, ROW / 2f, e.kind)
+    At(cardMetrics.effectNameX, 0f, w - 104f, ROW) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+            if (vm.renamingEffect == (row to e.id)) {
+                // Rename: typed in place, kept when typing ends
+                var typed by remember(e.id) { mutableStateOf(e.name) }
+                var wasFocused by remember(e.id) { mutableStateOf(false) }
+                val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+                fun keep() {
+                    if (vm.renamingEffect == (row to e.id)) {
+                        vm.renamingEffect = null
+                        if (s.renameEffect(row, e.id, typed)) vm.changed()
+                    }
+                }
+                BasicTextField(
+                    typed,
+                    onValueChange = { typed = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
+                    cursorBrush = SolidColor(ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { keep() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) wasFocused = true else if (wasFocused) keep() },
+                )
+                androidx.compose.runtime.LaunchedEffect(e.id) { focus.requestFocus() }
+            } else {
+                Label(e.name, 15f, if (e.visible) ink else ink.copy(alpha = 0.5f))
+            }
+        }
+    }
+    At(w - 44f, 1f, 38f, 38f) {
+        RowIconButton(if (e.visible) Icon.EYE else Icon.EYE_CLOSED, ink, rgb(ground), Modifier.fillMaxSize()) {
+            s.setEffectVisible(row, e.id, !e.visible)
+            vm.changed()
+        }
+    }
+}
+
 /**
  * The Effects card from [y] and, under it, the selected effect's settings card: rows to select
- * (a tap), show or hide (the eye) and reorder (a long press, then drag), "+" for [onAdd]; a colour
- * well calls [onColourWell] with the point under it. Returns the bottom of what it drew.
+ * (a tap; swiped to the right, beside the selected one), show or hide (the eye), delete (swiped to
+ * the left) and reorder (held, then dragged), "+" for [onAdd]; a colour well calls [onColourWell]
+ * with the point under it. Returns the bottom of what it drew.
  */
 @Composable
 fun EffectsCards(
@@ -107,79 +166,63 @@ fun EffectsCards(
     At(x + w - k.addRight - k.addBox / 2f, y + HEADER / 2f - k.addBox / 2f, k.addBox, k.addBox) {
         Canvas(Modifier.fillMaxSize().clickable(onClick = onAdd)) { drawIcon(Icon.ADD, rgb(t.cardGlyph), rgb(t.card)) }
     }
-    var dragging by remember { mutableStateOf(-1) }
-    var dragY by remember { mutableFloatStateOf(0f) }
-    list.forEachIndexed { i, e ->
-        val ry = y + HEADER + ROW * i
-        // each row a rounded strip inset from the card's sides, the selected one in the accent
-        val ground = if (e.selected) t.rowSelected else t.effectRow
-        val ink = rgb(inkOn(ground))
-        Box(Modifier.offset((x + ROW_INSET).dp, ry.dp).size((w - 2 * ROW_INSET).dp, ROW.dp).background(rgb(ground), RoundedCornerShape(ROW_RADIUS.dp)))
-        Box(
-            Modifier.offset(x.dp, ry.dp).size((w - 50f).dp, ROW.dp)
-                .clickable {
-                    // a tap on the selected effect opens its menu, pointing at the row's left edge
-                    if (e.selected) {
-                        onMenu(row, false, x, ry + ROW / 2f)
-                    } else {
-                        s.selectEffect(e.id)
-                        vm.changed()
-                    }
-                }
-                .pointerInput(e.id, list.size) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { dragging = i; dragY = ry + it.y / density },
-                        onDrag = { change, amount -> change.consume(); dragY += amount.y / density },
-                        onDragEnd = {
-                            val to = ((dragY - y - HEADER) / ROW).toInt().coerceIn(0, list.size - 1)
-                            if (to != dragging && dragging >= 0) s.moveEffect(row, dragging.toUInt(), to.toUInt())
-                            dragging = -1
-                            vm.changed()
-                        },
-                        onDragCancel = { dragging = -1 },
-                    )
+    // the rows, where a drag puts them: a tap selects one (the selected one: its menu), one swiped
+    // to the right joins the selected ones (or leaves them), to the left uncovers Delete, and one
+    // held lifts to be dragged elsewhere (the eyes and a name being typed take their own presses)
+    val listTop = y + HEADER
+    val drag = rememberListDrag(s, if (row) LayerList.ROW_EFFECTS else LayerList.EFFECTS)
+    val view = drag.view()
+    val out = drag.swipes()
+    val latestList by rememberUpdatedState(list)
+    val latestRenaming by rememberUpdatedState(vm.renamingEffect)
+    val latestOut by rememberUpdatedState(out)
+    val latestTop by rememberUpdatedState(listTop)
+    val panel by rememberUpdatedState(LocalPanelScroll.current)
+    Box(
+        Modifier.offset(x.dp, listTop.dp).size(w.dp, (ROW * list.size).dp).pointerInput(row) {
+            listGestures(
+                s,
+                drag,
+                w,
+                visible = { ROW * latestList.size },
+                pick = { px, py ->
+                    val i = (py / ROW).toInt()
+                    val e = latestList.getOrNull(i)
+                    // the eye's corner is the eye's, unless the row's Delete shows there
+                    val clear = px < w - EYE_ROOM || latestOut.any { it.index.toInt() == i && it.offset < 0f }
+                    i.takeIf { py >= 0f && clear && e != null && latestRenaming != (row to e.id) }
                 },
-        )
-        Badge(x + 26f, ry + ROW / 2f, e.kind)
-        At(x + cardMetrics.effectNameX, ry, w - 104f, ROW) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                if (vm.renamingEffect == (row to e.id)) {
-                    // Rename: typed in place, kept when typing ends
-                    var typed by remember(e.id) { mutableStateOf(e.name) }
-                    var wasFocused by remember(e.id) { mutableStateOf(false) }
-                    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-                    fun keep() {
-                        if (vm.renamingEffect == (row to e.id)) {
-                            vm.renamingEffect = null
-                            if (s.renameEffect(row, e.id, typed)) vm.changed()
-                        }
-                    }
-                    BasicTextField(
-                        typed,
-                        onValueChange = { typed = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = ink, fontSize = units(15f), fontFamily = Look.family),
-                        cursorBrush = SolidColor(ink),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { keep() }),
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) wasFocused = true else if (wasFocused) keep() },
-                    )
-                    androidx.compose.runtime.LaunchedEffect(e.id) { focus.requestFocus() }
+                onChange = { vm.changed() },
+                onScroll = { d -> panel?.scroll?.invoke(d) },
+            ) { i ->
+                val e = latestList.getOrNull(i) ?: return@listGestures
+                // a tap on the selected effect opens its menu, pointing at the row's left edge
+                if (e.selected) {
+                    onMenu(row, false, x, latestTop + ROW * i + ROW / 2f)
                 } else {
-                    Label(e.name, 15f, if (e.visible) ink else ink.copy(alpha = 0.5f))
+                    s.selectEffect(e.id)
+                    vm.changed()
                 }
             }
-        }
-        At(x + w - 44f, ry + 1f, 38f, 38f) {
-            RowIconButton(if (e.visible) Icon.EYE else Icon.EYE_CLOSED, ink, rgb(ground), Modifier.fillMaxSize()) {
-                s.setEffectVisible(row, e.id, !e.visible)
-                vm.changed()
-            }
+        },
+    )
+    list.forEachIndexed { i, e ->
+        val held = view?.takeIf { it.index.toInt() == i }
+        // its place stays empty while its picture is dragged
+        if (held != null && !held.inPlace) return@forEachIndexed
+        val ry = listTop + drag.top(view, i, i * ROW)
+        // swiped: the row moved right over the strip behind it, or left off its Delete
+        val (swipe, actions) = drag.shift(view, out, i)
+        if (swipe > 0f) SwipeStrip(x + ROW_INSET, ry, swipe, ROW)
+        ActionStrip(x, ry, w, ROW, swipe, actions)
+        key(e.id) {
+            MovedRow(x + swipe, ry, w, ROW, held?.scale ?: 1f, 1f) { EffectListRow(s, vm, row, e, w) }
         }
     }
-    if (dragging >= 0) {
-        val ly = dragY.coerceIn(y + HEADER, y + height - 4f)
-        Box(Modifier.offset((x + 10f).dp, (ly - 1f).dp).size((w - 20f).dp, 2.dp).background(rgb(t.accent1)))
+    view?.preview?.let { p ->
+        val e = list.getOrNull(view.index.toInt()) ?: return@let
+        MovedRow(x + p.x - w / 2f, listTop + p.y - p.height / 2f, w, p.height, 1f, p.alpha) { EffectListRow(s, vm, row, e, w) }
+        CountBadge(x + p.x + p.width / 2f, listTop + p.y - p.height / 2f, view.count)
     }
     var bottom = y + height
     val cards = remember(version, row) { s.effectCards(row) }

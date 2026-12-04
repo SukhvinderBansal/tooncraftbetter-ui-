@@ -42,6 +42,7 @@ pub mod cell_strip;
 mod clip_library;
 mod clipboard;
 pub mod crop;
+mod effect_list;
 pub mod effect_menu;
 mod effects;
 mod flatten;
@@ -907,6 +908,8 @@ pub struct Editor {
     /// The effect whose settings card shows; the effect colour the picker edits in place of the
     /// brush's (the Properties tab it is on, and the effect), with the brush's hue kept.
     effect_pick: Option<Id>,
+    /// The effects selected beside it (swiped in to the right), in the order they were added.
+    secondary_effects: Vec<Id>,
     colour_target: Option<(effects::Well, f32)>,
     /// The gradient stop the picker edits, whether the colour picker is open (the gradient's
     /// canvas gizmo shows only then), a press on that gizmo and the stop whose Delete a press
@@ -1184,6 +1187,7 @@ impl Editor {
             light: false,
             effects: tooncraft_engine::effects::EffectCache::with_budget(kept_effects_budget_for(memory)),
             effect_pick: None,
+            secondary_effects: Vec::new(),
             colour_target: None,
             gradient_stop: 0,
             picker_open: false,

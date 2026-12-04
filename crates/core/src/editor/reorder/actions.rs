@@ -1,6 +1,7 @@
 //! The actions a row swiped to the left uncovers on its right: Duplicate and Delete for a row of
 //! the timeline, Lock (or Unlock), Duplicate and Delete for a layer of the Layers panel, Rename,
-//! Duplicate and Delete for a scene of the scenes popover. Each acts on the swiped row alone. Let go past
+//! Duplicate and Delete for a scene of the scenes popover, Delete for an effect of the Properties
+//! panel's Effects card. Each acts on the swiped row alone. Let go past
 //! [`super::SWIPE_STRIP`], the actions come out to their full width and stay; a tap on one runs it
 //! and the row slides back. While its actions show, the row itself takes no other press: one on it
 //! (beside its actions) only sends it back. In the Layers panel and the scenes popover one row
@@ -105,6 +106,11 @@ impl Editor {
                 } else {
                     Vec::new()
                 };
+            }
+            // an effect: Delete alone
+            LayerList::Effects | LayerList::RowEffects => {
+                let there = self.nest_of(list).iter().any(|e| e.id == id);
+                return if there { vec![Act::Delete] } else { Vec::new() };
             }
             _ => None,
         };
@@ -229,6 +235,9 @@ impl Editor {
             }
             (LayerList::Scenes, Act::Delete) => {
                 self.delete_scene(i);
+            }
+            (LayerList::Effects | LayerList::RowEffects, Act::Delete) => {
+                self.delete_effect(list == LayerList::RowEffects, id);
             }
             _ => {}
         }

@@ -1,6 +1,7 @@
 //! The Effects card's actions: a second tap on the selected effect's row opens Rename, Copy,
 //! Paste, Deselect | Delete | Rasterize Effects; a tap on the card's header Paste | Rasterize
-//! Effects (each where it applies). Copied effects are the clipboard's one kind (copying them drops
+//! Effects (each where it applies). Copy, Deselect and Delete act on the selected effect and those
+//! selected beside it (see `effect_list`). Copied effects are the clipboard's one kind (copying them drops
 //! copied layers, rows or drawings, and the reverse); pasted ones go right under the tapped effect
 //! (at the end from the header), on this layer or another that takes them. Rasterize Effects draws
 //! a drawing layer with its shown effects at the current frame into a new pixel layer in its place
@@ -126,8 +127,9 @@ impl Editor {
         groups
     }
 
-    /// Runs `action` on the shown layer's effects (the selected effect's for the row's actions).
-    /// Rename is the interface's (it edits the row's name; then [`Editor::rename_effect`]).
+    /// Runs `action` on the shown layer's effects (the selected effect's for the row's actions:
+    /// Copy, Deselect and Delete take the effects selected beside it along). Rename is the
+    /// interface's (it edits the row's name; then [`Editor::rename_effect`]).
     pub fn effect_action(&mut self, row: bool, action: EffectAction) -> bool {
         match action {
             EffectAction::Rename => false,
@@ -138,10 +140,7 @@ impl Editor {
                 self.select_effect(None);
                 had
             }
-            EffectAction::Delete => match self.effect_pick {
-                Some(id) => self.delete_effect(row, id),
-                None => false,
-            },
+            EffectAction::Delete => self.delete_chosen_effects(row),
             EffectAction::RasterizeEffects => self.rasterize_effects(),
         }
     }
@@ -162,12 +161,16 @@ impl Editor {
         })
     }
 
+    /// Copy: the selected effect and those selected beside it, in the list's order.
     fn copy_effect(&mut self, row: bool) -> bool {
-        let Some(id) = self.effect_pick else { return false };
-        let Some(fx) = self.effect_list(row).and_then(|l| l.iter().find(|x| x.id == id)).cloned() else {
+        let chosen = self.chosen_effects(row);
+        let copied: Vec<Effect> = self
+            .effect_list(row)
+            .map_or_else(Vec::new, |l| l.iter().filter(|x| chosen.contains(&x.id)).cloned().collect());
+        if copied.is_empty() {
             return false;
-        };
-        self.put_on_clipboard(Copied::Effects(vec![fx]));
+        }
+        self.put_on_clipboard(Copied::Effects(copied));
         true
     }
 

@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::colour::Rgba;
 use crate::easing::EaseKind;
+use crate::effects::EffectCache;
 use crate::export::render;
 use crate::geom::{Affine, IRect, Vec2};
 use crate::keyframes::{KeyValue, Keyframes};
@@ -408,6 +409,11 @@ pub struct SymbolPictures {
     /// (none: a third of [`FRAMES_MOST`]).
     processor_most: Option<u64>,
     ahead_most: Option<u64>,
+    /// Each clip's effects' pictures as the frame of it laid out or drawn last left them, by the
+    /// clip's id: a layer, group or row whose effects work on what they worked on then shows the
+    /// picture kept rather than one made again (see [`SymbolPictures::effects_of`]). Kept while a
+    /// frame of the clip is kept.
+    effects: HashMap<Id, EffectCache>,
 }
 
 /// A clip's frame laid out for a holder's canvas: the clip's id, the frame and the canvas.
@@ -646,6 +652,12 @@ impl SymbolPictures {
             }
             self.laid_bytes += bytes;
         }
+        // (its clips' effects' pictures are of the frames it drew last: those coming next follow)
+        for (clip, fx) in from.effects {
+            if !self.fresh_for.contains(&clip) {
+                self.effects.insert(clip, fx);
+            }
+        }
         self.frames_peak = self.frames_peak.max(self.frames_bytes);
     }
 
@@ -676,6 +688,7 @@ impl SymbolPictures {
         self.frames_bytes = self.frames.values().map(|k| k.pixels.painted_bytes()).sum();
         self.laid.retain(|(c, _, _), _| !gone.contains(c));
         self.laid_bytes = self.laid.values().map(|k| k.nested.as_ref().map_or(0, |n| n.made)).sum();
+        self.effects.retain(|c, _| !gone.contains(c));
         self.shown.retain(|_, (c, _, _)| !gone.contains(c));
         self.ready.clear();
         self.drawn.clear();
@@ -709,10 +722,39 @@ impl SymbolPictures {
         self.frames_bytes = 0;
         self.laid.clear();
         self.laid_bytes = 0;
+        self.effects.clear();
         self.shown.clear();
         self.ready.clear();
         self.drawn.clear();
         self.owed.clear();
+    }
+
+    /// Clip `clip`'s effects' pictures as its frame laid out or drawn last left them (none yet:
+    /// an empty cache), taken out to be brought up to date for another of its frames and put back
+    /// (see [`SymbolPictures::keep_effects`]). They are told apart by what they were made from,
+    /// so one kept is the picture a cache starting empty would make.
+    fn effects_of(&mut self, clip: Id) -> EffectCache {
+        self.effects.remove(&clip).unwrap_or_else(|| EffectCache::with_budget(0))
+    }
+
+    /// Keeps clip `clip`'s effects' pictures `fx` for its next frame laid out or drawn: what its
+    /// last frame shows alone (none for frames out of sight: `fx` keeps none), without the pictures
+    /// drawn at the quality's full size (large, and copied with these). Nothing for a clip without
+    /// effects.
+    fn keep_effects(&mut self, clip: Id, mut fx: EffectCache) {
+        fx.let_full_go();
+        if !fx.is_empty() {
+            self.effects.insert(clip, fx);
+        }
+    }
+
+    /// Before a pass makes pictures: the effects' pictures of clips none of whose frames is kept
+    /// are let go of.
+    fn trim_effects(&mut self) {
+        if !self.effects.is_empty() {
+            let kept = self.kept_clips();
+            self.effects.retain(|clip, _| kept.contains(clip));
+        }
     }
 
     /// How many clip frames are kept laid out, and the bytes of the pictures they made themselves.
@@ -798,6 +840,7 @@ impl SymbolPictures {
         let old = SymbolPictures {
             frames: std::mem::replace(&mut self.frames, made.frames),
             laid: std::mem::replace(&mut self.laid, made.laid),
+            effects: std::mem::replace(&mut self.effects, made.effects),
             ready: std::mem::replace(&mut self.ready, made.ready),
             drawn: std::mem::replace(&mut self.drawn, if layers_drawn { made.drawn } else { HashMap::new() }),
             ..SymbolPictures::default()
@@ -1450,9 +1493,12 @@ fn laid_frame(
     show_in(symbols, &mut clip, frame, canvas, pictures, chain);
     chain.pop();
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-    let mut fx = crate::effects::EffectCache::default();
+    // its effects' pictures: those its frame laid out last made kept where nothing changed
+    let mut fx = pictures.effects_of(s.clip.id);
     fx.update(&clip, frame, cap, &pictures.ids);
-    let (paper, items, made) = render::nested_layout(&clip, &fx, frame, canvas, w, h)?;
+    let layout = render::nested_layout(&clip, &fx, frame, canvas, w, h);
+    pictures.keep_effects(s.clip.id, fx);
+    let (paper, items, made) = layout?;
     // (what lies past the holder's canvas shows past it, as far as its pictures reach there)
     let reach = crate::raster::reach_of(holder.0.max(1), holder.1.max(1));
     let size = (w.min(reach.x1.max(1) as u32), h.min(reach.y1.max(1) as u32));
@@ -1591,7 +1637,9 @@ fn clip_frame(
     let pending = pictures.pending;
     pictures.pending |= was;
     let cap = crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY);
-    let r = render::frame_picture(&clip, &pictures.ids, frame, canvas, w, h, cap);
+    let mut fx = pictures.effects_of(s.clip.id);
+    let r = render::frame_picture_with(&clip, &mut fx, &pictures.ids, frame, canvas, w, h, cap);
+    pictures.keep_effects(s.clip.id, fx);
     if pending {
         return r;
     }
@@ -1785,6 +1833,7 @@ impl Project {
         if !pictures.only_kept {
             pictures.trim_frames();
             pictures.trim_layouts();
+            pictures.trim_effects();
             pictures.pass += 1;
             pictures.ready.clear();
             pictures.drawn.clear();
@@ -2696,6 +2745,81 @@ mod tests {
         again.show_symbols(0, None, 1, &mut more);
         let m = again.scenes[0].layers[0].drawings[0].layers[0].symbol.as_ref().and_then(|u| u.nested.clone());
         assert!(m.is_some_and(|m| Arc::ptr_eq(&m, &n)));
+    }
+
+    /// A project whose scene shows a clip of three frames: a layer held under an Adjustments
+    /// effect, and a row drawn anew on each frame. The clip's id and the held layer's.
+    fn held_under_an_effect() -> (Project, Id, Id) {
+        let mut p = Project::new("fx", 96, 96, 24);
+        let mut held = p.new_animation_layer("Held");
+        let mut d = p.new_drawing(1, 3);
+        d.layers[0].pixels = Raster::new(96, 96);
+        d.layers[0].pixels.paste(8, 8, 40, 40, &[200, 40, 10, 255].repeat(1600));
+        let mut turned = crate::effects::Effect::new(p.new_id(), crate::effects::ADJUSTMENTS);
+        turned.kind =
+            crate::effects::EffectKind::Adjustments { hue: 0.3, saturation: 0.0, brightness: 0.0, contrast: 0.0 };
+        d.layers[0].effects.push(turned);
+        let layer = d.layers[0].id;
+        held.drawings = vec![d];
+        let mut moving = p.new_animation_layer("Moving");
+        moving.drawings = (1..=3u32)
+            .map(|f| {
+                let mut d = p.new_drawing(f, 1);
+                d.layers[0].pixels = Raster::new(96, 96);
+                d.layers[0].pixels.paste(50 + f as i32 * 8, 60, 6, 6, &[0, 90, 200, 255].repeat(36));
+                d
+            })
+            .collect();
+        let clip = p.new_symbol("Clip", (96, 96), 24, vec![moving, held]);
+        let shown = p.new_symbol_layer("Shown", clip, Vec2::ZERO);
+        p.scenes[0].layers[0].drawings[0].length = 3;
+        p.scenes[0].layers[0].drawings[0].layers = vec![shown];
+        (p, clip, layer)
+    }
+
+    /// A clip's effects' pictures are kept from one of its frames to the next, laid out for the
+    /// GPU or drawn on the processor: a layer held under an effect while another row changes is
+    /// given the picture made for the first frame (made once, the same tiles), which is the
+    /// picture pictures starting empty make; they go with the clip's frames.
+    #[test]
+    fn a_clips_effects_pictures_are_made_once_while_what_they_work_on_stays() {
+        let (p, clip, _) = held_under_an_effect();
+        // (a laid-out frame's pictures, back to front: the held layer's under its effect first)
+        let laid =
+            |n: &Nested| n.items.iter().flat_map(|i| i.leaves()).map(|part| part.pixels.clone()).collect::<Vec<_>>();
+        for gpu in [true, false] {
+            let mut pictures = SymbolPictures { gpu, ..SymbolPictures::of(&p.file) };
+            let mut first: Option<Vec<u8>> = None;
+            for f in 1..=3 {
+                let mut q = p.clone();
+                q.show_symbols(0, None, f, &mut pictures);
+                let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+                let mut fresh = p.clone();
+                fresh.show_symbols(0, None, f, &mut SymbolPictures { gpu, ..SymbolPictures::of(&p.file) });
+                let want = &fresh.scenes[0].layers[0].drawings[0].layers[0];
+                // what shows: as pictures starting empty show it
+                assert_eq!(l.pixels.read_rect(l.pixels.bounds()), want.pixels.read_rect(want.pixels.bounds()), "{f}");
+                if gpu {
+                    let (n, m) = (l.symbol.as_ref().unwrap().nested.clone().unwrap(), want.symbol.as_ref().unwrap());
+                    let (kept, made) = (laid(&n), laid(m.nested.as_ref().unwrap()));
+                    assert_eq!(kept.len(), 2);
+                    for (a, b) in kept.iter().zip(&made) {
+                        assert_eq!(a.read_rect(a.bounds()), b.read_rect(b.bounds()), "frame {f}");
+                    }
+                    // the held layer's picture under its effect: the one the first frame made
+                    let held = kept[0].read_rect(kept[0].bounds());
+                    assert_ne!(
+                        held,
+                        p.symbols[0].clip.layers[1].drawings[0].layers[0].pixels.read_rect(kept[0].bounds())
+                    );
+                    assert_eq!(first.get_or_insert(held.clone()), &held);
+                }
+                assert_eq!(pictures.effects.get(&clip).map(EffectCache::made), Some(1), "gpu {gpu}, frame {f}");
+            }
+            // the clip changed: its effects' pictures go with its frames
+            pictures.forget_clips(&HashSet::from([clip]));
+            assert!(pictures.effects.is_empty());
+        }
     }
 
     /// Frames drawn ahead taken in within their budget (half the processor's): past it those

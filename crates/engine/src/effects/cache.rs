@@ -289,6 +289,23 @@ impl EffectCache {
         self.kept_bytes
     }
 
+    /// Whether it holds no picture at all (nothing it was brought up to date for has effects).
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.kept.is_empty() && self.full.is_empty()
+    }
+
+    /// Lets go of the pictures drawn at the quality's full size (each can be large): drawn again
+    /// when their effects next change. The pictures the effects made stay.
+    pub fn let_full_go(&mut self) {
+        self.full.clear();
+    }
+
+    /// How many pictures effects made so far.
+    #[cfg(test)]
+    pub(crate) fn made(&self) -> usize {
+        self.made
+    }
+
     /// Puts the pictures shown aside for while effects aren't shown: none is shown (the layers show
     /// as they are), each kept as if out of sight (within the budget, as [`EffectCache::update`]
     /// keeps them), so a scene played again once effects show finds what it made before.

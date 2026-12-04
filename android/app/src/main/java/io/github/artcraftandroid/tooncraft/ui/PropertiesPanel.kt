@@ -526,35 +526,47 @@ private fun BoneHierarchyPage(s: Session, vm: CanvasViewModel, left: Float, top:
     val rowTop = { i: Int -> drag.top(view, i, i * z.panelRow) }
     val latestTops by rememberUpdatedState(List(rows.size) { rowTop(it) })
     val latestRows by rememberUpdatedState(rows)
+    // the bones scroll up and down once they don't fit: a press moved up or down before the hold
+    // lifts its row
+    val listVisible = (height - head).coerceAtLeast(0f)
+    var listScroll by remember { mutableFloatStateOf(0f) }
+    val ls = scrollWithin(listScroll, rows.size * z.panelRow, listVisible)
+    val latestLs by rememberUpdatedState(ls)
+    val latestSpan by rememberUpdatedState(rows.size * z.panelRow to listVisible)
+    val scrollList = { d: Float -> listScroll = scrollWithin(latestLs + d, latestSpan.first, latestSpan.second) }
     Box(
-        Modifier.offset(left.dp, listTop.dp).size(width.dp, (height - head).coerceAtLeast(0f).dp).pointerInput(Unit) {
+        Modifier.offset(left.dp, listTop.dp).size(width.dp, listVisible.dp).pointerInput(Unit) {
             listGestures(
                 s,
                 drag,
                 width,
-                visible = { height - head },
+                visible = { listVisible },
                 pick = { _, y -> latestTops.indexOfFirst { y >= it && y < it + z.panelRow }.takeIf { it >= 0 } },
                 onChange = { vm.changed() },
+                scrolled = { latestLs },
+                onScroll = scrollList,
             ) { i ->
                 latestRows.getOrNull(i)?.let { s.selectHierarchyBone(it.bone) }
                 vm.changed()
             }
         },
     )
-    rows.forEachIndexed { i, r ->
-        val y = listTop + rowTop(i)
-        if (y + z.panelRow > top + height + 0.5f) return@forEachIndexed
-        if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
-        val held = view?.takeIf { it.index.toInt() == i }
-        if (held != null && !held.inPlace) return@forEachIndexed
-        key(r.bone) {
-            MovedRow(left, y, width, z.panelRow, held?.scale ?: 1f, 1f) { BoneRow(r, indentOf(r)) }
+    Window(left, listTop, width, listVisible) {
+        rows.forEachIndexed { i, r ->
+            val y = listTop + rowTop(i) - ls
+            if (y >= listTop + listVisible || y + z.panelRow <= listTop) return@forEachIndexed
+            if (view?.riding?.contains(i.toUInt()) == true) return@forEachIndexed
+            val held = view?.takeIf { it.index.toInt() == i }
+            if (held != null && !held.inPlace) return@forEachIndexed
+            key(r.bone) {
+                MovedRow(left, y, width, z.panelRow, held?.scale ?: 1f, 1f) { BoneRow(r, indentOf(r)) }
+            }
         }
     }
     view?.preview?.let { p ->
         val r = rows.getOrNull(view.index.toInt()) ?: return@let
         val k = (p.width / width).coerceIn(0.001f, 1f)
-        MovedRow(left + p.x - width / 2f, listTop + p.y - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r)) }
+        MovedRow(left + p.x - width / 2f, listTop + p.y - ls - p.height / k / 2f, width, p.height / k, k, p.alpha) { BoneRow(r, indentOf(r)) }
     }
 }
 
@@ -619,11 +631,20 @@ private fun BoneBindingsPage(s: Session, vm: CanvasViewModel, left: Float, top: 
     }
     val listTop = titleBottom + 12f + 24f + 16f
     val deepest = page.rows.maxOfOrNull { it.depth } ?: 0u
-    page.rows.forEachIndexed { i, r ->
-        val y = listTop + i * z.panelRow
-        if (y + z.panelRow > top + height + 0.5f) return@forEachIndexed
-        key(r.id) {
-            At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+    // the layers scroll up and down (with a glide) once they don't fit
+    val visible = (top + height - listTop).coerceAtLeast(0f)
+    val content = page.rows.size * z.panelRow
+    var scroll by remember { mutableFloatStateOf(0f) }
+    val shown = scrollWithin(scroll, content, visible)
+    val latestShown by rememberUpdatedState(shown)
+    val latestSpan by rememberUpdatedState(content to visible)
+    Window(left, listTop, width, visible, onScroll = { d -> scroll = scrollWithin(latestShown + d, latestSpan.first, latestSpan.second) }, canScroll = content > visible) {
+        page.rows.forEachIndexed { i, r ->
+            val y = listTop + i * z.panelRow - shown
+            if (y >= listTop + visible || y + z.panelRow <= listTop) return@forEachIndexed
+            key(r.id) {
+                At(left, y, width, z.panelRow) { BindingRow(s, vm, r, listIndent(r.depth, deepest, width)) }
+            }
         }
     }
 }

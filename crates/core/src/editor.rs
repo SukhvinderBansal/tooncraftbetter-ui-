@@ -5105,7 +5105,8 @@ impl Editor {
         self.take_kept_key_picks(&state.key_rows, &state.key_picks);
         // the selected path layer's selected points as the file keeps them
         self.take_kept_points(&state.selected_points);
-        self.flip = (false, false);
+        // the flips are settings, not the project's: the next project shows flipped as this one
+        // did (a drawing made upright on a flipped canvas comes back upright)
         self.ge = guides::GuideEdit::default();
         self.fit();
         self.changed();
@@ -6410,6 +6411,18 @@ mod tests {
         e.flip_canvas(true);
         assert!((e.view().to_screen().apply(Vec2::new(0.0, 50.0)).x - before.x).abs() < 1e-3);
         assert_eq!(e.flipped(), (false, false));
+    }
+
+    #[test]
+    fn a_flip_stays_on_for_the_project_opened_next() {
+        let mut e = editor();
+        e.flip_canvas(false);
+        let (project, state) = (e.project.clone(), e.edit_state());
+        e.open(project, &state);
+        assert_eq!(e.flipped(), (false, true));
+        // the canvas's top edge still shows below its bottom edge
+        let v = e.view().to_screen();
+        assert!(v.apply(Vec2::new(0.0, 0.0)).y > v.apply(Vec2::new(0.0, 100.0)).y + 50.0);
     }
 
     #[test]

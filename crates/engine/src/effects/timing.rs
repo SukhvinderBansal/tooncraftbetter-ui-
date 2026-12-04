@@ -6,7 +6,6 @@
 //! time of each picture it makes ([`timed`]) and keeps the times under the picture's owner. A chain
 //! run with nobody watching (an export's, a symbol's) keeps nothing.
 
-use std::cell::RefCell;
 use std::time::Duration;
 
 use super::{EffectKind, default_name};
@@ -58,10 +57,19 @@ pub const TIMES_MOST: usize = 64;
 /// The longest owner's name kept, characters.
 pub const NAME_MOST: usize = 40;
 
-thread_local! {
-    /// The times told on this thread while [`timed`] watches.
-    static WATCHED: RefCell<Option<Vec<(&'static str, Duration)>>> = const { RefCell::new(None) };
+// (const already: the lint misreads the Android target's thread locals)
+#[allow(clippy::missing_const_for_thread_local)]
+mod per_thread {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    thread_local! {
+        /// The times told on this thread while [`super::timed`] watches.
+        pub(super) static WATCHED: RefCell<Option<Vec<(&'static str, Duration)>>> = const { RefCell::new(None) };
+    }
 }
+
+use per_thread::WATCHED;
 
 /// An effect of `kind` ran on this thread in `took`: kept while [`timed`] watches.
 pub(crate) fn record(kind: &EffectKind, took: Duration) {

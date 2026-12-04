@@ -182,7 +182,12 @@ mod tests {
         let t0 = base + ms(1_000);
         let mut calls = Calls::new();
         // too quick to keep, whatever it was
-        calls.add("jane.quick", || unreachable!(), t0, Duration::from_micros(300));
+        calls.add(
+            "jane.quick",
+            || panic!("a call too quick to keep is never asked what it was"),
+            t0,
+            Duration::from_micros(300),
+        );
         calls.add("jane.timer", || "timer".into(), t0, ms(20));
         calls.add("jane.timer", || "timer".into(), t0 + ms(30), ms(10));
         calls.add("bob.sync", || "event frame changed".into(), t0 + ms(35), ms(40));

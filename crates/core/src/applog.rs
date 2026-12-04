@@ -17,9 +17,11 @@
 //!
 //! What happens often goes in as notes, each kind bounded (see [`notes`]): each stroke and odd
 //! input from the pointers ([`input`]), what the interface opens and closes and its slow frames
-//! ([`interface`]).
+//! ([`interface`]). A slow frame's line names the effects it made and the plugin calls that ran
+//! meanwhile, with their times ([`frame_costs`]).
 
 pub mod device;
+pub(crate) mod frame_costs;
 pub(crate) mod gpu_memory;
 pub(crate) mod input;
 pub(crate) mod interface;

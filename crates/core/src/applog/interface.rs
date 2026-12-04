@@ -15,6 +15,9 @@ pub(crate) const INTERFACE: Limit = Limit { first: 100, every: Duration::from_se
 /// Slow frames of the interface's: the first ten, then one each half minute (three saved up).
 pub(crate) const SLOW_FRAMES: Limit = Limit { first: 10, every: Duration::from_secs(30), saved: 3 };
 
+/// How long after an interface frame ends it may be told, at most, ms (the system tells it after).
+const TOLD_AFTER_MS: u64 = 100;
+
 const KIND: &str = "interface";
 const SLOW: &str = "slow interface frame";
 
@@ -133,7 +136,15 @@ impl Session {
         let open = self.shared.shown.lock().list();
         // (never waiting on the session: what a slow frame shows is told only if it is free)
         let canvas = self.shared.state.try_lock().map(|st| CanvasAbout::of(&st.editor).to_string());
-        note_with(log::Level::Warn, SLOW, SLOW_FRAMES, &slow_line(ms, &parts, &open, canvas.as_deref()));
+        let mut line = slow_line(ms, &parts, &open, canvas.as_deref());
+        // the plugins' calls while it was drawn (it is told a little after it ends)
+        let now = std::time::Instant::now();
+        let from = now.checked_sub(Duration::from_millis(ms.saturating_add(TOLD_AFTER_MS))).unwrap_or(now);
+        if let Some(calls) = super::frame_costs::calls_during(from, now) {
+            line.push_str("; ");
+            line.push_str(&calls);
+        }
+        note_with(log::Level::Warn, SLOW, SLOW_FRAMES, &line);
     }
 }
 

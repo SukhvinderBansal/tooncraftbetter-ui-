@@ -1588,6 +1588,8 @@ pub(crate) struct Gathered {
     /// the session let go (see [`gather_away`]).
     pub(crate) took: std::time::Duration,
     pub(crate) worked: std::time::Duration,
+    /// What each effect it made took (for a slow frame's line).
+    effects: Vec<tooncraft_engine::effects::EffectTime>,
     /// Which open of a project it shows (see [`State::opens`]).
     opens: u64,
     /// What it shows, for a slow frame's line in the log.
@@ -1800,6 +1802,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         grid,
         took: started.elapsed(),
         worked: std::time::Duration::ZERO,
+        effects: st.editor.take_effect_times(),
         opens: st.opens,
         about: applog::interface::CanvasAbout::of(&st.editor),
     };
@@ -1875,15 +1878,16 @@ impl SlowFrames {
         g: &Gathered,
     ) -> Option<String> {
         let worked = g.worked;
-        if held + worked + drawn < SLOW_FRAME {
+        let total = held + worked + drawn;
+        if total < SLOW_FRAME {
             return None;
         }
         self.seen += 1;
-        Some(format!(
+        let mut line = format!(
             "slow frame ({} so far): {} ms, {} ms of it holding the session to gather it, {} ms making its pictures \
              away from it, {} ms sending and drawing; {} pictures on a {}×{} canvas; {}",
             self.seen,
-            (held + worked + drawn).as_millis(),
+            total.as_millis(),
             held.as_millis(),
             worked.as_millis(),
             drawn.as_millis(),
@@ -1891,7 +1895,18 @@ impl SlowFrames {
             g.canvas.0,
             g.canvas.1,
             g.about
-        ))
+        );
+        // what its time went on: the effects it made, the plugins' calls while it was drawn
+        if let Some(effects) = applog::frame_costs::effects_said(&g.effects) {
+            line.push_str("; ");
+            line.push_str(&effects);
+        }
+        let now = Instant::now();
+        if let Some(calls) = applog::frame_costs::calls_during(now.checked_sub(total).unwrap_or(now), now) {
+            line.push_str("; ");
+            line.push_str(&calls);
+        }
+        Some(line)
     }
 }
 

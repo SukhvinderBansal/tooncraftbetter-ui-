@@ -5476,6 +5476,12 @@ impl Editor {
         this.frame_layers()
     }
 
+    /// What each effect run since the last ask took, with what it ran on (for the log's slow
+    /// frames).
+    pub(crate) fn take_effect_times(&mut self) -> Vec<tooncraft_engine::effects::EffectTime> {
+        self.effects.take_times()
+    }
+
     /// The memory the effects' pictures kept for frames out of sight hold, and their budget.
     #[cfg(test)]
     pub(crate) fn effects_kept(&self) -> (u64, u64) {

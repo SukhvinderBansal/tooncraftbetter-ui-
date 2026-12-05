@@ -26,6 +26,7 @@ mod bone_api;
 mod brush_api;
 pub mod brush_editor;
 pub mod brushes;
+pub mod canvas_trouble;
 mod choice_api;
 pub mod chrome;
 mod clips_api;
@@ -960,9 +961,16 @@ impl MemoryFacts {
     }
 
     /// The most bytes the shown clip's symbol frames take on the GPU at once (see
-    /// `tooncraft_gpu::frames_budget_for`).
+    /// `tooncraft_gpu::frames_budget_for`): half on a device short of memory.
     fn gpu_frames_budget(&self) -> u64 {
-        tooncraft_gpu::frames_budget_for(self.gpu_total())
+        let budget = tooncraft_gpu::frames_budget_for(self.gpu_total());
+        if tooncraft_gpu::short_of_memory(self.gpu_total(), self.available) { budget / 2 } else { budget }
+    }
+
+    /// The render thread's budgets on the GPU (see `tooncraft_gpu::budgets_for`).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn gpu_budgets(&self) -> tooncraft_gpu::Budgets {
+        tooncraft_gpu::budgets_for(self.gpu_total(), self.available)
     }
 
     /// The most bytes of symbol frames drawn on the processor kept at once (see
@@ -1116,6 +1124,11 @@ pub(crate) struct State {
     pub(crate) transform_probe: Option<(usize, usize, tooncraft_engine::transform::Transform)>,
     /// Saves failing, to tell the user once.
     pub(crate) save_watch: SaveWatch,
+    /// No GPU device made for the canvas, to tell the user once (Android).
+    pub(crate) canvas_watch: canvas_trouble::CanvasWatch,
+    /// How often the system has said it is short of memory: the render thread lets go of what the
+    /// GPU keeps only to draw quicker each time it changes (Android).
+    pub(crate) gpu_trims: u64,
     /// The interface's factor as last worked out (Automatic's, for the size keys to step from).
     pub(crate) interface_factor: f32,
     /// The plugins, told what changes and offered keys the app's own don't use.
@@ -2037,6 +2050,8 @@ impl Session {
             guides: quick_guides::Guides::default(),
             transform_probe: None,
             save_watch: SaveWatch::default(),
+            canvas_watch: canvas_trouble::CanvasWatch::default(),
+            gpu_trims: 0,
             interface_factor: 1.0,
             plugins: None,
         };
@@ -2085,8 +2100,11 @@ impl Session {
     pub fn trim_memory(&self, level: u32) -> u64 {
         let freed = self.with(|st| {
             st.editor.trim_caches();
+            // (the render thread lets go of the GPU's own as it wakes)
+            st.gpu_trims += 1;
             st.media.deck.let_go_of_pictures()
         });
+        self.shared.wake.notify_all();
         // the project's pictures not on the screen: unpacked again when next wanted
         let pictures = tooncraft_engine::unpack::let_go_unused();
         log::warn!(
@@ -3334,6 +3352,13 @@ impl Session {
     /// since a save last worked (none after, until one works and another fails). Ask after a save.
     pub fn save_trouble(&self) -> Option<SaveTrouble> {
         self.shared.state.lock().save_watch.take()
+    }
+
+    /// What to tell the user when no GPU device can be made to draw the canvas, either way: once
+    /// a few tries in a row made none (none after, until one is made and they fail again). Ask as
+    /// the editor shows.
+    pub fn canvas_trouble(&self) -> Option<canvas_trouble::CanvasTrouble> {
+        self.shared.state.lock().canvas_watch.take()
     }
 
     /// The file the open project saves to, if it came from one.

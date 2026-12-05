@@ -380,15 +380,29 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Tells the library once the opened project's first frame has been drawn: the next run may open it again. */
+    /**
+     * Tells the library once the opened project's first frame has been drawn: the next run may open it again.
+     * Meanwhile, a canvas no GPU device can be made for is told.
+     */
     private fun settleWhenShown() {
         val look = object : Runnable {
             override fun run() {
                 if (showingProjects || opening) return
+                lookForCanvasTrouble()
                 if (session.projectShown()) library.settled() else main.postDelayed(this, 200)
             }
         }
         main.postDelayed(look, 200)
+    }
+
+    /** No GPU device could be made to draw the canvas: what the core says to tell, once a run of failures. */
+    var canvasTrouble by mutableStateOf<io.github.artcraftandroid.tooncraft.core.CanvasTrouble?>(null)
+
+    /** Takes what the core has to tell of a canvas it can't draw, if anything (the main thread). */
+    fun lookForCanvasTrouble() {
+        val told = session.canvasTrouble() ?: return
+        canvasTrouble = told
+        changed()
     }
 
     /** Back to the projects screen, once the project is saved and let go of. */

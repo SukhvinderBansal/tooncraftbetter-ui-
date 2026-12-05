@@ -256,11 +256,16 @@ impl EffectPasses {
     pub(crate) fn begin(&mut self, renders: u64) {
         self.next = 0;
         if self.used + KEPT_RENDERS < renders {
-            self.scratch = None;
-            self.spans = None;
-            self.full = None;
-            self.work = [None, None];
+            self.let_go();
         }
+    }
+
+    /// Lets go of the shared textures (made again when next wanted).
+    pub(crate) fn let_go(&mut self) {
+        self.scratch = None;
+        self.spans = None;
+        self.full = None;
+        self.work = [None, None];
     }
 
     /// The bytes the shared textures take.

@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use tooncraft_engine::brush::BlendMode;
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::{Raster, TILE, TILE_BYTES, Tile, next_version};
-use tooncraft_gpu::{Frame, FrameLayer, Gpu, LAYER_BUDGET, Renderer, TextureBytes, UNMOVED, wgpu};
+use tooncraft_gpu::{
+    Budgets, COMPOSITE_BUDGET, Frame, FrameLayer, Gpu, LAYER_BUDGET, Renderer, TextureBytes, UNMOVED, budgets_for, wgpu,
+};
 
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
@@ -204,6 +206,144 @@ fn thirty_layers(side: u32, budget: u64) {
             assert_eq!(within.writes as u64, 1 + resent * rows);
         }
     }
+}
+
+/// Vulkan off (OpenGL ES alone, as on a device without Vulkan, where the canvas falls back to it):
+/// a device is made and draws the canvas as the usual way's does, within a level. Skipped where
+/// there is no OpenGL: wgpu is built with it for Android alone (run on a device).
+#[test]
+fn with_vulkan_off_opengl_es_draws_the_canvas_the_same() {
+    let Some(gpu) = gpu() else { return };
+    let gl = match Gpu::headless_on(wgpu::Backends::GL) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipped: no OpenGL ({e})");
+            return;
+        }
+    };
+    gl.device.on_uncaptured_error(Arc::new(|e| panic!("GPU error on OpenGL ES: {e}")));
+    assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
+    let layers: Vec<Raster> = (0..3).map(|k| whole(256, k)).collect();
+    let usual = draw(&gpu, &mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
+    let on_gl = draw(&gl, &mut Renderer::new(&gl.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
+    println!(
+        "{:?} and {:?}: {} bytes each",
+        gpu.adapter.get_info().backend,
+        gl.adapter.get_info().backend,
+        usual.canvas.len()
+    );
+    assert_eq!(usual.canvas.len(), on_gl.canvas.len());
+    let most = usual.canvas.iter().zip(&on_gl.canvas).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(most <= 1, "the composites differ by {most} levels");
+    assert!(on_gl.canvas.iter().any(|&b| b != 255), "nothing drawn on OpenGL ES");
+}
+
+/// The 2765 MB tablet whose GPU device was lost at 343 MB free, its composite then 323 MB.
+const TABLET: u64 = 2765 * MB;
+
+/// A 1024² canvas a quarter its size in a 256² screen.
+const QUARTER: [f32; 6] = [0.25, 0.0, 0.0, 0.25, 0.0, 0.0];
+
+/// `layers` (`side`², the first laid in Multiply, each placed by `placed`) drawn into a `screen`
+/// the canvas shows in as `view` maps it: the textures' bytes after.
+fn draw_into(
+    gpu: &Gpu,
+    r: &mut Renderer,
+    (side, layers, revision): (u32, &[Raster], u64),
+    placed: [f32; 6],
+    screen: (u32, u32),
+    view: [f32; 6],
+) -> TextureBytes {
+    let out = target(gpu, screen.0, screen.1);
+    let target_view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut f = frame(side, layers, revision);
+    for item in &mut f.layers {
+        if let Layered::One(l) = item {
+            l.transform = placed;
+        }
+    }
+    if let Some(Layered::One(l)) = f.layers.first_mut() {
+        l.blend = BlendMode::Multiply;
+    }
+    let cmds = r.render(&gpu.device, &gpu.queue, &f, &target_view, screen, view, [0.0, 0.0, 0.0, 1.0]);
+    gpu.queue.submit([cmds]);
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    r.texture_bytes()
+}
+
+/// A 2048² canvas zoomed out to an eighth in the middle of a 1280 × 800 screen, its layers scaled
+/// up three times round its middle (the composite reaching a page past each edge): within 768 MB
+/// (as before, on any device) it took about what the tablet's did; within the tablet's budgets now
+/// a twelfth of its memory, and short of memory half that.
+#[test]
+fn a_zoomed_out_composite_keeps_within_a_small_device_s_budget() {
+    let Some(gpu) = gpu() else { return };
+    let side = 2048;
+    let layers: Vec<Raster> = (0..2).map(|k| whole(side, k)).collect();
+    let roomy = budgets_for(Some(TABLET), Some(1152 * MB));
+    let short = budgets_for(Some(TABLET), Some(343 * MB));
+    let before = Budgets { composite: COMPOSITE_BUDGET, ..roomy };
+    let mut took = Vec::new();
+    for (name, b) in [("before", before), ("now", roomy), ("short of memory", short)] {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.set_budgets(b);
+        let placed = [3.0, 0.0, 0.0, 3.0, -2048.0, -2048.0];
+        let bytes =
+            draw_into(&gpu, &mut r, (side, &layers, 1), placed, (1280, 800), [0.125, 0.0, 0.0, 0.125, 384.0, 272.0]);
+        println!(
+            "{name}: the composite {} MB within {} MB (the layers {} MB)",
+            bytes.composite / MB,
+            b.composite / MB,
+            bytes.layers / MB
+        );
+        assert!(bytes.composite <= b.composite, "{name}: {} MB", bytes.composite / MB);
+        took.push(bytes.composite);
+        drop(r);
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(took[0] > 2 * took[2] && took[0] > took[1] && took[1] >= took[2], "{took:?}");
+    assert!(took[2] <= 128 * MB);
+}
+
+/// Short of memory, a renderer lets go of all but what its last frame drew (the pictures it no
+/// longer shows, the copy under a blend mode), and draws the same after; within the budgets of a
+/// device short of memory it keeps no picture it doesn't show to begin with.
+#[test]
+fn short_of_memory_a_renderer_keeps_only_what_its_frame_draws() {
+    let Some(gpu) = gpu() else { return };
+    let side = 1024;
+    let layer = u64::from(side) * u64::from(side) * 4;
+    let layers: Vec<Raster> = (0..6).map(|k| whole(side, k)).collect();
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    r.set_budgets(budgets_for(Some(TABLET), Some(1152 * MB)));
+    let all = draw_into(&gpu, &mut r, (side, &layers, 1), UNMOVED, (256, 256), QUARTER);
+    let first = r.read_canvas(&gpu).unwrap();
+    // two shown: the four others kept (they fit what is kept unshown)
+    let two = draw_into(&gpu, &mut r, (side, &layers[..2], 2), UNMOVED, (256, 256), QUARTER);
+    assert_eq!((all.layers, two.layers), (6 * layer, 6 * layer));
+    let freed = r.trim();
+    let trimmed = r.texture_bytes();
+    println!(
+        "kept: {} MB of layers, {} MB of composite before; let go of {} MB: {} MB and {} MB after",
+        two.layers / MB,
+        two.composite / MB,
+        freed / MB,
+        trimmed.layers / MB,
+        trimmed.composite / MB
+    );
+    assert_eq!(trimmed.layers, 2 * layer);
+    // (the copy under the blend mode, the page's size, went too)
+    assert!(trimmed.composite + layer <= two.composite, "{} MB", trimmed.composite / MB);
+    assert_eq!(freed, two.total() - trimmed.total());
+    // the same six again: sent anew, drawn as before
+    draw_into(&gpu, &mut r, (side, &layers, 3), UNMOVED, (256, 256), QUARTER);
+    assert!(r.read_canvas(&gpu).unwrap() == first, "the composite after the trim differs");
+    // short of memory from the start: the four not shown let go of as the frame is drawn
+    let mut short = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    short.set_budgets(budgets_for(Some(TABLET), Some(343 * MB)));
+    draw_into(&gpu, &mut short, (side, &layers, 1), UNMOVED, (256, 256), QUARTER);
+    let two = draw_into(&gpu, &mut short, (side, &layers[..2], 2), UNMOVED, (256, 256), QUARTER);
+    assert_eq!(two.layers, 2 * layer);
 }
 
 /// 30 whole 1024² layers (120 MB of textures) against a 32 MB budget: the same proportion as 30

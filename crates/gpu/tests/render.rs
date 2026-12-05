@@ -636,3 +636,345 @@ fn a_layer_is_sent_a_run_of_changed_tiles_at_a_time() {
     draw(&mut r, &ink, 3);
     assert_eq!(r.writes(), 0);
 }
+
+/// A layer is drawn only over the part of the canvas it can reach (its painted tiles where its
+/// transform puts them): moved by parts of a pixel, turned, scaled up and down and mirrored, it lays
+/// exactly the pixels it laid drawn over all of the canvas (the same picture with a speck far off
+/// painted, whose reach is the whole canvas).
+#[test]
+fn a_layer_drawn_only_where_it_reaches_lays_what_it_laid_drawn_everywhere() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (640, 420);
+    let mut shape = Raster::new(w, h);
+    fill(&mut shape, 300, 200, 340, 230, [200, 40, 10, 255]);
+    fill(&mut shape, 300, 200, 340, 201, [90, 20, 5, 128]);
+    fill(&mut shape, 339, 200, 340, 230, [30, 30, 90, 160]);
+    fill(&mut shape, 310, 210, 312, 212, [0, 0, 0, 0]);
+    let mut specked = shape.clone();
+    fill(&mut specked, 1, 1, 2, 2, [10, 10, 10, 255]);
+    let render = |pixels: &Raster, transform: [f32; 6]| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![Layered::One(FrameLayer {
+                nested: None,
+                id: 1,
+                pixels,
+                opacity: 1.0,
+                tint: None,
+                transform,
+                nearest: false,
+                blend: BlendMode::Normal,
+            })],
+            selection: None,
+            revision: 1,
+        };
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        r.read_canvas(&gpu).unwrap()
+    };
+    // about the shape's middle: turned by `turn`, scaled by `scale` (mirrored when negative across),
+    // then moved by `by`
+    let (cx, cy) = (320.0f32, 215.0f32);
+    for (turn, scale, by) in [
+        (0.0f32, 1.0f32, (13.37f32, 7.61f32)),
+        (0.0, 1.0, (-0.5, 0.25)),
+        (0.52, 1.0, (0.3, -0.7)),
+        (1.3, 3.7, (2.2, 1.9)),
+        (-0.2, 0.3, (40.6, 10.1)),
+        (0.0, -1.6, (0.45, 0.55)),
+        (0.0, 2.5, (0.0, 0.0)),
+    ] {
+        let (sin, cos) = turn.sin_cos();
+        let (a, b, c, d) = (cos * scale, sin * scale, -sin * scale.abs(), cos * scale.abs());
+        let (e, f) = (cx + by.0 - (a * cx + c * cy), cy + by.1 - (b * cx + d * cy));
+        let m = [a, b, c, d, e, f];
+        let near = render(&shape, m);
+        let everywhere = render(&specked, m);
+        // the shape's box where it goes, and a margin
+        let reach = 26.0 * scale.abs() + 8.0;
+        let (mx, my) = (cx + by.0, cy + by.1);
+        let mut shown = 0;
+        for y in (my - reach).max(0.0) as u32..((my + reach) as u32).min(h) {
+            for x in (mx - reach).max(0.0) as u32..((mx + reach) as u32).min(w) {
+                let (p, q) = (at(&near, w, x, y), at(&everywhere, w, x, y));
+                assert_eq!(p, q, "({x}, {y}) turned {turn}, scaled {scale}, moved {by:?}");
+                shown += usize::from(p != [255, 255, 255, 255]);
+            }
+        }
+        assert!(shown > 20, "{shown} pixels of the shape turned {turn}, scaled {scale}, moved {by:?}");
+    }
+}
+
+/// While one layer moves over others, what lies under it is kept as one picture and only it and
+/// what is over it are laid again: every composite is the one a renderer drawing all of it makes,
+/// and far fewer pixels are laid.
+#[test]
+fn a_layer_moving_over_others_lays_only_itself_and_what_is_over_it_as_a_whole_composite_would() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let mut backs = Vec::new();
+    for (i, colour) in [[200, 30, 30, 255], [30, 200, 30, 160], [30, 30, 200, 120]].into_iter().enumerate() {
+        let mut r = Raster::new(w, h);
+        let i = i as u32;
+        // (short of the page's last tiles: moved, their tiles stay on the page and its area as it is)
+        fill(&mut r, 20 * i, 10 * i, w - 70 * i, h - 70 * i, colour);
+        backs.push(r);
+    }
+    let mut dot = Raster::new(w, h);
+    fill(&mut dot, 100, 100, 140, 130, [250, 250, 20, 255]);
+    let mut over = Raster::new(w, h);
+    fill(&mut over, 300, 50, 360, 300, [10, 10, 10, 90]);
+    fn layer(id: u64, pixels: &Raster, transform: [f32; 6]) -> Layered<FrameLayer<'_>> {
+        Layered::One(FrameLayer {
+            nested: None,
+            id,
+            pixels,
+            opacity: 1.0,
+            tint: None,
+            transform,
+            nearest: false,
+            blend: BlendMode::Normal,
+        })
+    }
+    let frame = |moved: usize, k: f32| {
+        let place = |i: usize| if i == moved { [1.0, 0.0, 0.0, 1.0, 7.3 * k, 3.1 * k] } else { IDENTITY };
+        let mut layers: Vec<_> = backs.iter().enumerate().map(|(i, r)| layer(i as u64 + 1, r, place(i))).collect();
+        layers.push(layer(10, &dot, place(3)));
+        layers.push(layer(11, &over, place(4)));
+        Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers,
+            selection: None,
+            revision: (moved * 100) as u64 + k as u64 + 1,
+        }
+    };
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, f: &Frame<'_>| {
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let page = u64::from(w * h);
+    // the dot (fourth of five) moving, then the second of the backs
+    for moved in [3, 1] {
+        for k in 0..6 {
+            let f = frame(moved, k as f32);
+            let (px, laid) = draw(&mut kept, &f);
+            let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f);
+            assert!(px == whole, "moving layer {moved}, step {k}: the composite differs from a whole one");
+            // a whole composite lays the paper and the first back over all of the page, the others
+            // over their parts
+            assert!(all >= 3 * page, "{all}");
+            if k >= 2 {
+                // the dot and what is over it alone (the picture under it copied, not laid)
+                let most = if moved == 3 { page } else { 3 * page };
+                assert!(laid <= most, "moving layer {moved}, step {k}: {laid} pixels laid, {all} drawing all of it");
+            }
+        }
+    }
+}
+
+/// A picture shown where `transform` puts it, as it is.
+fn placed(id: u64, pixels: &Raster, transform: [f32; 6]) -> FrameLayer<'_> {
+    FrameLayer {
+        nested: None,
+        id,
+        pixels,
+        opacity: 1.0,
+        tint: None,
+        transform,
+        nearest: false,
+        blend: BlendMode::Normal,
+    }
+}
+
+/// Layers inside groups, under masks (inverted too), tinted at part strength (as an onion skin's
+/// neighbours are), with a blend mode, moved off the canvas and holding pixels past the canvas are
+/// drawn only where they reach as well: the frame comes out pixel for pixel as with every picture's
+/// far corners touched (nothing painted there: their reach is all of the canvas), laying fewer
+/// pixels.
+#[test]
+fn layers_in_groups_and_under_masks_drawn_only_where_they_reach_lay_what_they_laid_drawn_everywhere() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let block = |x0, y0, x1, y1, px| {
+        let mut r = Raster::new(w, h);
+        fill(&mut r, x0, y0, x1, y1, px);
+        r
+    };
+    let mut past = Raster::new(w, h);
+    past.paste_any(-40, -30, 70, 60, &[40, 90, 160, 200].repeat(70 * 60));
+    let near = [
+        block(60, 50, 130, 110, [220, 40, 20, 255]),
+        block(100, 80, 180, 150, [20, 40, 150, 150]),
+        block(260, 60, 380, 200, [255, 255, 255, 255]),
+        block(240, 40, 400, 220, [30, 160, 60, 230]),
+        block(300, 240, 420, 330, [90, 90, 90, 255]),
+        block(280, 230, 440, 350, [200, 150, 20, 255]),
+        block(40, 240, 140, 330, [10, 10, 10, 255]),
+        block(150, 200, 230, 300, [180, 60, 200, 255]),
+        block(200, 10, 230, 30, [1, 2, 3, 255]),
+        past,
+    ];
+    let everywhere: Vec<Raster> = near
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            fill(&mut r, w - 1, 0, w, 1, [0; 4]);
+            fill(&mut r, 0, h - 1, 1, h, [0; 4]);
+            let b = r.content_tile_bounds();
+            assert!(b.x0 <= 0 && b.y0 <= 0 && b.x1 >= w as i32 && b.y1 >= h as i32, "{b:?}");
+            r
+        })
+        .collect();
+    let render = |p: &[Raster]| {
+        let turned = |t: f32, s: f32, e: f32, f: f32| {
+            let (sin, cos) = t.sin_cos();
+            [cos * s, sin * s, -sin * s, cos * s, e, f]
+        };
+        let by = |e: f32, f: f32| [1.0, 0.0, 0.0, 1.0, e, f];
+        let one = |i: usize, transform| placed(i as u64 + 1, &p[i], transform);
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![
+                Layered::Group {
+                    items: vec![
+                        Layered::One(one(0, turned(0.2, 1.1, 20.3, -30.6))),
+                        Layered::One(one(1, by(-7.5, 3.25))),
+                    ],
+                    opacity: 0.6,
+                    blend: BlendMode::Normal,
+                    tint: None,
+                },
+                Layered::Masked {
+                    base: vec![Layered::One(one(2, turned(-0.3, 0.8, 40.2, 90.4)))],
+                    show_base: false,
+                    inverted: false,
+                    members: vec![Layered::One(one(3, by(12.5, -4.5)))],
+                    blend: BlendMode::Normal,
+                },
+                Layered::Masked {
+                    base: vec![Layered::One(one(4, by(5.5, 2.5)))],
+                    show_base: false,
+                    inverted: true,
+                    members: vec![Layered::One(one(5, turned(0.1, 1.0, 30.0, -40.0)))],
+                    blend: BlendMode::Normal,
+                },
+                Layered::One(FrameLayer { tint: Some([0.9, 0.1, 0.1]), opacity: 0.4, ..one(6, by(9.7, -3.3)) }),
+                Layered::One(FrameLayer { blend: BlendMode::Multiply, ..one(7, turned(0.4, 1.3, -60.0, -20.0)) }),
+                Layered::One(one(8, by(900.0, 0.0))),
+                Layered::One(one(9, by(50.5, 45.5))),
+            ],
+            selection: None,
+            revision: 1,
+        };
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    let (px, laid) = render(&near);
+    let (whole, all) = render(&everywhere);
+    for y in 0..h {
+        for x in 0..w {
+            assert_eq!(at(&px, w, x, y), at(&whole, w, x, y), "({x}, {y})");
+        }
+    }
+    assert!(laid < all, "{laid} pixels laid, {all} with every picture reaching everywhere");
+    // everything shows: the group, both masks' members, the tinted one, the one past the canvas
+    for (x, y) in [(100, 60), (330, 150), (290, 250), (90, 280), (40, 40)] {
+        assert_ne!(at(&px, w, x, y), [255, 255, 255, 255], "({x}, {y})");
+    }
+}
+
+/// The picture kept under a moving layer is made again whenever what it holds changes: a layer
+/// under the moving one painted on, taken back to what it was (an undo), hidden, the paper's colour,
+/// the view showing another part (the composite's area moving) and a target of another size. Every
+/// frame shows as a renderer drawing all of it shows it, and once it is kept fewer pixels are laid.
+#[test]
+fn the_picture_kept_under_a_moving_layer_is_made_again_when_anything_under_it_changes() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let mut backs = Vec::new();
+    for (i, colour) in [[200, 30, 30, 255], [30, 160, 30, 160], [30, 30, 120, 120]].into_iter().enumerate() {
+        let mut r = Raster::new(w, h);
+        let i = i as u32;
+        fill(&mut r, 20 * i, 10 * i, w - 30 * i, h - 5 * i, colour);
+        backs.push(r);
+    }
+    let mut painted = backs[1].clone();
+    fill(&mut painted, 90, 90, 200, 160, [5, 5, 60, 255]);
+    let mut dot = Raster::new(w, h);
+    fill(&mut dot, 100, 100, 140, 130, [250, 250, 20, 255]);
+    let mut over = Raster::new(w, h);
+    fill(&mut over, 120, 50, 360, 300, [10, 10, 10, 90]);
+    let mut far = Raster::new(w, h);
+    fill(&mut far, 20, 100, 80, 160, [0, 200, 200, 255]);
+    let draw = |r: &mut Renderer, f: &Frame<'_>, map: [f32; 6], size: (u32, u32)| {
+        let out = target(&gpu, size.0, size.1);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, size, map, [0.1, 0.1, 0.1, 1.0])]);
+        (read_texture(&gpu, &out, size.0, size.1).unwrap(), r.laid_pixels())
+    };
+    let (white, grey) = ([1.0, 1.0, 1.0], [0.5, 0.5, 0.5]);
+    let (page, wide) = ((w, h), (700, 500));
+    // the view showing the canvas from (300, 40) on: the far layer too, past the page
+    let pan = [1.0, 0.0, 0.0, 1.0, -300.0, -40.0];
+    // (the second back painted on, the first back shown, the paper, the view, the target's size)
+    let states = [
+        (false, true, white, IDENTITY, page),
+        (true, true, white, IDENTITY, page),
+        (false, true, white, IDENTITY, page),
+        (false, false, white, IDENTITY, page),
+        (false, true, grey, IDENTITY, page),
+        (false, true, grey, pan, page),
+        (false, true, grey, IDENTITY, wide),
+        (false, true, grey, IDENTITY, page),
+    ];
+    let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let mut k = 0u64;
+    let mut areas = Vec::new();
+    for (n, (paints, first, paper, map, size)) in states.into_iter().enumerate() {
+        // each state three times, the dot moving on: changed, the picture made, the picture used
+        for again in 0..3 {
+            k += 1;
+            let mut layers = Vec::new();
+            if first {
+                layers.push(Layered::One(placed(1, &backs[0], IDENTITY)));
+            }
+            layers.push(Layered::One(placed(2, if paints { &painted } else { &backs[1] }, IDENTITY)));
+            layers.push(Layered::One(placed(3, &backs[2], IDENTITY)));
+            layers.push(Layered::One(placed(10, &dot, [1.0, 0.0, 0.0, 1.0, 7.3 * k as f32, 3.1 * k as f32])));
+            layers.push(Layered::One(placed(11, &over, IDENTITY)));
+            layers.push(Layered::One(placed(12, &far, [1.0, 0.0, 0.0, 1.0, 640.0, 0.0])));
+            let f = Frame {
+                canvas: (w, h),
+                paper: Some(paper),
+                paper_infinite: false,
+                layers,
+                selection: None,
+                revision: k,
+            };
+            let (px, laid) = draw(&mut kept, &f, map, size);
+            let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f, map, size);
+            assert!(px == whole, "state {n}, frame {again}: it shows other than a whole composite");
+            if again == 2 {
+                assert!(laid < all, "state {n}: {laid} pixels laid with the picture kept, {all} drawing all of it");
+            }
+        }
+        areas.push(kept.read_composite(&gpu).unwrap().0);
+    }
+    // (the view past the page and the larger target moved the composite's area)
+    assert_ne!(areas[5], areas[0], "the area with the view past the page");
+    assert_ne!(areas[6], areas[0], "the area under a larger target");
+}

@@ -3552,6 +3552,8 @@ pub fn core_version() -> String {
 }
 
 #[cfg(test)]
+mod drag_timing_tests;
+#[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
 mod memory_fit_tests;

@@ -47,6 +47,14 @@ impl Device {
         };
         let surface =
             crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
+        // (a GPU whose usual way crashes in its driver isn't tried that way: the device is made
+        // with OpenGL ES next, see canvas_trouble::make_either)
+        if !gl
+            && let Some(info) = Gpu::picked_for(&instance, &surface)
+            && crate::canvas_trouble::usual_way_crashes(info.backend == wgpu::Backend::Vulkan, &info.name)
+        {
+            return Err(format!("{}: {}", info.name, crate::canvas_trouble::USUAL_WAY_CRASHES));
+        }
         let gpu = Gpu::for_surface(instance, &surface)?;
         crate::applog::gpu_start(crate::applog::GpuStart::Made, Some(&gpu));
         // the effects' blurs and large batches of brush stamps on it too

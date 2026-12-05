@@ -13,6 +13,8 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
+use parking_lot::Mutex;
+
 use super::{clock, date};
 
 /// The GPU start record, in the log's folder: "trying", "<backend> made (<GPU>)" or "<backend>
@@ -242,12 +244,20 @@ pub(crate) fn run_before_lines(dir: &Path) -> Vec<String> {
 /// Tells in the log how the run before ended and the GPU start record it left (see
 /// [`run_before_lines`]), off the caller's thread: the run before's log is read for it.
 pub(crate) fn note_run_before(dir: &Path) {
-    // (read here, before this run's canvas writes its own record over it)
-    if let Ok(text) = std::fs::read_to_string(dir.join(GPU_START_RECORD))
-        && gl_first_after(&text, env!("TOONCRAFT_VERSION"))
-    {
-        GL_FIRST.store(true, Ordering::Release);
-        log::warn!(target: "runs", "{GL_FIRST_TOLD}");
+    // (read here, before this run's canvas writes its own record over it, and kept with when it
+    // was written for how the system says the runs ended: see tell_last_runs)
+    let path = dir.join(GPU_START_RECORD);
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Some(why) = gl_first_after(&text, env!("TOONCRAFT_VERSION")) {
+            GL_FIRST.store(true, Ordering::Release);
+            log::warn!(target: "runs", "{}", why.told());
+        }
+        let written = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        *RECORD_AT_START.lock() = written.map(|at| (text, at));
     }
     let dir = dir.to_path_buf();
     let told = std::thread::Builder::new().name("tooncraft-runs".to_owned()).spawn(move || {
@@ -286,8 +296,37 @@ static GL_FIRST: AtomicBool = AtomicBool::new(false);
 static STAGE: AtomicU8 = AtomicU8::new(0);
 static STAGE_GL: AtomicBool = AtomicBool::new(false);
 
+/// The GPU start record the run before left, as this run found it at its start, and when it was
+/// written (ms since 1970); none if there was none.
+static RECORD_AT_START: Mutex<Option<(String, i64)>> = Mutex::new(None);
+
 /// What the log says as the canvas's devices are made with OpenGL ES first from then on.
 pub const GL_FIRST_TOLD: &str = "the GPU's usual way made a device that never drew a frame before the app or its window went: the canvas drawn with OpenGL ES from now on";
+
+/// Why the canvas's devices are made with OpenGL ES first in this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlFirst {
+    /// A device made the usual way never drew a frame before its run or window went.
+    NeverDrew,
+    /// The run before drew with OpenGL ES.
+    DrewWithGl,
+    /// The run that made the latest device the usual way crashed in native code, in front.
+    CrashedOnUsual,
+}
+
+impl GlFirst {
+    /// What the log says of it.
+    pub(crate) fn told(self) -> &'static str {
+        match self {
+            GlFirst::NeverDrew => GL_FIRST_TOLD,
+            GlFirst::DrewWithGl => "the run before drew the canvas with OpenGL ES: it is drawn with OpenGL ES again",
+            GlFirst::CrashedOnUsual => {
+                "the system says a run crashed in native code in front while its canvas was on the GPU's usual way: \
+                 the canvas drawn with OpenGL ES from now on"
+            }
+        }
+    }
+}
 
 /// Whether the canvas's GPU devices are made with OpenGL ES first.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -301,14 +340,42 @@ pub(crate) fn gl_first() -> bool {
 /// first frame, the canvas black and the app taken down as it is left), or the run before drew
 /// with OpenGL ES (it came to it as the usual way failed). A record of another version tries the
 /// usual way again.
-pub(crate) fn gl_first_after(text: &str, version: &str) -> bool {
+pub(crate) fn gl_first_after(text: &str, version: &str) -> Option<GlFirst> {
+    let stage = record_stage(text, version)?;
+    if stage.starts_with("Gl ") {
+        stage.starts_with("Gl drew (").then_some(GlFirst::DrewWithGl)
+    } else {
+        stage.contains(" made (").then_some(GlFirst::NeverDrew)
+    }
+}
+
+/// The stage a GPU start record `text` says (its first line), if this app (`version`) kept it.
+fn record_stage<'a>(text: &'a str, version: &str) -> Option<&'a str> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let (Some(stage), Some(by)) = (lines.next(), lines.next()) else { return false };
-    if by != format!("ToonCraft {version}") {
+    let (stage, by) = (lines.next()?, lines.next()?);
+    (by == format!("ToonCraft {version}")).then_some(stage)
+}
+
+/// Android's reason for a run that crashed in native code (`REASON_CRASH_NATIVE`), and the most an
+/// app's importance may be for it to be in sight (`IMPORTANCE_VISIBLE`).
+const CRASHED_IN_NATIVE_CODE: i32 = 5;
+const IN_SIGHT: i32 = 200;
+
+/// Whether the system's word on how the last runs ended (`runs`) says that the run that wrote the
+/// GPU start record `record` (at `written`, ms since 1970) crashed in native code in front with its
+/// latest device made the usual way, drawn or not (a driver that crashes on a later frame), so that
+/// this app (`version`) makes its canvas's devices with OpenGL ES first. The first run to end after
+/// the record was written is the one that wrote it (a run that made no device writes none). A
+/// record of another version tries the usual way again, as [`gl_first_after`].
+pub(crate) fn crashed_on_usual(record: &str, written: i64, version: &str, runs: &[RunExit]) -> bool {
+    let Some(stage) = record_stage(record, version) else { return false };
+    if stage.starts_with("Gl ") || !(stage.contains(" made (") || stage.contains(" drew (")) {
         return false;
     }
-    let gl = stage.starts_with("Gl ");
-    if gl { stage.starts_with("Gl drew (") } else { stage.contains(" made (") }
+    runs.iter()
+        .filter(|r| r.at_ms >= written)
+        .min_by_key(|r| r.at_ms)
+        .is_some_and(|end| end.reason == CRASHED_IN_NATIVE_CODE && end.importance <= IN_SIGHT)
 }
 
 /// The window was let go of while its render thread was still on a frame (see
@@ -391,8 +458,15 @@ pub struct RunExit {
 /// run before ([`SYSTEM_SAYS`]), the others as earlier runs, each with its trace if it has one.
 #[uniffi::export]
 pub fn tell_last_runs(runs: Vec<RunExit>) {
+    let crashed = RECORD_AT_START
+        .lock()
+        .as_ref()
+        .is_some_and(|(record, written)| crashed_on_usual(record, *written, env!("TOONCRAFT_VERSION"), &runs));
     for line in last_runs_lines(runs) {
         log::info!(target: "runs", "{line}");
+    }
+    if crashed && !GL_FIRST.swap(true, Ordering::AcqRel) {
+        log::warn!(target: "runs", "{}", GlFirst::CrashedOnUsual.told());
     }
 }
 
@@ -732,14 +806,57 @@ mod tests {
         let left = |stage: GpuStart, backend: &str| {
             record_text(stage, backend, "PowerVR Rogue GE8320").replace(env!("TOONCRAFT_VERSION"), v)
         };
-        assert!(gl_first_after(&left(GpuStart::Made, "Vulkan"), v));
-        assert!(gl_first_after(&left(GpuStart::Drew, "Gl"), v));
-        assert!(!gl_first_after(&left(GpuStart::Drew, "Vulkan"), v));
-        assert!(!gl_first_after(&left(GpuStart::Made, "Gl"), v));
-        assert!(!gl_first_after(&left(GpuStart::Trying, ""), v));
+        assert_eq!(gl_first_after(&left(GpuStart::Made, "Vulkan"), v), Some(GlFirst::NeverDrew));
+        assert_eq!(gl_first_after(&left(GpuStart::Drew, "Gl"), v), Some(GlFirst::DrewWithGl));
+        assert_eq!(gl_first_after(&left(GpuStart::Drew, "Vulkan"), v), None);
+        assert_eq!(gl_first_after(&left(GpuStart::Made, "Gl"), v), None);
+        assert_eq!(gl_first_after(&left(GpuStart::Trying, ""), v), None);
         // another version's record: the usual way again
-        assert!(!gl_first_after(&left(GpuStart::Made, "Vulkan"), "0.0.2"));
-        assert!(!gl_first_after("", v));
-        assert!(!gl_first_after("Vulkan made (PowerVR Rogue GE8320)\n", v));
+        assert_eq!(gl_first_after(&left(GpuStart::Made, "Vulkan"), "0.0.2"), None);
+        assert_eq!(gl_first_after("", v), None);
+        assert_eq!(gl_first_after("Vulkan made (PowerVR Rogue GE8320)\n", v), None);
+        // each reason says why in the log, and that the canvas is drawn with OpenGL ES
+        for why in [GlFirst::NeverDrew, GlFirst::DrewWithGl, GlFirst::CrashedOnUsual] {
+            assert!(why.told().contains("with OpenGL ES"), "{why:?}");
+        }
+    }
+
+    /// A phone's driver crashed the app in native code 8 s after a project opened, its canvas made
+    /// the usual way; the run after it made no canvas and the system ended it short of memory
+    /// in the background. The next runs draw with OpenGL ES, whether the device drew first or not;
+    /// a crash in the background, after a run that ended otherwise, or with OpenGL ES doesn't.
+    #[test]
+    fn a_native_crash_in_front_with_the_canvas_on_the_usual_way_has_the_next_runs_draw_with_opengl_es() {
+        let v = "0.0.1-beta-nightly.20261205.1";
+        let left = |stage: GpuStart, backend: &str| {
+            record_text(stage, backend, "PowerVR Rogue GE8320").replace(env!("TOONCRAFT_VERSION"), v)
+        };
+        let written = 1_764_955_548_700; // 17:25:48.700
+        let exit = |at_ms: i64, reason: i32, importance: i32| RunExit {
+            at_ms,
+            reason,
+            status: if reason == 5 { 11 } else { 0 },
+            importance,
+            ..RunExit::default()
+        };
+        let crash = exit(written + 8_288, 5, 100);
+        let killed_after = exit(written + 18_131, 3, 400);
+        let older_crash = exit(written - 60_000, 5, 100);
+        let runs = vec![killed_after.clone(), crash, older_crash.clone()];
+        let made = left(GpuStart::Made, "Vulkan");
+        assert!(crashed_on_usual(&made, written, v, &runs));
+        // it drew, then its driver crashed on a later frame
+        assert!(crashed_on_usual(&left(GpuStart::Drew, "Vulkan"), written, v, &runs));
+        // the run that made the device ended otherwise (a crash after it came from a run with none)
+        assert!(!crashed_on_usual(&made, written, v, &[killed_after.clone(), exit(written + 30_000, 5, 100)]));
+        // in the background, or a run before the record was written
+        assert!(!crashed_on_usual(&made, written, v, &[exit(written + 8_288, 5, 400)]));
+        assert!(!crashed_on_usual(&made, written, v, &[older_crash]));
+        // with OpenGL ES, still starting, another version's, or nothing the system says
+        assert!(!crashed_on_usual(&left(GpuStart::Drew, "Gl"), written, v, &runs));
+        assert!(!crashed_on_usual(&left(GpuStart::Made, "Gl"), written, v, &runs));
+        assert!(!crashed_on_usual(&left(GpuStart::Trying, ""), written, v, &runs));
+        assert!(!crashed_on_usual(&made, written, "0.0.2", &runs));
+        assert!(!crashed_on_usual(&made, written, v, &[]));
     }
 }

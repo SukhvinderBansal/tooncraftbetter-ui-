@@ -49,6 +49,25 @@ pub(crate) fn never_draws(drew: bool, refused: u32, errors: u64) -> bool {
     !drew && (refused >= FIRST_FRAME_TRIES || errors > 0)
 }
 
+/// What the log says after a GPU's name when its usual way isn't tried (see [`usual_way_crashes`]).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const USUAL_WAY_CRASHES: &str =
+    "a GPU whose Vulkan driver crashes the app in native code soon after its device is made, the canvas black";
+
+/// Whether the canvas's devices on the GPU named `name` are made with OpenGL ES, not the usual way
+/// (`vulkan`: the usual way picked is Vulkan): a PowerVR Rogue GE8xxx (GE8100, GE8300, GE8320 and
+/// the like), whose Vulkan driver took the app down a few seconds after a project opened on every
+/// phone with one seen, before the canvas drew, a new version's first run too.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn usual_way_crashes(vulkan: bool, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    vulkan
+        && name.contains("powervr")
+        && name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.strip_prefix("ge8").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit())))
+}
+
 /// How long a device may go without its first frame shown before the log says so (once).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) const NO_FRAME_TOLD_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
@@ -142,6 +161,29 @@ impl CanvasWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The PowerVR Rogue GE8xxx's Vulkan driver crashed the app soon after a project opened, its
+    /// canvas black, on each phone seen with one (the 32-bit library on Android 13 and 14): its
+    /// canvas is drawn with OpenGL ES. Other GPUs, and its OpenGL ES, keep their way.
+    #[test]
+    fn a_powervr_ge8xxx_draws_the_canvas_with_opengl_es_and_other_gpus_the_usual_way() {
+        for name in ["PowerVR Rogue GE8320", "PowerVR Rogue GE8322", "PowerVR Rogue GE8100", "powervr rogue ge8300"] {
+            assert!(usual_way_crashes(true, name), "{name}");
+            assert!(!usual_way_crashes(false, name), "{name} with OpenGL ES");
+        }
+        for name in [
+            "PowerVR Rogue GM9446",
+            "PowerVR B-Series BXM-8-256",
+            "PowerVR Rogue GE9115",
+            "PowerVR Rogue GE83200",
+            "Adreno (TM) 740",
+            "Mali-G57 MC2",
+            "GE8320",
+            "",
+        ] {
+            assert!(!usual_way_crashes(true, name), "{name}");
+        }
+    }
 
     /// The usual way first; OpenGL ES when it fails; told nothing until both fail
     /// [`TOLD_AFTER`] tries in a row, then once until a device is made again.

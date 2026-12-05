@@ -234,18 +234,19 @@ impl Gpu {
         Gpu::create(instance, Some(surface))
     }
 
+    /// The GPU [`Gpu::for_surface`] would make its device on for `surface`, without making the
+    /// device; none if there is none.
+    pub fn picked_for(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Option<wgpu::AdapterInfo> {
+        pollster::block_on(instance.request_adapter(&adapter_options(Some(surface)))).ok().map(|a| a.get_info())
+    }
+
     fn create(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu, String> {
         let started = std::time::Instant::now();
         if surface.is_some() {
             tell_adapters(&instance);
         }
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: surface,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|e| format!("no GPU ({} ms): {e}", started.elapsed().as_millis()))?;
+        let adapter = pollster::block_on(instance.request_adapter(&adapter_options(surface)))
+            .map_err(|e| format!("no GPU ({} ms): {e}", started.elapsed().as_millis()))?;
         let found = started.elapsed();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tooncraft"),
@@ -327,6 +328,16 @@ pub fn error_line(e: &wgpu::Error, n: u64) -> String {
 
 /// The GPUs the system offers, each with its backend and kind, into the log; once a run (the
 /// first window's device), so that a log says what was there to choose from.
+/// How a GPU is picked: the most powerful, that draws in `surface` if there is one.
+fn adapter_options<'a, 'b>(surface: Option<&'a wgpu::Surface<'b>>) -> wgpu::RequestAdapterOptions<'a, 'b> {
+    wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: surface,
+        apply_limit_buckets: false,
+    }
+}
+
 fn tell_adapters(instance: &wgpu::Instance) {
     static TOLD: std::sync::Once = std::sync::Once::new();
     TOLD.call_once(|| {

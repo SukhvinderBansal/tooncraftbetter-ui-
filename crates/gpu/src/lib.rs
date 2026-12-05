@@ -958,13 +958,79 @@ fn cover_within(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), w
 
 /// The composite of a frame's first items over the paper, kept while the items over them change
 /// (see [`Renderer::render`]): its texture, the items' numbers (see [`signatures`]), the paper's,
-/// and the composite's area and page it was made in.
+/// the composite's area and page it was made in, and the part of the plane all it holds lies in
+/// (see [`held_within`]; none when that can't be told).
 struct Below {
     scratch: Scratch,
     sigs: Vec<u64>,
     paper: u64,
     at: (Area, (u32, u32)),
     size: (u32, u32),
+    held: Option<IRect>,
+}
+
+impl Below {
+    /// Whether a composite of `size` in `at` (its area and page) can start from it: one made
+    /// there, or made in another area of the page that holds all of it this one would show (a
+    /// layer dragged over the page's edge changes the area at every step, not what lies under it).
+    fn serves(&self, size: (u32, u32), at: (Area, (u32, u32))) -> bool {
+        if self.size == size && self.at == at {
+            return true;
+        }
+        self.at.1 == at.1
+            && self.held.is_some_and(|held| {
+                let part = held.intersect(area_rect(at.0));
+                part.is_empty() || part.intersect(area_rect(self.at.0)) == part
+            })
+    }
+}
+
+/// `area` as a rectangle of the plane.
+fn area_rect(area: Area) -> IRect {
+    let end = |at: i32, len: u32| i32::try_from(i64::from(at) + i64::from(len)).unwrap_or(i32::MAX);
+    IRect::new(area.x, area.y, end(area.x, area.width), end(area.y, area.height))
+}
+
+/// The part of the plane (canvas pixels) all that the first `count` items of `frame` lay over
+/// its paper lies in: the page under a paper, and each picture's reach (see [`reach_on`]; a
+/// picture laid as it is lays nothing past its painted tiles). None when that can't be told: a
+/// paper without edges, a symbol frame's composite, a map out of reach of numbers.
+fn held_within(frame: &Frame<'_>, count: usize, page: (u32, u32)) -> Option<IRect> {
+    let paper = frame.paper.is_some();
+    if paper && frame.paper_infinite {
+        return None;
+    }
+    let mut held = if paper { area_rect(Area { x: 0, y: 0, width: page.0, height: page.1 }) } else { IRect::EMPTY };
+    for layer in frame.layers.iter().take(count).flat_map(|item| item.leaves()) {
+        if layer.nested.is_some() {
+            return None;
+        }
+        let reach = if layer.transform == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            layer.pixels.content_tile_bounds()
+        } else {
+            let [x0, y0, x1, y1] = reach_on(layer, [0.0; 4])?;
+            IRect::new(x0, y0, x1, y1)
+        };
+        if !reach.is_empty() {
+            held = held.union(reach);
+        }
+    }
+    Some(held)
+}
+
+/// Where the part of a picture made in area `from` that lies in `held` goes in a composite of area
+/// `to`: its corner in the one and in the other, and its size; none when `to` has none of it.
+fn moved_part(held: IRect, from: Area, to: Area) -> Option<(wgpu::Origin3d, wgpu::Origin3d, wgpu::Extent3d)> {
+    let part = held.intersect(area_rect(from)).intersect(area_rect(to));
+    if part.is_empty() {
+        return None;
+    }
+    let off = |v: i32, o: i32| u32::try_from(i64::from(v) - i64::from(o)).ok();
+    Some((
+        wgpu::Origin3d { x: off(part.x0, from.x)?, y: off(part.y0, from.y)?, z: 0 },
+        wgpu::Origin3d { x: off(part.x0, to.x)?, y: off(part.y0, to.y)?, z: 0 },
+        extent(part.width(), part.height()),
+    ))
 }
 
 /// The bytes of GPU memory a renderer's textures take (see [`Renderer::texture_bytes`]).
@@ -2706,13 +2772,19 @@ impl Renderer {
             // the items under the one changing, kept as one picture
             if end == live && live > kept {
                 if self.below.as_ref().is_none_or(|b| b.size != size) {
-                    self.below =
-                        Some(Below { scratch: below_texture(device, size), sigs: Vec::new(), paper, at, size });
+                    self.below = Some(Below {
+                        scratch: below_texture(device, size),
+                        sigs: Vec::new(),
+                        paper,
+                        at,
+                        size,
+                        held: None,
+                    });
                 }
                 if let Some(b) = self.below.as_mut() {
                     copy(&mut encoder, &texture, &b.scratch.texture);
                     b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
-                    (b.paper, b.at) = (paper, at);
+                    (b.paper, b.at, b.held) = (paper, at, None);
                 }
             }
             // their textures go, but those kept
@@ -2765,11 +2837,10 @@ impl Renderer {
         let sigs = if keep_below { signatures(frame) } else { Vec::new() };
         let n = planned.len().min(sigs.len());
         let paper_sig = paper_signature(frame);
-        // the picture of the first items, while they are as it holds them
+        // the picture of the first items, while they are as it holds them (made in this area, or
+        // in another holding all of it that shows here)
         let kept = match self.below.as_ref() {
-            Some(b) if b.size == size && b.at == at && b.paper == paper_sig && sigs.starts_with(&b.sigs) => {
-                b.sigs.len().min(n)
-            }
+            Some(b) if b.serves(size, at) && b.paper == paper_sig && sigs.starts_with(&b.sigs) => b.sigs.len().min(n),
             _ => 0,
         };
         // the first item changed since the last composite: those under it make the picture kept
@@ -2788,7 +2859,21 @@ impl Renderer {
         if kept > 0
             && let Some(b) = self.below.as_ref()
         {
-            copy(encoder, &b.scratch.texture, &texture);
+            if b.size == size && b.at == at {
+                copy(encoder, &b.scratch.texture, &texture);
+            } else {
+                // made in another area: what it holds laid where this one has it, the rest clear
+                drop(begin(encoder, "compose", &level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+                if let Some((origin, to, part)) = b.held.and_then(|held| moved_part(held, b.at.0, at.0)) {
+                    let side = |texture, origin| wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin,
+                        aspect: wgpu::TextureAspect::All,
+                    };
+                    encoder.copy_texture_to_texture(side(&b.scratch.texture, origin), side(&texture, to), part);
+                }
+            }
         }
         let target = Target::whole(&texture, &level0);
         let mut from = kept;
@@ -2797,13 +2882,20 @@ impl Renderer {
             let under = planned.get(from..live).unwrap_or_default();
             self.draw_list(encoder, under, &binds, target, first, paper.filter(|_| first), &self.pass);
             if self.below.as_ref().is_none_or(|b| b.size != size) {
-                self.below =
-                    Some(Below { scratch: below_texture(device, size), sigs: Vec::new(), paper: paper_sig, at, size });
+                self.below = Some(Below {
+                    scratch: below_texture(device, size),
+                    sigs: Vec::new(),
+                    paper: paper_sig,
+                    at,
+                    size,
+                    held: None,
+                });
             }
             if let Some(b) = self.below.as_mut() {
                 copy(encoder, &texture, &b.scratch.texture);
                 b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
                 (b.paper, b.at) = (paper_sig, at);
+                b.held = held_within(frame, live, at.1);
             }
             from = live;
         }
@@ -3442,6 +3534,24 @@ mod tests {
 
     /// The whole page and plenty round it in a 1000 × 1000 target.
     const FAR: ViewMap = [0.1, 0.0, 0.0, 0.1, 400.0, 400.0];
+
+    #[test]
+    fn a_kept_picture_s_part_goes_where_another_area_has_it() {
+        let area = |x, y, width, height| Area { x, y, width, height };
+        let places = |held, from, to| {
+            moved_part(held, from, to).map(|(a, b, size)| ((a.x, a.y), (b.x, b.y), (size.width, size.height)))
+        };
+        // an area grown to the left and up: the page lies further in
+        let page = IRect::new(0, 0, 512, 384);
+        assert_eq!(places(page, area(0, 0, 573, 384), area(-40, -12, 613, 396)), Some(((0, 0), (40, 12), (512, 384))));
+        // only what both areas hold of it
+        let held = IRect::new(-90, 10, 600, 500);
+        assert_eq!(
+            places(held, area(-100, 0, 700, 384), area(-20, 0, 532, 384)),
+            Some(((80, 10), (0, 10), (532, 374)))
+        );
+        assert_eq!(places(IRect::new(600, 0, 700, 50), area(0, 0, 700, 384), area(0, 0, 512, 384)), None);
+    }
 
     #[test]
     fn the_area_is_the_page_while_everything_stays_on_it() {

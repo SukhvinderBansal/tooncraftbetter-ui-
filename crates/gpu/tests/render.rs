@@ -6,7 +6,7 @@
 use tooncraft_engine::brush::BlendMode;
 use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::Raster;
-use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, read_texture, wgpu};
+use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, composite_area, read_texture, wgpu};
 
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
@@ -977,4 +977,82 @@ fn the_picture_kept_under_a_moving_layer_is_made_again_when_anything_under_it_ch
     // (the view past the page and the larger target moved the composite's area)
     assert_ne!(areas[5], areas[0], "the area with the view past the page");
     assert_ne!(areas[6], areas[0], "the area under a larger target");
+}
+
+/// A layer dragged over the page's edge changes the composite's area at every step, and what lies
+/// under it is still kept as one picture, laid where each new area has it rather than made again:
+/// each of sixty such composites is the one a renderer drawing all of it makes, laying only the
+/// layer and what is over it.
+#[test]
+fn the_picture_kept_under_a_layer_dragged_over_the_page_s_edge_stays_while_the_area_changes() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let block = |x0, y0, x1, y1, px| {
+        let mut r = Raster::new(w, h);
+        fill(&mut r, x0, y0, x1, y1, px);
+        r
+    };
+    // under the dot: the page whole, a part of it, a picture moved between pixels, a group, and a
+    // picture reaching past the page's right edge
+    let whole = block(0, 0, w, h, [200, 30, 30, 255]);
+    let part = block(40, 30, 400, 300, [30, 200, 30, 160]);
+    let between = block(70, 70, 300, 250, [30, 30, 200, 120]);
+    let (a, b) = (block(200, 200, 260, 240, [90, 20, 160, 200]), block(230, 100, 290, 330, [20, 160, 160, 140]));
+    let past = block(400, 150, 500, 200, [160, 160, 20, 255]);
+    let dot = block(100, 100, 140, 130, [250, 250, 20, 255]);
+    let over = block(300, 50, 360, 300, [10, 10, 10, 90]);
+    fn one(id: u64, pixels: &Raster, transform: [f32; 6]) -> Layered<FrameLayer<'_>> {
+        Layered::One(placed(id, pixels, transform))
+    }
+    let by = |x: f32, y: f32| [1.0, 0.0, 0.0, 1.0, x, y];
+    let frame = |k: usize| {
+        let step = k as f32;
+        Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![
+                one(1, &whole, IDENTITY),
+                one(2, &part, IDENTITY),
+                one(3, &between, by(10.5, 7.25)),
+                Layered::Group {
+                    items: vec![one(4, &a, IDENTITY), one(5, &b, by(-3.4, 2.6))],
+                    opacity: 0.8,
+                    blend: BlendMode::Normal,
+                    tint: None,
+                },
+                one(6, &past, by(60.3, 0.0)),
+                // (its tiles cross the left edge from step 6 on, the top one from step 17 on)
+                one(10, &dot, by(-40.0 - 4.3 * step, -30.0 - 2.1 * step)),
+                one(11, &over, IDENTITY),
+            ],
+            selection: None,
+            revision: k as u64 + 1,
+        }
+    };
+    // (the view zoomed out: it shows the plane round the page)
+    let zoomed = [0.5, 0.0, 0.0, 0.5, 128.0, 96.0];
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, f: &Frame<'_>| {
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, (w, h), zoomed, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let page = u64::from(w * h);
+    let (mut areas, mut last) = (0, None);
+    for k in 0..66 {
+        let f = frame(k);
+        let area = composite_area(&f, zoomed, (w, h), 8192);
+        areas += usize::from(last.replace(area).is_some_and(|before| before != area));
+        let (px, laid) = draw(&mut kept, &f);
+        let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f);
+        assert!(px == whole, "step {k}: the composite differs from a whole one");
+        assert!(all >= 2 * page, "{all}");
+        if k >= 2 {
+            // the dot and what is over it alone
+            assert!(laid < page, "step {k}: {laid} pixels laid ({all} drawing all of it): what is under the dot too");
+        }
+    }
+    assert!(areas >= 60, "the composite's area changed at {areas} steps");
 }

@@ -393,8 +393,7 @@ fn write_json(dir: &Path, name: &str, v: &serde_json::Value) -> std::io::Result<
     let bytes = serde_json::to_vec_pretty(v).map_err(std::io::Error::other)?;
     let path: PathBuf = dir.join(name);
     let beside = dir.join(format!(".{name}.new"));
-    std::fs::write(&beside, bytes)?;
-    std::fs::rename(&beside, &path)
+    crate::write_beside(&beside, &path, &bytes)
 }
 
 /// A brush's preview: a white stroke across a picture `width` × `height` pixels, thinning at its

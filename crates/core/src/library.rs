@@ -1617,10 +1617,25 @@ impl ProjectLibrary {
             _ => {}
         }
         let summary = projfile::peek(&bytes)?;
+        // (asked before the library is held: the session's state is locked for it)
+        let free = session.memory_free();
         let mut st = self.inner.lock();
         let taken = st.project_ids().contains(&summary.id);
         let bytes = if taken {
-            // a second copy of a project the library holds: an id of its own
+            // a second copy of a project the library holds: an id of its own, the whole project read
+            // and written again, so (as an open is) never one the memory free can't hold
+            let len = bytes.len() as u64;
+            if let Some(free) = free
+                && len > free / crate::OPEN_SHARE
+            {
+                return Err(FileError::NotEnoughMemory {
+                    reason: format!(
+                        "the project takes {} MB and the device has {} MB free",
+                        len.div_ceil(1 << 20),
+                        free >> 20
+                    ),
+                });
+            }
             let mut opened = projfile::read(&bytes)?;
             opened.project.file.project = projfile::random_uuid();
             projfile::write(&opened.project, &opened.state, st.stamp().div_euclid(1000))?

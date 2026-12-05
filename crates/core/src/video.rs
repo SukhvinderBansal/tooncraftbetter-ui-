@@ -242,6 +242,8 @@ pub struct VideoDeck {
     queue: Mutex<VecDeque<Job>>,
     /// Movies written to the folder (by key).
     written: Mutex<HashMap<String, PathBuf>>,
+    /// Held while a movie is written to the folder: one at a time.
+    writing: Mutex<()>,
     work: Condvar,
     /// Told whenever a picture the canvas waited for is ready.
     ready: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
@@ -264,6 +266,7 @@ impl Default for VideoDeck {
             slots: Mutex::new(Slots::default()),
             queue: Mutex::new(VecDeque::new()),
             written: Mutex::new(HashMap::new()),
+            writing: Mutex::new(()),
             work: Condvar::new(),
             ready: Mutex::new(None),
             started: Mutex::new(false),
@@ -402,14 +405,19 @@ impl VideoDeck {
         if let Some(p) = self.written.lock().get(key) {
             return Some(p.clone());
         }
+        // its pictures and its sound ask for it at once, from two threads: the second waits for the
+        // first's file, never writing over it (or taking away its part) while it is written
+        let _writing = self.writing.lock();
+        if let Some(p) = self.written.lock().get(key) {
+            return Some(p.clone());
+        }
         let folder = self.folder.lock().clone()?;
         let path = folder.join(format!("{key}.mov"));
         let same = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
         if !same {
             std::fs::create_dir_all(&folder).ok()?;
-            let part = folder.join(format!("{key}.part"));
-            std::fs::write(&part, bytes).ok()?;
-            std::fs::rename(&part, &path).ok()?;
+            // (a disk too full for it leaves no part of it behind)
+            crate::write_beside(&folder.join(format!("{key}.part")), &path, bytes).ok()?;
         }
         self.written.lock().insert(key.to_owned(), path.clone());
         Some(path)
@@ -648,6 +656,24 @@ mod tests {
         // the movie written once where the decoder reads it
         let path = d.written.lock().get("VID").cloned().unwrap();
         assert_eq!(std::fs::read(path).unwrap(), b"movie");
+    }
+
+    #[test]
+    fn a_movie_its_pictures_and_its_sound_ask_for_at_once_is_written_once_whole() {
+        let (d, _) = deck("at-once");
+        let movie = vec![7u8; 4 << 20];
+        for round in 0..8 {
+            let key = format!("VID{round}");
+            let paths: Vec<Option<PathBuf>> = std::thread::scope(|s| {
+                let asks: Vec<_> = (0..4).map(|_| s.spawn(|| d.movie_path(&key, &movie))).collect();
+                asks.into_iter().map(|a| a.join().unwrap()).collect()
+            });
+            // every ask has it, whole, and nothing of a write is left beside it
+            let path = paths[0].clone().unwrap();
+            assert!(paths.iter().all(|p| p.as_ref() == Some(&path)), "{paths:?}");
+            assert_eq!(std::fs::read(&path).unwrap().len(), movie.len());
+            assert!(!path.with_extension("part").exists());
+        }
     }
 
     #[test]

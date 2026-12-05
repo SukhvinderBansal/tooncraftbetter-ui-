@@ -436,15 +436,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Saves the project open back to its file (if it changed), on the saver's thread. */
-    fun save() {
-        saver.execute {
-            try {
-                session.save()
-            } catch (e: FileException) {
-                Log.e(TAG, "saving the project", e)
-                saveFailed()
-            }
+    /**
+     * Saves the project open back to its file (if it changed), on the saver's thread, as the app
+     * leaves the front: at the screen's priority rather than below it (the system may end the app
+     * soon after). Done once the file is written (or couldn't be): see [LeavingSave].
+     */
+    fun save(): java.util.concurrent.Future<*> = saver.submit {
+        val was = Process.getThreadPriority(Process.myTid())
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        try {
+            session.save()
+        } catch (e: FileException) {
+            Log.e(TAG, "saving the project", e)
+            saveFailed()
+        } finally {
+            Process.setThreadPriority(was)
         }
     }
 

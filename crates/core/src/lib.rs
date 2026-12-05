@@ -855,26 +855,48 @@ pub fn project_file_name(name: String) -> String {
 /// Writes `bytes` to `path` whole: into a file beside it first, then over it, so that a failed save
 /// leaves the old file as it was.
 pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     let mut beside = path.as_os_str().to_owned();
     beside.push(".saving");
-    let beside = std::path::PathBuf::from(beside);
+    write_through(&std::path::PathBuf::from(beside), path, bytes, true)
+}
+
+/// Writes `bytes` to `path` through the file `beside` (a name of the caller's own), as
+/// [`write_whole`] does but without waiting for the disk to hold it (for files written many at a
+/// time, or a cache). A write that fails (the disk full) leaves nothing behind either.
+pub(crate) fn write_beside(beside: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_through(beside, path, bytes, false)
+}
+
+/// Writes `bytes` into `beside`, then moves it over `path` (`sync`: once the disk holds it). A write
+/// that fails leaves nothing behind: never part of a file taking room the disk hasn't got.
+fn write_through(beside: &std::path::Path, path: &std::path::Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+    use std::io::Write;
     #[cfg(test)]
     if let Some(n) = CUT_SHORT.with(std::cell::Cell::take) {
         // as an app killed in mid-write leaves it: part of the file beside, the file as it was
-        let mut f = std::fs::File::create(&beside)?;
+        let mut f = std::fs::File::create(beside)?;
         f.write_all(bytes.get(..n).unwrap_or(bytes))?;
         return Err(std::io::Error::other("cut short"));
     }
     let written = (|| {
-        let mut f = std::fs::File::create(&beside)?;
+        let mut f = std::fs::File::create(beside)?;
+        #[cfg(test)]
+        if let Some(room) = NO_SPACE.with(std::cell::Cell::get) {
+            // a disk with only `room` bytes left: that much is written, then it is full
+            f.write_all(bytes.get(..room).unwrap_or(bytes))?;
+            if room < bytes.len() {
+                return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "No space left on device"));
+            }
+        }
         f.write_all(bytes)?;
-        f.sync_all()?;
+        if sync {
+            f.sync_all()?;
+        }
         drop(f);
-        std::fs::rename(&beside, path)
+        std::fs::rename(beside, path)
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&beside);
+        let _ = std::fs::remove_file(beside);
     }
     written
 }
@@ -883,6 +905,9 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
 thread_local! {
     /// The next [`write_whole`] on this thread cut short after this many bytes (tests).
     pub(crate) static CUT_SHORT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Every write through a file beside on this thread finds the disk full after this many bytes
+    /// (tests).
+    pub(crate) static NO_SPACE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Copies `from` (a file, or a folder and all it holds) to `to` whole: into a place beside `to`
@@ -1002,6 +1027,26 @@ pub const OPEN_SHARE: u64 = 2;
 /// `tooncraft_engine::memory::over_limit`): past it the read stops with "not enough memory", and
 /// the symbols' first pictures are left to be drawn when shown.
 pub const OPEN_HEAP_SHARE: (u64, u64) = (3, 5);
+
+/// Reads the project file at `at` a piece at a time, never whole, within the memory free (`free`,
+/// bytes, where known): one it can't hold [`OPEN_SHARE`] times over isn't tried, and while it is
+/// read the heap may grow by [`OPEN_HEAP_SHARE`] of it (where it is counted), past which the read
+/// stops cleanly. Opening a project and taking one into the Library both read this way.
+pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile::Opened, FileError> {
+    let len = std::fs::metadata(at).map_or(0, |m| m.len());
+    if let Some(free) = free
+        && len > free / OPEN_SHARE
+    {
+        return Err(FileError::NotEnoughMemory {
+            reason: format!("the project takes {} MB and the device has {} MB free", len.div_ceil(1 << 20), free >> 20),
+        });
+    }
+    let limit = tooncraft_engine::memory::heap().zip(free).map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
+    tooncraft_engine::memory::set_heap_limit(limit);
+    let read = projfile::read_path(at).map_err(FileError::from);
+    tooncraft_engine::memory::set_heap_limit(None);
+    read
+}
 
 /// On Android the heap is counted for [`OPEN_HEAP_SHARE`]: the system ends an app that takes
 /// more than the device has, or its allocator gives up, without a word.
@@ -3212,30 +3257,9 @@ impl Session {
         let read = if folder {
             projfile::read_folder(at).map_err(FileError::from).map(|opened| (opened, None, 0))
         } else {
-            // read a piece at a time, never whole; one the memory free can't hold isn't tried
             let len = std::fs::metadata(at).map_or(0, |m| m.len());
-            match self.memory_free() {
-                Some(free) if len > free / OPEN_SHARE => Err(FileError::NotEnoughMemory {
-                    reason: format!(
-                        "the project takes {} MB and the device has {} MB free",
-                        len.div_ceil(1 << 20),
-                        free >> 20
-                    ),
-                }),
-                free => {
-                    // the heap may grow by a share of what is free while it is read (where it is
-                    // counted): past it the read stops cleanly
-                    let limit = tooncraft_engine::memory::heap()
-                        .zip(free)
-                        .map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
-                    tooncraft_engine::memory::set_heap_limit(limit);
-                    let read = projfile::read_path(at)
-                        .map_err(FileError::from)
-                        .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)));
-                    tooncraft_engine::memory::set_heap_limit(None);
-                    read
-                }
-            }
+            read_project_within(at, self.memory_free())
+                .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)))
         };
         let (opened, file, bytes) = read.inspect_err(|e| {
             let why = applog::work::hidden(&e.to_string(), &path);

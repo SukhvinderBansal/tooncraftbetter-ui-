@@ -18,6 +18,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.canvas.LeavingSave
 import io.github.artcraftandroid.tooncraft.core.LogLevel
 import io.github.artcraftandroid.tooncraft.core.Shortcut
 import io.github.artcraftandroid.tooncraft.core.logAppClosed
@@ -75,14 +76,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Going to the background saves anything changed since (nothing, as a rule); the log says the run's
-     * worst moments so far (the system may end the app any time after).
+     * Going to the background saves anything changed since (nothing, as a rule), and waits for the save
+     * begun as the app left the front; the log says the run's worst moments so far (the system may end
+     * the app any time after).
      */
     override fun onStop() {
         super.onStop()
         MainThreadWatch.stop()
         vm.plugins.setForeground(false)
-        vm.save()
+        val saving = vm.save()
+        // waited for (a few seconds at most; not as the screen turns): until it is written the app
+        // isn't one the system stops or ends in the background, so what was drawn last is kept
+        if (!isChangingConfigurations && !LeavingSave.waitAtMost(saving)) {
+            logLine(LogLevel.WARNING, "save", "the save as the app went to the background still ran after ${LeavingSave.WAIT_MS} ms")
+        }
         runCatching { logAppInBackground() }
     }
 

@@ -318,6 +318,112 @@ mod tests {
         assert_eq!(left, 1);
     }
 
+    /// Every file under `dir` a write left half made (beside the file it was for).
+    fn half_made(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(half_made(&p));
+            } else if p.to_string_lossy().ends_with(".saving") || p.to_string_lossy().ends_with(".new") {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_full_disk_never_takes_the_app_down_loses_nothing_drawn_and_leaves_no_half_files() {
+        let dir = folder("full");
+        let path = dir.join("Full.tsproj");
+        new_file(&path, 200, 100);
+        let s = opened(&path);
+        s.set_settings_folder(dir.join("settings").to_string_lossy().into_owned());
+        s.set_palette_folder(dir.join("palettes").to_string_lossy().into_owned());
+        let library = crate::ProjectLibrary::new(dir.join("projects").to_string_lossy().into_owned());
+        stroke(&s, 100.0);
+        assert!(s.save().unwrap());
+        let before = std::fs::read(&path).unwrap();
+        // the disk fills: each write finds room for 100 bytes only
+        crate::NO_SPACE.with(|n| n.set(Some(100)));
+        s.add_drawing();
+        stroke(&s, 60.0);
+        // the save fails softly and is told once, the file as last saved
+        assert!(matches!(s.save(), Err(FileError::Io { .. })));
+        assert!(s.save_trouble().is_some());
+        make_due(&s);
+        assert!(s.autosave().is_err());
+        assert!(s.save_trouble().is_none(), "told once until a save works");
+        // picking colours, palettes and settings keep what they can, never failing the app
+        s.set_colour_hex("#12ab34".into());
+        s.colour_picker_closed();
+        s.add_palette();
+        s.set_colour_hex("#ff8800".into());
+        s.colour_picker_closed();
+        // a new project can't be made: said so, nothing left of it
+        let made = library.create(crate::library::ProjectConfig {
+            name: "New".into(),
+            width: 200,
+            height: 100,
+            fps: 12,
+            keyframing: false,
+        });
+        assert!(made.is_err());
+        let half = half_made(&dir);
+        let unchanged = std::fs::read(&path).unwrap() == before;
+        // room again: the next save keeps everything drawn, and the work goes on as it was
+        crate::NO_SPACE.with(|n| n.set(None));
+        assert!(s.save().unwrap());
+        assert!(s.save_trouble().is_none());
+        let back = opened(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(half.is_empty(), "{half:?}");
+        assert!(unchanged);
+        assert_eq!(painted(&back.timeline()), 2);
+    }
+
+    #[test]
+    fn a_new_project_saved_as_the_app_left_opens_again_whole_after_the_system_ends_the_app() {
+        let dir = folder("ended");
+        let projects = dir.join("projects").to_string_lossy().into_owned();
+        let library = crate::ProjectLibrary::new(projects.clone());
+        let path = library
+            .create(crate::library::ProjectConfig {
+                name: "Walk".into(),
+                width: 200,
+                height: 100,
+                fps: 12,
+                keyframing: false,
+            })
+            .unwrap();
+        let s = opened(Path::new(&path));
+        library.settled();
+        // things put in its timeline: a drawing, and a second on a frame of its own
+        stroke(&s, 40.0);
+        s.add_drawing();
+        stroke(&s, 60.0);
+        let drawn = s.timeline();
+        assert_eq!(painted(&drawn), 2);
+        // the save as the app left the front, then the system ends the app: nothing else of it runs
+        // (no close, no destructor)
+        assert!(s.save().unwrap());
+        std::mem::forget(s);
+        std::mem::forget(library);
+        // the next run finds the project it left and opens it, its timeline as drawn
+        let next = crate::ProjectLibrary::new(projects);
+        let found = next.reopen();
+        let back = opened(Path::new(&path));
+        let timeline = back.timeline();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(path));
+        assert_eq!(painted(&timeline), 2);
+        assert_eq!(timeline.length, drawn.length);
+        let cells = |t: &TimelineInfo| {
+            t.rows.iter().map(|r| r.cells.iter().map(|c| (c.start, c.length)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        assert_eq!(cells(&timeline), cells(&drawn));
+    }
+
     #[test]
     fn a_save_cut_off_mid_write_leaves_the_last_whole_project() {
         let dir = folder("halfway");

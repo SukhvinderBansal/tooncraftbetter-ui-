@@ -432,11 +432,7 @@ fn import_one(dir: Option<&Path>, file: &ImportFile) -> Result<Vec<String>, Stri
     if !path.exists() {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let beside = dir.join(format!(".{name}.new"));
-        std::fs::write(&beside, &file.bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&beside, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&beside);
-            e.to_string()
-        })?;
+        crate::write_beside(&beside, &path, &file.bytes).map_err(|e| e.to_string())?;
     }
     let mut families: Vec<String> = Vec::new();
     for f in fonts::register_file(&path) {

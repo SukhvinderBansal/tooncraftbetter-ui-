@@ -115,6 +115,21 @@ impl Look {
         }
     }
 
+    /// How far from a stamp's middle (radius `radius`) its shape can lay anything, along its own
+    /// turned and squashed axes in units of the radius (as the length of (u, v)): a little past
+    /// the round's soft rim, or past the farthest drawn pixel of its pictures; endless (its whole
+    /// square) when inverted.
+    pub(crate) fn round_reach(&self, radius: f32) -> f32 {
+        let r = radius.max(1e-4);
+        if self.inverted {
+            f32::INFINITY
+        } else if self.pictured() {
+            self.shape.into_iter().chain(self.tips.iter().copied()).map(drawn_reach).fold(0.0, f32::max) + 3.0 / r
+        } else {
+            (r + 2.0) / r
+        }
+    }
+
     /// Whether any stamp is laid from a picture.
     fn pictured(&self) -> bool {
         self.shape.is_some() || !self.tips.is_empty()
@@ -1107,16 +1122,43 @@ impl TileWork {
     }
 }
 
+/// How far from its middle a shape picture draws anything, in units of its half side (as the
+/// length of (u, v), each −1 … 1): its farthest drawn pixel and two more, as reading between
+/// pixels can reach. Worked out once for each picture.
+fn drawn_reach(picture: &'static BrushTexture) -> f32 {
+    static KNOWN: std::sync::Mutex<Vec<(usize, f32)>> = std::sync::Mutex::new(Vec::new());
+    let key = std::ptr::from_ref(picture) as usize;
+    if let Ok(known) = KNOWN.lock()
+        && let Some(&(_, reach)) = known.iter().find(|(k, _)| *k == key)
+    {
+        return reach;
+    }
+    let px = picture.pixels();
+    let n = picture.side().max(1);
+    let across = |k: usize| ((2 * k + 1) as f32 / n as f32 - 1.0).abs();
+    let farthest = px
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| **v > 0)
+        .map(|(k, _)| across(k % n).hypot(across(k / n)))
+        .fold(0.0, f32::max);
+    let reach = farthest + 4.0 / n as f32;
+    if let Ok(mut known) = KNOWN.lock() {
+        known.push((key, reach));
+    }
+    reach
+}
+
 /// A batch of stamps reaching this many pixels or more (each reached by one stamp counted once) is
 /// laid by several threads, each taking whole tiles: below it, starting them costs more than they
 /// save.
-const SHARED_FROM: usize = 128 * 1024;
+pub(crate) const SHARED_FROM: usize = 128 * 1024;
 /// The most threads a batch is shared among.
 const MOST_THREADS: usize = 8;
 
 /// How many threads share `items` things to do, when there are `from` or more (and the device has
 /// the cores): one otherwise.
-fn sharing(items: usize, from: bool) -> usize {
+pub(crate) fn sharing(items: usize, from: bool) -> usize {
     if !from || items < 2 {
         return 1;
     }
@@ -1125,7 +1167,7 @@ fn sharing(items: usize, from: bool) -> usize {
 
 /// Runs `job(k)` for each `k` below `count` on `threads` threads (this one among them), each
 /// taking the next `k` as it comes free (a phone's slower cores take fewer).
-fn each_shared(count: usize, threads: usize, job: impl Fn(usize) + Sync) {
+pub(crate) fn each_shared(count: usize, threads: usize, job: impl Fn(usize) + Sync) {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || {
         loop {

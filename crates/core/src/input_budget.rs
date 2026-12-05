@@ -133,11 +133,39 @@ mod tests {
     /// (a frame every 16 ms, or as long as the last took): how long after the mouse stops the
     /// drawing catches up, with `budget`; how much it erased; and the longest one move took.
     fn caught_up_after(budget: Option<Duration>) -> (Duration, u64, Duration) {
+        let r = scrub(Tool::Eraser, None, budget);
+        (r.caught, r.before.saturating_sub(r.after), r.slowest)
+    }
+
+    /// What a scrub did: how long after the mouse stopped the drawing caught up, the longest one
+    /// move took, all the moves took, the canvas's ink (its pixels' alpha, summed) before and
+    /// after, and whether any pixel changed.
+    struct Scrub {
+        caught: Duration,
+        slowest: Duration,
+        spent: Duration,
+        before: u64,
+        after: u64,
+        changed: bool,
+    }
+
+    /// Tool `tool` (at its greatest size where it has one) scrubbed as in [`caught_up_after`] over
+    /// a canvas painted in upright stripes 40 px wide: the session's own (1920 × 1080, shown 1:1) or
+    /// a new one `side` (fitted into the same view).
+    fn scrub(tool: Tool, side: Option<(u32, u32)>, budget: Option<Duration>) -> Scrub {
         let s = Session::new();
         s.set_viewport(1920.0, 1080.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        if let Some((w, h)) = side {
+            let p = tooncraft_engine::project::Project::new("big", w, h, 24);
+            s.with(|st| st.editor.open(p, &tooncraft_engine::projfile::EditState::default()));
+        }
         s.with(|st| {
             if let Some(l) = st.editor.current_drawing_mut().and_then(|d| d.layers.get_mut(0)) {
-                l.pixels.paste(0, 0, 1920, 1080, &[40, 40, 40, 255].repeat(1920 * 1080));
+                let (w, h) = (l.pixels.width(), l.pixels.height());
+                let row: Vec<u8> = (0..w)
+                    .flat_map(|x| if x / 40 % 2 == 0 { [40, 40, 40, 255] } else { [200, 120, 40, 255] })
+                    .collect();
+                l.pixels.paste(0, 0, w, h, &row.repeat(h as usize));
             }
             st.editor.changed();
         });
@@ -147,9 +175,17 @@ mod tests {
                 p.read_rect(p.bounds()).chunks(4).map(|c| u64::from(c[3])).sum::<u64>()
             })
         };
-        let before = ink(&s);
-        s.tap_tool(Tool::Eraser);
-        s.set_brush_size(1.0);
+        let pixels = |s: &Session| {
+            s.with(|st| {
+                let p = &st.editor.current_drawing().unwrap().layers[0].pixels;
+                p.read_rect(p.bounds())
+            })
+        };
+        let (before, was) = (ink(&s), pixels(&s));
+        s.tap_tool(tool);
+        if tool.has_brush() {
+            s.set_brush_size(1.0);
+        }
         // (the mouse at time t, in milliseconds: across and back 1,200 pixels every 200 ms, working
         // down the canvas, so that the eraser keeps finding paint)
         let at = |t: u32| {
@@ -172,7 +208,7 @@ mod tests {
         let mut next = 0usize;
         // (when the last move was handled: the drawing caught up with the mouse)
         let last_move = events.len() - 2;
-        let (mut caught, mut slowest) = (Duration::ZERO, Duration::ZERO);
+        let (mut caught, mut slowest, mut spent) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         while next < events.len() {
             let due = events.iter().skip(next).take_while(|e| e.time <= clock.as_secs_f64()).count().max(1);
             let frame: Vec<PointerEvent> = events[next..next + due].to_vec();
@@ -188,7 +224,9 @@ mod tests {
                 }
                 let one = Instant::now();
                 s.pointer(e);
-                slowest = slowest.max(one.elapsed());
+                let took = one.elapsed();
+                slowest = slowest.max(took);
+                spent += took;
                 if first + k == last_move {
                     caught = clock + began.elapsed();
                 }
@@ -196,7 +234,8 @@ mod tests {
             clock += began.elapsed().max(Duration::from_millis(16));
         }
         // how long after the mouse stopped the drawing caught up with it
-        (caught.saturating_sub(Duration::from_millis(u64::from(last))), before - ink(&s), slowest)
+        let caught = caught.saturating_sub(Duration::from_millis(u64::from(last)));
+        Scrub { caught, slowest, spent, before, after: ink(&s), changed: pixels(&s) != was }
     }
 
     /// A big eraser scrubbed fast with the mouse never falls seconds behind it: with the frame's
@@ -216,6 +255,27 @@ mod tests {
         assert!(with < bound, "{with:?} against {bound:?}");
     }
 
+    /// The smudge at its greatest size (507 px, a stamp every pixel along the stroke) scrubbed fast
+    /// over stripes keeps up as the eraser does: caught up within 100 ms of the mouse stopping (or
+    /// four of its slowest moves, as a move can take longer than a frame), and no one move takes
+    /// 800 ms (laid stamp by stamp over each stamp's whole area, one move took 45 s and the drawing
+    /// caught up 5 s after the mouse stopped; now a move takes about 520 ms at most and the drawing
+    /// catches up in 400 to 900 ms, on the PC in a debug build).
+    #[test]
+    fn a_big_smudge_scrubbed_fast_catches_up_with_the_mouse() {
+        let r = scrub(Tool::Smudge, None, Some(MOVE_BUDGET));
+        println!(
+            "the smudge at its greatest size, scrubbed fast: caught up {:.0} ms after the mouse stopped (a move              {:.1} ms at most, {:.0} ms in all)",
+            r.caught.as_secs_f64() * 1000.0,
+            r.slowest.as_secs_f64() * 1000.0,
+            r.spent.as_secs_f64() * 1000.0
+        );
+        assert!(r.changed, "it smudged");
+        let bound = Duration::from_millis(100).max(r.slowest * 4);
+        assert!(r.caught < bound, "{:?} against {bound:?}", r.caught);
+        assert!(r.slowest < Duration::from_millis(800), "{:?}", r.slowest);
+    }
+
     /// The same without the budget, to compare (`cargo test -p tooncraft-core --lib -- --ignored
     /// --nocapture without_the_budget`).
     #[test]
@@ -223,5 +283,40 @@ mod tests {
     fn a_big_eraser_scrubbed_fast_without_the_budget() {
         let (without, _, _) = caught_up_after(None);
         println!("without the budget: caught up {:.0} ms after the mouse stopped", without.as_secs_f64() * 1000.0);
+    }
+
+    /// Every tool that drags over the canvas scrubbed fast (as in [`caught_up_after`], with the
+    /// frame's budget) over the 1920 × 1080 canvas shown 1:1 and over the largest, 4096 × 4096,
+    /// fitted: how long after the mouse stopped each caught up, its slowest move and all its moves'
+    /// time (`cargo test -p tooncraft-core --lib -- --ignored --nocapture fast_drags_measured`).
+    #[test]
+    #[ignore]
+    fn fast_drags_measured() {
+        let tools = [
+            Tool::Brush,
+            Tool::Eraser,
+            Tool::Smudge,
+            Tool::Selection,
+            Tool::Pointer,
+            Tool::Pipette,
+            Tool::Fill,
+            Tool::Path,
+        ];
+        for side in [None, Some((4096, 4096))] {
+            for tool in tools {
+                let r = scrub(tool, side, Some(MOVE_BUDGET));
+                println!(
+                    "{tool:?} over {}: caught up {:.0} ms after the mouse stopped, slowest move {:.1} ms, all moves {:.0} \
+                     ms, ink {} -> {}, changed {}",
+                    side.map_or("1920 x 1080".to_string(), |(w, h)| format!("{w} x {h}")),
+                    r.caught.as_secs_f64() * 1000.0,
+                    r.slowest.as_secs_f64() * 1000.0,
+                    r.spent.as_secs_f64() * 1000.0,
+                    r.before,
+                    r.after,
+                    r.changed
+                );
+            }
+        }
     }
 }

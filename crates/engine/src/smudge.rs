@@ -3,12 +3,12 @@
 //! The brush carries a patch of the picture over its stamp, taken up where the stroke starts, and
 //! smears it on through the wet mix (see [`crate::wet`]): at the stamps of each pen sample the patch
 //! mixes with the picture now under the last of them, keeping as much of itself as the stamp is wet
-//! (0.8 of the strength, with the brush's wetness controls), in linear light; then each stamp mixes
-//! the patch into the layer as far as its shape, its opacity and the strength say. All in
-//! premultiplied values, so transparency is dragged as well as colour (a smudge can thin paint out
-//! as well as spread it) and never makes colour out of nothing. On a layer whose transparency is
-//! locked the alpha stays: each pixel's colour goes toward the carried colour as far as the stamp
-//! mixes and the carried paint covers.
+//! (0.8 of the strength, with the brush's wetness controls), in linear light; then the stamps mix
+//! the patch into the layer a run of them at a time, as far as their shapes, their opacity and the
+//! strength say. All in premultiplied values, so transparency is dragged as well as colour (a
+//! smudge can thin paint out as well as spread it) and never makes colour out of nothing. On a
+//! layer whose transparency is locked the alpha stays: each pixel's colour goes toward the carried
+//! colour as far as the stamps mix and the carried paint covers.
 
 use crate::brush::{BrushSettings, Dab};
 use crate::geom::IRect;

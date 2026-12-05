@@ -74,6 +74,7 @@ import io.github.artcraftandroid.tooncraft.core.keptPictures
 import io.github.artcraftandroid.tooncraft.core.GridCell
 import io.github.artcraftandroid.tooncraft.core.GridView
 import io.github.artcraftandroid.tooncraft.core.GridWindow
+import io.github.artcraftandroid.tooncraft.core.GroupLoop
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.KeyRowInfo
 import io.github.artcraftandroid.tooncraft.core.LayerList
@@ -90,10 +91,12 @@ import io.github.artcraftandroid.tooncraft.core.drawingMarks
 import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameX
 import io.github.artcraftandroid.tooncraft.core.gridLooks
+import io.github.artcraftandroid.tooncraft.core.groupCellStrip
 import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
+import io.github.artcraftandroid.tooncraft.core.markerStrip
 import io.github.artcraftandroid.tooncraft.core.loopBand
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.labelGap
@@ -161,6 +164,19 @@ private class Thumbs {
         strips[key]?.let { return it }
         if (strips.size >= KEPT_STRIPS) strips.clear()
         return drawingCellStrip(cell.length, fw, cell.clear, cell.heldFrom).also { strips[key] = it }
+    }
+
+    /** What a group's cell is laid from: its frames, its frames' width and how it repeats. */
+    private data class GroupStripKey(val start: UInt, val end: UInt, val fw: Float, val looping: GroupLoop?)
+
+    private val groupStrips = HashMap<GroupStripKey, List<StripPicture>>()
+
+    /** The pictures along group [row]'s cell, over frames to [end] (the scene's length unless bounded), its frames [fw] wide: asked of the core (which needs no session for them) once for each span, width and loop, so drawing the cells waits for nothing. */
+    fun groupStrip(row: RowInfo, end: UInt, fw: Float): List<StripPicture> {
+        val key = GroupStripKey(row.spanStart, end, fw, row.groupLoop)
+        groupStrips[key]?.let { return it }
+        if (groupStrips.size >= KEPT_STRIPS) groupStrips.clear()
+        return groupCellStrip(row.spanStart, end, fw, row.groupLoop).also { groupStrips[key] = it }
     }
 
     private fun picture(s: Session, key: PictureKey, version: ULong): ImageBitmap? {
@@ -349,9 +365,10 @@ fun Timeline(
     val latestWindow by rememberUpdatedState(GridWindow(scroll, cellsWidth, bottomTop - rowsTop))
     val unit = LocalDensity.current.density
     val fontScale = LocalDensity.current.fontScale
-    // the markers' strip: their comments measured here, laid out by the core
+    // the markers' strip: their comments measured here, laid out by the core from what the timeline
+    // told of them (the session not asked: a scroll or a frame played never waits for it)
     val markerWidths = remember(tl.markers, fontScale) { markerTextWidths(measurer, tl.markers, unit, fontScale) }
-    val markerViews = remember(vm.version, scroll, markerWidths, cellsWidth) { s.markerStrip(frameWidth, scroll, cellsWidth, markerWidths) }
+    val markerViews = remember(tl.markers, frameWidth, scroll, markerWidths, cellsWidth) { markerStrip(tl.markers, markerWidths, frameWidth, scroll, cellsWidth) }
     val markerLooks = remember(Look.light) { markerLooks(Look.light) }
     val latestRulerH by rememberUpdatedState(rulerH)
     val latestWidths by rememberUpdatedState(markerWidths)
@@ -840,7 +857,7 @@ private fun DrawScope.drawCells(s: Session, tl: TimelineInfo, thumbs: Thumbs, me
                 val gx = x(row.spanStart)
                 val gw = x(maxOf(end, row.spanStart) + 1u) - u - gx
                 drawRoundRect(rgb(t.foreground).copy(alpha = z.groupCellAlpha), Offset(gx, y), Size(gw, rowH - u), CornerRadius(z.cellRadius * u))
-                stripPictures(s.groupStrip(row.index, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
+                stripPictures(thumbs.groupStrip(row, end, fw), gx, y, gw, rowH - u, 1f) { thumbs.group(s, row, it) }
             }
             for (cell in row.cells) {
                 if (cell.id in hidden) continue
@@ -1045,7 +1062,8 @@ private fun DrawScope.drawGridCell(s: Session, tl: TimelineInfo, thumbs: Thumbs,
         drawRoundRect(rgb(Look.theme.foreground).copy(alpha = z.groupCellAlpha * cell.alpha), Offset(x, y), Size(w, h), CornerRadius(z.cellRadius * u))
         // its pictures go with it
         val row = tl.rows.firstOrNull { it.index == cell.row && it.group } ?: return
-        stripPictures(s.groupStrip(row.index, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
+        val end = if (row.spanEnd == 0u) tl.length else row.spanEnd
+        stripPictures(thumbs.groupStrip(row, end, fw), x, y, w, h, cell.alpha) { thumbs.group(s, row, it) }
         return
     }
     val row = tl.rows.firstOrNull { it.index == cell.row }

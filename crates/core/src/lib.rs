@@ -128,7 +128,7 @@ pub use clips_api::{
 pub use colour_api::{ColourPickerView, OpacitySlider, PaletteView};
 pub use colours::{ColourSizes, ColourTab, ValueKind, ValueSlider, WheelLayout, WheelPart, WheelPoint};
 pub use editor::camera::{CameraOverlay, FieldInfo, RowAddItem, row_add_label};
-pub use editor::cell_strip::StripPicture;
+pub use editor::cell_strip::{GroupLoop, StripPicture};
 pub use editor::guides::{
     GuideFill, GuideHandle, GuideMenu, GuideOverlay, GuidePageLooks, GuidePath, guide_page_looks,
 };
@@ -166,7 +166,7 @@ pub use fonts_api::{
     sample_font, system_font_folders, typeface_label, typeface_looks,
 };
 pub use gesture_api::pipette_looks;
-pub use grid_api::{GridLooks, drawing_cell_strip, fit_picture, grid_looks};
+pub use grid_api::{GridLooks, drawing_cell_strip, fit_picture, grid_looks, group_cell_strip};
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{
     EasingAction, EasingLooks, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_looks,

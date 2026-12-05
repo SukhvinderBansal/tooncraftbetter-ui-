@@ -354,7 +354,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
                 if !hidden(r.id) {
                     let (x0, x1) = (x_of(r.span_start), x_of(end.max(r.span_start) + 1) - 1.0);
                     group_cell(&clip, x0, x1, y);
-                    group_pictures(ui, session, state, &clip, r, x0, x1, y, fw);
+                    group_pictures(ui, session, state, &clip, r, x0, x1, y, fw, tl.length);
                 }
             }
             Some(r) => {
@@ -837,7 +837,8 @@ fn group_cell(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
 }
 
 /// The pictures along group of rows `row`'s cell, from `x0` to `x1` at the row whose top is `y`
-/// (frames `fw` wide): each fitted into its place, centred, cut at the cell's end.
+/// (frames `fw` wide, the scene `length` frames long): each fitted into its place, centred, cut at
+/// the cell's end.
 #[allow(clippy::too_many_arguments)]
 fn group_pictures(
     ui: &Ui,
@@ -849,10 +850,12 @@ fn group_pictures(
     x1: f32,
     y: f32,
     fw: f32,
+    length: u32,
 ) {
     let cell = Rect::from_min_max(pos2(x0, y), pos2(x1, y + chrome::TIMELINE_ROW - 1.0));
     let version = row.group_version;
-    let strip = session.group_strip(row.index, fw);
+    let end = if row.span_end == 0 { length } else { row.span_end };
+    let strip = tooncraft_core::group_cell_strip(row.span_start, end, fw, row.group_loop);
     strip_pictures(p, cell, &strip, |frame| {
         state.thumbs.picture(ui, session, PictureKey::Group { row: row.index, frame }, version)
     });
@@ -1027,7 +1030,7 @@ fn paint_grid_cell(
         group_cell(p, at.x, x1, at.y);
         // its pictures go with it
         if let Some(row) = tl.rows.iter().find(|r| r.index == cell.row && r.group) {
-            group_pictures(ui, session, state, p, row, at.x, x1, at.y, fw);
+            group_pictures(ui, session, state, p, row, at.x, x1, at.y, fw, tl.length);
         }
         return;
     }

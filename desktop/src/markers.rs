@@ -355,7 +355,8 @@ pub fn ruler(
     scroll: f32,
 ) {
     let widths = text_widths(ui, &tl.markers);
-    let views = session.marker_strip(fw, scroll, cells.width(), widths.clone());
+    let views =
+        tooncraft_core::chrome::markers::marker_strip(tl.markers.clone(), widths.clone(), fw, scroll, cells.width());
     strip(ui, cells, ruler.top(), &views);
     let col = tooncraft_core::chrome::current_frame_box(
         cells.left() + tooncraft_core::chrome::frame_x(tl.frame, fw, scroll),

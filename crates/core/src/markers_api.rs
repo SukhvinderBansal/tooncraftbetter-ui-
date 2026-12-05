@@ -1,7 +1,7 @@
 //! Frame markers and Select From Markers, for the interfaces.
 
 use crate::Session;
-use crate::chrome::markers::{MarkerView, RulerTap};
+use crate::chrome::markers::RulerTap;
 use crate::editor::markers::{self as m, CursorAction, CursorMenu, MarkerEdit, MarkerInfo};
 
 /// The markers' measures (points; see `editor::markers`), for an interface that can't read the
@@ -42,17 +42,10 @@ pub fn marker_sizes() -> MarkerSizes {
 
 #[uniffi::export]
 impl Session {
-    /// The ruler's strip of the scene's markers for cells `width` wide, frames `frame_width` wide,
-    /// scrolled by `scroll`; `text_widths`: the timeline's markers' comments' widths, in its order
-    /// (see [`crate::chrome::markers::marker_strip`]).
-    pub fn marker_strip(&self, frame_width: f32, scroll: f32, width: f32, text_widths: Vec<f32>) -> Vec<MarkerView> {
-        self.edit(|e| e.marker_strip(frame_width, scroll, width, text_widths))
-    }
-
     /// A tap at `x`, `y` on the ruler (from the cells' left and the ruler's top), the strip laid as
-    /// [`Session::marker_strip`] lays it: the play cursor (its menu opens), a marker (its info
-    /// opens), or a frame, which the playhead goes to. The cursor and the markers take taps round
-    /// them as far as [`Session::touch_growth`] says.
+    /// [`crate::chrome::markers::marker_strip`] lays it: the play cursor (its menu opens), a marker
+    /// (its info opens), or a frame, which the playhead goes to. The cursor and the markers take
+    /// taps round them as far as [`Session::touch_growth`] says.
     pub fn ruler_tap(
         &self,
         x: f32,
@@ -189,5 +182,85 @@ mod tests {
         s.with(|st| st.editor.set_magnetic(false));
         s.ruler_scrub(at(28, 4.0), 4.0, 0.0);
         assert_eq!(frame(&s), 28);
+    }
+
+    /// The ruler lays its markers' strip from the markers the timeline was told of: the same views
+    /// the session gives, without asking it. Asked of the session, the strip waited each time the
+    /// timeline scrolled or a frame played while the session was held elsewhere (a frame gathered,
+    /// a stroke, a save); now laying it takes well under a frame however long it is held.
+    #[test]
+    fn the_ruler_lays_its_markers_without_waiting_for_the_session() {
+        use std::time::{Duration, Instant};
+
+        use tooncraft_engine::markers::FrameMarker;
+        use tooncraft_engine::project::Project;
+        use tooncraft_engine::projfile::EditState;
+
+        let session = Session::new();
+        let s = &session;
+        // 200 markers of one to three frames, every other one with a comment, over 600 frames
+        let mut p = Project::new("markers", 256, 256, 24);
+        p.scenes[0].markers = (0..200u32)
+            .map(|k| FrameMarker {
+                start: 1 + 3 * k,
+                end: 1 + 3 * k + k % 3,
+                comment: if k % 2 == 0 { format!("Marker {k}") } else { String::new() },
+                colour: None,
+                looped: k % 7 == 0,
+            })
+            .collect();
+        s.with(|st| st.editor.open(p, &EditState::default()));
+        let tl = s.timeline();
+        assert_eq!(tl.markers.len(), 200);
+        let widths: Vec<f32> = tl.markers.iter().map(|m| 6.5 * m.comment.len() as f32).collect();
+        let (fw, width) = (20.0, 1200.0);
+        let told =
+            |scroll: f32| crate::chrome::markers::marker_strip(tl.markers.clone(), widths.clone(), fw, scroll, width);
+        let asked = |scroll: f32| s.edit(|e| e.marker_strip(fw, scroll, width, widths.clone()));
+        let scrolls: Vec<f32> = (0..60).map(|k| k as f32 * 197.0).collect();
+        for &scroll in &scrolls {
+            assert_eq!(told(scroll), asked(scroll), "scrolled {scroll}");
+        }
+        assert!(told(0.0).len() >= 15, "too few markers in view to measure");
+
+        // a scroll's 60 frames, each laying the strip again: asked of the free session and told
+        let pass = |lay: &dyn Fn(f32) -> Vec<crate::chrome::markers::MarkerView>| {
+            (0..5)
+                .map(|_| {
+                    let t = Instant::now();
+                    for &scroll in &scrolls {
+                        std::hint::black_box(lay(scroll));
+                    }
+                    t.elapsed()
+                })
+                .min()
+                .unwrap_or(Duration::MAX)
+        };
+        let (before, now) = (pass(&asked), pass(&told));
+        println!("60 strips of 200 markers: {before:?} asking the session, {now:?} from the timeline's markers");
+        assert!(now < Duration::from_millis(20), "60 strips laid in {now:?}");
+
+        // the session held elsewhere for 300 ms: the strips laid at once, one asked of it waits
+        let hold = Duration::from_millis(300);
+        let (held_pass, waited) = std::thread::scope(|scope| {
+            let (taken, holding) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _held = s.shared.state.lock();
+                let _ = taken.send(());
+                std::thread::sleep(hold);
+            });
+            let _ = holding.recv();
+            let laid = Instant::now();
+            for &scroll in &scrolls {
+                std::hint::black_box(told(scroll));
+            }
+            let laid = laid.elapsed();
+            let one = Instant::now();
+            std::hint::black_box(asked(0.0));
+            (laid, one.elapsed())
+        });
+        println!("held 300 ms: 60 strips laid in {held_pass:?}; one asked of the session waited {waited:?}");
+        assert!(held_pass < Duration::from_millis(20), "60 strips laid in {held_pass:?} while the session was held");
+        assert!(waited > hold / 2, "the session wasn't held ({waited:?}): the test measured nothing");
     }
 }

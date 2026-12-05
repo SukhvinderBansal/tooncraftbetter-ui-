@@ -32,6 +32,8 @@ pub(crate) mod input;
 pub(crate) mod interface;
 pub mod notes;
 mod runs;
+#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
+pub(crate) use runs::{gl_first, never_drew_let_go};
 pub(crate) mod settings_told;
 pub mod share;
 pub(crate) mod stroke_lag;

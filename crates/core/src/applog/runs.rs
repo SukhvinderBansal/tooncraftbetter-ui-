@@ -11,6 +11,7 @@
 //!   record the run before left is told in this run's log.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::{clock, date};
 
@@ -241,6 +242,13 @@ pub(crate) fn run_before_lines(dir: &Path) -> Vec<String> {
 /// Tells in the log how the run before ended and the GPU start record it left (see
 /// [`run_before_lines`]), off the caller's thread: the run before's log is read for it.
 pub(crate) fn note_run_before(dir: &Path) {
+    // (read here, before this run's canvas writes its own record over it)
+    if let Ok(text) = std::fs::read_to_string(dir.join(GPU_START_RECORD))
+        && gl_first_after(&text, env!("TOONCRAFT_VERSION"))
+    {
+        GL_FIRST.store(true, Ordering::Release);
+        log::warn!(target: "runs", "{GL_FIRST_TOLD}");
+    }
     let dir = dir.to_path_buf();
     let told = std::thread::Builder::new().name("tooncraft-runs".to_owned()).spawn(move || {
         for line in run_before_lines(&dir) {
@@ -269,6 +277,53 @@ pub(crate) fn record_shown(text: &str) -> Option<String> {
     })
 }
 
+/// Whether the canvas's GPU devices are made with OpenGL ES first (see [`gl_first_after`] and
+/// [`never_drew_let_go`]): the usual way first until then.
+static GL_FIRST: AtomicBool = AtomicBool::new(false);
+
+/// The stage the window's latest GPU start got to ([`GpuStart`] as a number, 0 for none) and
+/// whether its device was OpenGL ES's.
+static STAGE: AtomicU8 = AtomicU8::new(0);
+static STAGE_GL: AtomicBool = AtomicBool::new(false);
+
+/// What the log says as the canvas's devices are made with OpenGL ES first from then on.
+pub const GL_FIRST_TOLD: &str = "the GPU's usual way made a device that never drew a frame before the app or its window went: the canvas drawn with OpenGL ES from now on";
+
+/// Whether the canvas's GPU devices are made with OpenGL ES first.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn gl_first() -> bool {
+    GL_FIRST.load(Ordering::Acquire)
+}
+
+/// Whether the GPU start record `text` left by the run before says to make the canvas's devices
+/// with OpenGL ES first in this run (`version`: this app's): the same app made a device the usual
+/// way that never drew a frame before the run ended (a driver that hangs or crashes before its
+/// first frame, the canvas black and the app taken down as it is left), or the run before drew
+/// with OpenGL ES (it came to it as the usual way failed). A record of another version tries the
+/// usual way again.
+pub(crate) fn gl_first_after(text: &str, version: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let (Some(stage), Some(by)) = (lines.next(), lines.next()) else { return false };
+    if by != format!("ToonCraft {version}") {
+        return false;
+    }
+    let gl = stage.starts_with("Gl ");
+    if gl { stage.starts_with("Gl drew (") } else { stage.contains(" made (") }
+}
+
+/// The window was let go of while its render thread was still on a frame (see
+/// `Session::detach_window`): if the device it made the usual way never drew a frame, the next
+/// devices are made with OpenGL ES first (whether that started now).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn never_drew_let_go() -> bool {
+    let made_usual = STAGE.load(Ordering::Acquire) != 3 && !STAGE_GL.load(Ordering::Acquire);
+    if made_usual && !GL_FIRST.swap(true, Ordering::AcqRel) {
+        log::warn!("{GL_FIRST_TOLD}");
+        return true;
+    }
+    false
+}
+
 /// How far the window's GPU has got in its start (see [`gpu_start`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuStart {
@@ -294,8 +349,17 @@ pub(crate) fn record_text(stage: GpuStart, backend: &str, name: &str) -> String 
 /// record in the log's folder, so that a start that never gets further says where it stopped.
 /// Nothing while the log has no folder.
 pub fn gpu_start(stage: GpuStart, gpu: Option<&tooncraft_gpu::Gpu>) {
-    let Some(dir) = super::log_folder() else { return };
     let info = gpu.map(|g| g.adapter.get_info());
+    STAGE.store(
+        match stage {
+            GpuStart::Trying => 1,
+            GpuStart::Drew => 3,
+            GpuStart::Made => 2,
+        },
+        Ordering::Release,
+    );
+    STAGE_GL.store(info.as_ref().is_some_and(|i| i.backend == tooncraft_gpu::wgpu::Backend::Gl), Ordering::Release);
+    let Some(dir) = super::log_folder() else { return };
     let backend = info.as_ref().map_or_else(String::new, |i| format!("{:?}", i.backend));
     let name = info.as_ref().map_or("", |i| i.name.as_str());
     // (not written whole: a record cut short by a crash still says it was being written)
@@ -657,5 +721,25 @@ mod tests {
         assert!(line.ends_with("KB more of it left out ...]"), "{}", &line[line.len() - 80..]);
         assert!(line.contains("\n    a line of a trace\n"));
         assert_eq!(reason_words(99), "a reason this version doesn't know");
+    }
+
+    /// A device made the usual way that never drew before the run ended (on one GPU the canvas
+    /// stayed black and the app crashed in its driver as the project was left, run after run):
+    /// the next run draws with OpenGL ES, and keeps to it while it draws, until another version.
+    #[test]
+    fn a_usual_device_that_never_drew_has_the_next_run_draw_with_opengl_es() {
+        let v = "0.0.1-beta";
+        let left = |stage: GpuStart, backend: &str| {
+            record_text(stage, backend, "PowerVR Rogue GE8320").replace(env!("TOONCRAFT_VERSION"), v)
+        };
+        assert!(gl_first_after(&left(GpuStart::Made, "Vulkan"), v));
+        assert!(gl_first_after(&left(GpuStart::Drew, "Gl"), v));
+        assert!(!gl_first_after(&left(GpuStart::Drew, "Vulkan"), v));
+        assert!(!gl_first_after(&left(GpuStart::Made, "Gl"), v));
+        assert!(!gl_first_after(&left(GpuStart::Trying, ""), v));
+        // another version's record: the usual way again
+        assert!(!gl_first_after(&left(GpuStart::Made, "Vulkan"), "0.0.2"));
+        assert!(!gl_first_after("", v));
+        assert!(!gl_first_after("Vulkan made (PowerVR Rogue GE8320)\n", v));
     }
 }

@@ -3535,6 +3535,9 @@ impl Session {
                         "the window let go of with its render thread still on a frame after {} ms: it ends on its own",
                         started.elapsed().as_millis()
                     );
+                    // (a device the usual way that hasn't drawn yet is stuck in its driver: the
+                    // next window's device is made with OpenGL ES)
+                    applog::never_drew_let_go();
                 }
             }
         }

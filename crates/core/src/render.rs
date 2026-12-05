@@ -72,7 +72,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     // losses in a row before their devices drew a frame, and whether devices are made with OpenGL
     // ES after too many (see tooncraft_gpu::remake_after_losses)
     let mut unseen = 0u32;
-    let mut gl = false;
+    let mut gl = crate::applog::gl_first();
     loop {
         let device = match crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, turn, gl)) {
             Ok((d, with_gl)) => {

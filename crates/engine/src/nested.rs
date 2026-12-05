@@ -49,6 +49,9 @@ pub struct Nested {
     /// With the working size of the effects' quality: what it lays is worked on at that full size,
     /// as the processor works on a group's picture (see [`Nested::group`]).
     pub full: Option<u32>,
+    /// With the working size of the effects' quality: its effects work within that size, as the
+    /// processor works on a picture larger than it (see [`Nested::made_smaller`]).
+    pub smaller: Option<u32>,
 }
 
 /// Whether the GPU runs effect `kind` over a laid-out frame's composite as the processor runs it
@@ -226,7 +229,7 @@ impl Nested {
         for item in &items {
             hash_item(item, &mut h);
         }
-        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new(), full: None }
+        Nested { key: h.finish(), size, area, paper, items, made, effects: Vec::new(), full: None, smaller: None }
     }
 
     /// What group or row `id` lays together on a canvas `size` (`items`, bottom first) under
@@ -254,7 +257,22 @@ impl Nested {
             hash_item(item, &mut h);
         }
         let key = Nested::effects_key(h.finish(), &effects);
-        Nested { key, size, area, paper: None, items, made: 0, effects, full }
+        Nested { key, size, area, paper: None, items, made: 0, effects, full, smaller: None }
+    }
+
+    /// This frame with its effects worked on within `cap` pixels a side, as the processor works
+    /// on a picture larger than that (see `effects::render::smaller_work`): the box round what its
+    /// composite paints made that much smaller first, the effects run there and the result mixed
+    /// back. Another picture, under a number of its own.
+    pub fn made_smaller(self, cap: u32) -> Nested {
+        Nested { key: Nested::smaller_key(self.key, cap), smaller: Some(cap), ..self }
+    }
+
+    /// The number of the frame numbered `key` worked on within `cap` (see [`Nested::made_smaller`]).
+    pub fn smaller_key(key: u64, cap: u32) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (key, 0x57_u8, cap).hash(&mut h);
+        h.finish()
     }
 
     /// The number of the frame numbered `key` under `effects` (see [`Nested::with_effects`]).

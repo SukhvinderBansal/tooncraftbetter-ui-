@@ -124,12 +124,17 @@ fn pixel_layer(p: &mut Project, pixels: Raster) -> DrawingLayer {
 /// carry effects told, and that no picture of theirs was made on the processor), else everything
 /// drawn and worked on by the processor. Read back.
 fn composite(gpu: &Gpu, p: &Project, on_gpu: bool) -> (Vec<u8>, usize) {
+    composite_at(gpu, p, on_gpu, render::cap(render::DEFAULT_QUALITY))
+}
+
+/// As [`composite`], the effects worked on within `cap` pixels a side.
+fn composite_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usize) {
     let mut p = p.clone();
     let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
     p.show_symbols(0, None, 1, &mut pictures);
     let clip = &p.scenes[0];
     let mut fx = EffectCache::default();
-    fx.update(clip, 1, render::cap(render::DEFAULT_QUALITY), &p.file);
+    fx.update(clip, 1, cap, &p.file);
     let d = &clip.layers[0].drawings[0];
     let carried = d.layers.iter().filter(|l| fx.nested(l.id).is_some()).count();
     let layers: Vec<Layered<FrameLayer<'_>>> = tooncraft_engine::layered::drawing_items(d, 0, |l| {
@@ -220,6 +225,39 @@ fn adjustments_and_pixelate_on_the_gpu_are_the_processors_within_a_level() {
         eprintln!("{name}: the largest difference {most}, {differing} of {} channels differ", want.len());
         assert!(most <= 1, "{name}: a channel differs by {most}");
         assert!(differing * 100 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
+/// At a lower quality, a symbol layer's adjustments and pixelate stay carried with its frame where
+/// the frame is larger than the working size: the GPU makes what it paints smaller as the
+/// processor does (to the working size, then by the two pixels the chain keeps free, or only by
+/// those), runs the effects there and mixes the result back. The canvas shows the processor's
+/// picture within a few levels, nearly all within one.
+#[test]
+fn effects_on_a_symbol_larger_than_the_working_size_stay_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    let chains: [(&str, Chain); 3] = [
+        ("all four", |p| vec![adjustments(p, -0.21, 0.4, 0.12, -0.3)]),
+        ("pixelate", |p| vec![pixelate(p, 9, (0.5, 0.5))]),
+        ("pixelate then adjustments", |p| vec![pixelate(p, 12, (0.5, 0.5)), adjustments(p, 0.5, 0.3, 0.05, 0.25)]),
+    ];
+    // made smaller twice; and by the two pixels alone (what it paints a pixel within the size)
+    let b = painted(300, 220, 7).content_bounds();
+    for cap in [160, b.width().max(b.height()) + 1] {
+        for (name, chain) in chains {
+            let name = format!("{name} within {cap}");
+            let p = one_picture_under(chain);
+            let (want, none) = composite_at(&gpu, &p, false, cap);
+            let (got, carried) = composite_at(&gpu, &p, true, cap);
+            assert_eq!((none, carried), (0, 1), "{name}");
+            let plain = composite_at(&gpu, &one_picture_under(|_| Vec::new()), false, cap).0;
+            assert_ne!(want, plain, "{name}: the effects change the picture");
+            let (most, differing, far) = compared(&name, &got, &want);
+            assert!(most <= 4, "{name}: a channel differs by {most}");
+            assert!(far * 200 <= want.len(), "{name}: {far} channels differ by more than a level");
+            assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
+        }
     }
 }
 
@@ -366,13 +404,18 @@ fn effects_on_a_symbol_past_its_canvas_on_the_gpu_are_the_processors() {
 /// of their pictures made on the processor), else everything drawn and worked on by the
 /// processor. Read back, with the ids of what carried its effects.
 fn scene(gpu: &Gpu, p: &Project, on_gpu: bool) -> (Vec<u8>, Vec<Id>) {
+    scene_at(gpu, p, on_gpu, render::cap(render::DEFAULT_QUALITY))
+}
+
+/// As [`scene`], the effects worked on within `cap` pixels a side.
+fn scene_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, Vec<Id>) {
     use tooncraft_engine::layered::{clip_part, drawing_part, row_items};
     let mut p = p.clone();
     let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
     p.show_symbols(0, None, 1, &mut pictures);
     let clip = &p.scenes[0];
     let mut fx = EffectCache::default();
-    fx.update(clip, 1, render::cap(render::DEFAULT_QUALITY), &p.file);
+    fx.update(clip, 1, cap, &p.file);
     let frame_of = |id: Id| fx.nested(id).filter(|_| on_gpu);
     let effected = |id: Id, opacity: f32, blend| {
         fx.get(id).map(|pixels| {
@@ -472,7 +515,12 @@ fn compared(name: &str, got: &[u8], want: &[u8]) -> (u8, usize, usize) {
 /// A scene 320 × 240: a group of rows holding two rows, a symbol on each (one moved between
 /// pixels and turned, one moved and faint), the group under `effects`; and a row outside it.
 fn group_of_rows_under(effects: impl Fn(&mut Project) -> Vec<Effect>) -> (Project, Id) {
-    let mut p = Project::new("fx", 320, 240, 24);
+    group_of_rows_on((320, 240), effects)
+}
+
+/// As [`group_of_rows_under`], on a canvas `w` × `h`.
+fn group_of_rows_on((w, h): (u32, u32), effects: impl Fn(&mut Project) -> Vec<Effect>) -> (Project, Id) {
+    let mut p = Project::new("fx", w, h, 24);
     let a = pixel_layer(&mut p, painted(200, 160, 3));
     let b = pixel_layer(&mut p, painted(200, 160, 4));
     let (first, second) = (symbol(&mut p, (200, 160), vec![a]), symbol(&mut p, (200, 160), vec![b]));
@@ -491,7 +539,7 @@ fn group_of_rows_under(effects: impl Fn(&mut Project) -> Vec<Effect>) -> (Projec
         rows.push(row);
     }
     let mut outside = p.new_animation_layer("Outside");
-    outside.drawings[0].layers[0].pixels = painted(320, 240, 9);
+    outside.drawings[0].layers[0].pixels = painted(w, h, 9);
     rows.push(outside);
     let scene = &mut p.scenes[0];
     scene.layers = rows;
@@ -519,6 +567,32 @@ fn a_group_of_rows_effects_on_the_gpu_work_at_the_full_size_as_the_processors() 
         let (p, group) = group_of_rows_under(chain);
         let (want, _) = scene(&gpu, &p, false);
         let (got, carried) = scene(&gpu, &p, true);
+        assert_eq!(carried, vec![group], "{name}");
+        assert_ne!(want, plain, "{name}: the effects change the picture");
+        let (most, differing, far) = compared(name, &got, &want);
+        assert!(most <= 4, "{name}: a channel differs by {most}");
+        assert!(far * 200 <= want.len(), "{name}: {far} channels differ by more than a level");
+        assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
+/// At a lower quality a group of rows under a pixelate (and adjustments) stays on the GPU as at
+/// the default one: on a canvas larger than the quality's working size while what it holds fits
+/// it (drawn larger, averaged back), and while what it holds is larger than that size too (drawn
+/// smaller, its result mixed back to the layer's pixels as the processor's is); either within the
+/// bounds the default quality keeps.
+#[test]
+fn a_group_of_rows_pixelate_stays_on_the_gpu_at_lower_qualities() {
+    let Some(gpu) = gpu() else { return };
+    let medium = render::cap(1);
+    let cases =
+        [("a canvas larger than the working size", (1500, 1100), medium), ("what it holds larger", (320, 240), 160)];
+    for (name, size, cap) in cases {
+        let (p, group) =
+            group_of_rows_on(size, |p| vec![pixelate(p, 11, (0.5, 0.5)), adjustments(p, 0.5, 0.3, 0.05, 0.25)]);
+        let plain = scene_at(&gpu, &group_of_rows_on(size, |_| Vec::new()).0, false, cap).0;
+        let (want, _) = scene_at(&gpu, &p, false, cap);
+        let (got, carried) = scene_at(&gpu, &p, true, cap);
         assert_eq!(carried, vec![group], "{name}");
         assert_ne!(want, plain, "{name}: the effects change the picture");
         let (most, differing, far) = compared(name, &got, &want);

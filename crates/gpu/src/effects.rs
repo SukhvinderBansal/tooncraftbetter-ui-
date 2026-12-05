@@ -18,6 +18,7 @@ use std::num::NonZeroU64;
 use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::effects::bend::{self, Tri};
 use tooncraft_engine::effects::render::{self, FullWork};
+use tooncraft_engine::geom::IRect;
 
 use crate::{CANVAS_FORMAT, PARAMS_STRIDE, extent, pipeline, texture_entry, uniform_entry};
 
@@ -183,6 +184,7 @@ pub(crate) struct EffectPasses {
     adjust_work: wgpu::RenderPipeline,
     average_x: wgpu::RenderPipeline,
     average_y: wgpu::RenderPipeline,
+    mix_back: wgpu::RenderPipeline,
     /// What a group worked on at full size lays, drawn that large, and the two textures its
     /// passes go between.
     full: Option<Tex>,
@@ -230,6 +232,7 @@ impl EffectPasses {
             adjust_work: make_work("full adjustments", "fs_adjust_work"),
             average_x: make_work("full average across", "fs_average_x"),
             average_y: make("full average down", "fs_average_y"),
+            mix_back: make("full mix back", "fs_mix_back"),
             full: None,
             work: [None, None],
             layout,
@@ -394,7 +397,8 @@ impl EffectPasses {
 
     /// Runs `effects` over a group's picture drawn at full size (in the texture [`full_target`]
     /// gave, as `work` sizes it) with the processor's sums: made that little smaller, each effect
-    /// over it there, and the result averaged back into `dst`, the group's own picture, whose
+    /// over it there, and the result averaged back (or, worked on no larger than the layer's
+    /// pixels, mixed back: see [`FullWork::averaged`]) into `dst`, the group's own picture, whose
     /// top left corner lies at `corner` of the layer's pixels.
     ///
     /// [`full_target`]: EffectPasses::full_target
@@ -411,8 +415,10 @@ impl EffectPasses {
         self.room(device, effects.len() as u64 + 3);
         let (w, h) = work.size;
         let placed = (work.placed.width(), work.placed.height());
+        // (averaged back across into one of them first)
+        let wide = if work.averaged() { w.max(placed.0) } else { w };
         for slot in &mut self.work {
-            *slot = Some(at_least(device, slot.take(), "effect work", (w.max(placed.0), h), WORK_FORMAT));
+            *slot = Some(at_least(device, slot.take(), "effect work", (wide, h), WORK_FORMAT));
         }
         let [Some(a), Some(b)] = self.work.each_ref().map(|t| t.as_ref().map(|t| t.view.clone())) else { return };
         let Some(full) = self.full.as_ref().map(|t| t.view.clone()) else { return };
@@ -427,41 +433,121 @@ impl EffectPasses {
         };
         let shrink = self.shrink.clone();
         self.pass(ends, encoder, &shrink, (&full, &corners, view(at)), fx, whole);
+        at = self.worked_on(ends, encoder, effects, ((w, h), work.scale), (&views, at));
+        let (dx, dy) = ((work.placed.x0 - corner.0).max(0) as u32, (work.placed.y0 - corner.1).max(0) as u32);
+        if !work.averaged() {
+            let back = Fx { a: [work.scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, dx as f32, dy as f32] };
+            let pipeline = self.mix_back.clone();
+            self.pass(ends, encoder, &pipeline, (view(at), &corners, dst), back, [dx, dy, placed.0, placed.1]);
+            return;
+        }
+        let across = Fx { a: [work.scale, w as f32, 0.0, 0.0], size: [0.0; 4] };
+        let pipeline = self.average_x.clone();
+        self.pass(ends, encoder, &pipeline, (view(at), &corners, view(at + 1)), across, [0, 0, placed.0, h]);
+        let down = Fx { a: [work.scale, h as f32, 0.0, 0.0], size: [0.0, 0.0, dx as f32, dy as f32] };
+        let pipeline = self.average_y.clone();
+        self.pass(ends, encoder, &pipeline, (view(at + 1), &corners, dst), down, [dx, dy, placed.0, placed.1]);
+    }
+
+    /// Runs `effects` (pixelates and adjustments) over a working picture `size` big at `scale`
+    /// pixels per layer pixel, from `views[at % 2]` on, each pass into the other of the two; where
+    /// the result lies.
+    fn worked_on(
+        &mut self,
+        ends: (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        effects: &[EffectKind],
+        ((w, h), scale): ((u32, u32), f32),
+        (views, mut at): (&[wgpu::TextureView; 2], usize),
+    ) -> usize {
+        let corners = self.corners.view.clone();
+        let whole = [0, 0, w, h];
+        let size = [w as f32, h as f32, 0.0, 0.0];
         for kind in effects {
-            let size = [w as f32, h as f32, 0.0, 0.0];
+            let (src, dst) = (views.get(at % 2).unwrap_or(&corners), views.get((at + 1) % 2).unwrap_or(&corners));
             match kind {
                 EffectKind::Pixelate { cell_size, pivot } => {
-                    let cell = *cell_size as f32 * work.scale;
+                    let cell = *cell_size as f32 * scale;
                     let Some((cols, rows)) = render::pixelate_maps((w as usize, h as usize), cell, *pivot) else {
                         continue;
                     };
                     let maps = self.maps(ends, &cols, &rows);
                     let pipeline = self.pixelate_map.clone();
-                    self.pass(
-                        ends,
-                        encoder,
-                        &pipeline,
-                        (view(at), &maps, view(at + 1)),
-                        Fx { a: [0.0; 4], size },
-                        whole,
-                    );
+                    self.pass(ends, encoder, &pipeline, (src, &maps, dst), Fx { a: [0.0; 4], size }, whole);
                 }
                 EffectKind::Adjustments { hue, saturation, brightness, contrast } => {
                     let a = [*hue, *saturation, *brightness, *contrast];
                     let pipeline = self.adjust_work.clone();
-                    self.pass(ends, encoder, &pipeline, (view(at), &corners, view(at + 1)), Fx { a, size }, whole);
+                    self.pass(ends, encoder, &pipeline, (src, &corners, dst), Fx { a, size }, whole);
                 }
                 _ => continue,
             }
             at += 1;
         }
-        let across = Fx { a: [work.scale, w as f32, 0.0, 0.0], size: [0.0; 4] };
-        let pipeline = self.average_x.clone();
-        self.pass(ends, encoder, &pipeline, (view(at), &corners, view(at + 1)), across, [0, 0, placed.0, h]);
-        let (dx, dy) = ((work.placed.x0 - corner.0).max(0) as u32, (work.placed.y0 - corner.1).max(0) as u32);
-        let down = Fx { a: [work.scale, h as f32, 0.0, 0.0], size: [0.0, 0.0, dx as f32, dy as f32] };
-        let pipeline = self.average_y.clone();
-        self.pass(ends, encoder, &pipeline, (view(at + 1), &corners, dst), down, [dx, dy, placed.0, placed.1]);
+        at
+    }
+
+    /// Runs `effects` (pixelates and adjustments) over a symbol frame's composite in `texture`
+    /// (`view` its view) as the processor runs them over a picture within `cap` pixels a side (see
+    /// [`render::smaller_work`]): the box round what it paints read back, and when that is larger
+    /// than `cap` allows, made smaller to the processor's sizes, the effects run there and the
+    /// result mixed back in its place; else run in place (see [`EffectPasses::run`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_within(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        (texture, view): (&wgpu::Texture, &wgpu::TextureView),
+        effects: &[EffectKind],
+        cap: u32,
+        renders: u64,
+    ) -> Result<(), String> {
+        let size = (texture.width(), texture.height());
+        let Some([x0, y0, x1, y1]) = self.painted_box((device, queue), encoder, view, size, renders)? else {
+            return Ok(());
+        };
+        let painted = IRect::new(x0, y0, x1, y1);
+        let Some(work) = render::smaller_work(painted, cap, IRect::from_size(size.0, size.1)) else {
+            self.run(device, queue, encoder, (texture, view), effects, renders);
+            return Ok(());
+        };
+        self.used = renders;
+        self.room(device, effects.len() as u64 + 3);
+        let (first, (w, h)) = (work.first, work.size);
+        for slot in &mut self.work {
+            *slot = Some(at_least(device, slot.take(), "effect work", (first.0.max(w), first.1.max(h)), WORK_FORMAT));
+        }
+        let [Some(a), Some(b)] = self.work.each_ref().map(|t| t.as_ref().map(|t| t.view.clone())) else {
+            return Err("no textures to work in".into());
+        };
+        let views = [a, b];
+        let corners = self.corners.view.clone();
+        let ends = (device, queue);
+        let (pw, ph) = (painted.width(), painted.height());
+        // made smaller to the working size, then by the two pixels (each as the processor does)
+        let fx = Fx {
+            a: [pw as f32 / first.0 as f32, ph as f32 / first.1 as f32, 0.0, 0.0],
+            size: [pw as f32, ph as f32, x0 as f32, y0 as f32],
+        };
+        let shrink = self.shrink.clone();
+        let [one, other] = &views;
+        self.pass(ends, encoder, &shrink, (view, &corners, one), fx, [0, 0, first.0, first.1]);
+        let mut at = 0;
+        if first != (w, h) {
+            let fx = Fx {
+                a: [first.0 as f32 / w as f32, first.1 as f32 / h as f32, 0.0, 0.0],
+                size: [first.0 as f32, first.1 as f32, 0.0, 0.0],
+            };
+            self.pass(ends, encoder, &shrink, (one, &corners, other), fx, [0, 0, w, h]);
+            at = 1;
+        }
+        at = self.worked_on(ends, encoder, effects, ((w, h), work.scale), (&views, at));
+        let placed = work.placed;
+        let back = Fx { a: [work.scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, x0 as f32, y0 as f32] };
+        let pipeline = self.mix_back.clone();
+        let area = [placed.x0 as u32, placed.y0 as u32, placed.width(), placed.height()];
+        self.pass(ends, encoder, &pipeline, (views.get(at % 2).unwrap_or(&corners), &corners, view), back, area);
+        Ok(())
     }
 
     /// A texture of the pixels each column (`cols`, its first row) and each row (`rows`, its

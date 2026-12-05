@@ -231,8 +231,9 @@ fn fs_bend(i: Bent) -> @location(0) vec4<f32> {
 // A group's picture worked on at full size (drawn that large in bytes): its sums are kept as
 // they are from pass to pass, as the processor keeps them, and rounded to bytes once at the end.
 
-// made a little smaller (a.x input pixels to one across, a.y down, of an input size.xy big): each
-// pixel the sum of the input pixels it covers (the end ones in part), shared by how many
+// made smaller (a.x input pixels to one across, a.y down, of an input size.xy big from size.zw of
+// its texture on): each pixel the sum of the input pixels it covers (the end ones in part), shared
+// by how many
 @fragment
 fn fs_shrink(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let q = floor(p.xy);
@@ -242,11 +243,11 @@ fn fs_shrink(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let hi = (q + vec2<f32>(1.0, 1.0)) * k;
     var sum = vec4<f32>(0.0);
     var y = floor(lo.y);
-    for (var j = 0; j < 4 && y < hi.y; j++) {
+    for (var j = 0; j < 64 && y < hi.y; j++) {
         var row = vec4<f32>(0.0);
         var x = floor(lo.x);
-        for (var i = 0; i < 4 && x < hi.x; i++) {
-            let at = min(vec2<i32>(i32(x), i32(y)), last);
+        for (var i = 0; i < 64 && x < hi.x; i++) {
+            let at = min(vec2<i32>(i32(x), i32(y)), last) + vec2<i32>(fx.size.zw);
             row += textureLoad(src, at, 0) * max(min(hi.x, x + 1.0) - max(lo.x, x), 0.0);
             x += 1.0;
         }
@@ -300,4 +301,32 @@ fn fs_average_x(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 @fragment
 fn fs_average_y(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return to_bytes(averaged(vec2<i32>(p.xy) - vec2<i32>(fx.size.zw), vec2<i32>(0, 1)));
+}
+
+// worked on no larger than the layer's pixels (a.x working pixels to one of them, the picture
+// a.y x a.z of them): brought back with each pixel mixed from the four working pixels round its
+// middle (clear past the picture), across and then down as the processor sums them; drawn into
+// the frame's own picture from size.zw of it on
+fn worked(x: i32, y: i32) -> vec4<f32> {
+    if x < 0 || y < 0 || x >= i32(fx.a.y) || y >= i32(fx.a.z) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(src, vec2<i32>(x, y), 0);
+}
+
+@fragment
+fn fs_mix_back(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = floor(p.xy) - fx.size.zw;
+    let f = (q + vec2<f32>(0.5, 0.5)) * fx.a.x - vec2<f32>(0.5, 0.5);
+    let f0 = floor(f);
+    let t = f - f0;
+    let x = i32(f0.x);
+    let y = i32(f0.y);
+    let a = worked(x, y);
+    let b = worked(x + 1, y);
+    let c = worked(x, y + 1);
+    let d = worked(x + 1, y + 1);
+    let top = a + (b - a) * t.x;
+    let bottom = c + (d - c) * t.x;
+    return to_bytes(top + (bottom - top) * t.y);
 }

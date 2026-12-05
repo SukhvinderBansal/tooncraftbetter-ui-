@@ -1935,7 +1935,7 @@ impl Renderer {
     /// `render::full_work`), from the box round what its pictures paint as the processor finds it:
     /// each picture's painted box where its map puts it (a frame's read back from its composite:
     /// see [`effects::EffectPasses::painted_box`]), within the canvas. None: nothing painted.
-    /// An error: not the GPU's to make (larger than its textures, or brought back otherwise).
+    /// An error: not the GPU's to make (larger than its textures).
     fn full_work(
         &mut self,
         device: &wgpu::Device,
@@ -2144,6 +2144,8 @@ impl Renderer {
             if let Some(work) = full {
                 self.effects.full_target(device, work.drawn);
             }
+            // (its effects not the GPU's to run after all: its layer shows its picture)
+            let mut refused = false;
             if let Some(tex) = self.nested.get(&n.key) {
                 let pass = &self.nested_pass;
                 let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
@@ -2151,18 +2153,37 @@ impl Renderer {
                     None => {
                         let target = Target::whole(&tex.texture, &tex.view);
                         self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
-                        // the effects it carries, over what it lays
-                        self.effects.run(device, queue, encoder, (&tex.texture, &tex.view), &n.effects, renders);
+                        // the effects it carries, over what it lays (within the quality's working
+                        // size, made smaller first where the processor makes it so)
+                        let laid = (&tex.texture, &tex.view);
+                        match n.smaller {
+                            None => self.effects.run(device, queue, encoder, laid, &n.effects, renders),
+                            Some(cap) => {
+                                let ends = (device, queue);
+                                refused =
+                                    self.effects.run_within(ends, encoder, laid, &n.effects, cap, renders).is_err();
+                            }
+                        }
                     }
                     Some(work) => {
                         if let Some((texture, view)) = self.effects.full() {
                             let target = Target { texture, view, size: work.drawn };
                             self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
                         }
-                        let into = (&tex.view, (n.area.x0, n.area.y0));
-                        self.effects.run_full((device, queue), encoder, &work, &n.effects, into, renders);
+                        // (brought back within its own picture: mixed back from a picture worked
+                        // on smaller, the result may reach a pixel or two past what is painted)
+                        let (a, p) = (n.area, work.placed);
+                        let placed = IRect::new(p.x0, p.y0, p.x1.min(a.x1), p.y1.min(a.y1));
+                        if !placed.is_empty() {
+                            let work = FullWork { placed, ..work };
+                            let into = (&tex.view, (n.area.x0, n.area.y0));
+                            self.effects.run_full((device, queue), encoder, &work, &n.effects, into, renders);
+                        }
                     }
                 }
+            }
+            if refused {
+                corners.remove(&n.key);
             }
             self.note_nested_peak();
             // frames no pass after this lays and the canvas doesn't show, kept within the budget

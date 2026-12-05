@@ -884,13 +884,15 @@ impl EffectCache {
             let paper = l.symbol.as_ref().and_then(|u| u.fills.as_ref()).filter(|_| !effects.is_empty());
             // a symbol's frame laid out for the GPU under effects the GPU runs: carried with the
             // frame and run over its composite there, the picture here made only when read
-            if let Some(n) = carried_frame(l, &effects, cap).filter(|_| bend.is_none() && paper.is_none()) {
+            if let Some((n, smaller)) = carried_frame(l, &effects, cap).filter(|_| bend.is_none() && paper.is_none()) {
                 let place = (Masking::default(), 0, 0, false, true);
                 let key = Key { sources: vec![(vec![n.key], CARRIED, [0; 6], place)], effects, cap, bend: None };
                 let number = Nested::effects_key(n.key, &key.effects);
-                let frame = was_carried
-                    .filter(|f| f.key == number)
-                    .unwrap_or_else(|| Arc::new(n.with_effects(key.effects.clone(), kept_within(&l.pixels))));
+                let number = if smaller { Nested::smaller_key(number, cap.max(4)) } else { number };
+                let frame = was_carried.filter(|f| f.key == number).unwrap_or_else(|| {
+                    let frame = n.with_effects(key.effects.clone(), kept_within(&l.pixels));
+                    Arc::new(if smaller { frame.made_smaller(cap.max(4)) } else { frame })
+                });
                 self.carried.insert(l.id, frame);
                 if !self.have(l.id, &key) {
                     let (own, kinds) = (l.pixels.clone(), key.effects.clone());
@@ -1134,11 +1136,12 @@ const CARRIED: u32 = 2;
 
 /// The frame laid out for the GPU of symbol layer `l` when its effects `effects` (worked on
 /// within `cap` pixels a side) can be carried with it: a chain the GPU runs (see
-/// [`nested::chain_runs_on_gpu`]), over a frame drawn at its own size (no camera's) that the
-/// processor would work on as it is, never made smaller first (its longest side within `cap`,
-/// with the two pixels the effects' chain keeps free; under a perspective or a warp, as far as
-/// that carries it too).
-fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<&'a Arc<Nested>> {
+/// [`nested::chain_runs_on_gpu`]), over a frame drawn at its own size (no camera's), and whether
+/// the GPU works on it within `cap` (see [`Nested::made_smaller`]). Under a perspective or a warp, a
+/// frame the processor would work on as it is, never made smaller first (its longest side within
+/// `cap`, with the two pixels the effects' chain keeps free, and as far as the bend carries it);
+/// under the others, one larger too, made smaller there as the processor makes it.
+fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<(&'a Arc<Nested>, bool)> {
     let u = l.symbol.as_ref()?;
     let n = u.nested.as_ref()?;
     let longest = n.area.width().max(n.area.height());
@@ -1147,7 +1150,8 @@ fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> O
     let runs = !effects.is_empty()
         && nested::chain_runs_on_gpu(effects)
         && (!bends || nested::bends_within(effects, n.area, cap));
-    (fits && u.framed.is_none() && runs).then_some(n)
+    let smaller = !fits && !bends && !n.area.is_empty();
+    ((fits || smaller) && u.framed.is_none() && runs).then_some((n, smaller))
 }
 
 /// Where picture `r` keeps what effects make of it: its canvas, or as far past it as it reaches
@@ -1159,10 +1163,10 @@ fn kept_within(r: &Raster) -> IRect {
 /// What group or row `id` shows (`items`, laid on a canvas `size`) as a frame for the GPU carrying
 /// its effects `effects` (worked on within `cap` pixels a side), with its pictures to keep, when
 /// the GPU can make what the processor would: each effect its to run (see
-/// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size), nothing
-/// drawn again from shapes or text at that size, and a canvas enough smaller than that size for
-/// the result to be averaged back; else a frame the processor would work on as it is, never made
-/// smaller first.
+/// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size, the result
+/// averaged back or, at a quality smaller than what it holds, mixed back), nothing drawn again
+/// from shapes or text at that size; else a frame the processor would work on as it is, never
+/// made smaller first.
 ///
 /// What lies past the canvas: worked on at full size, the processor works on what the canvas
 /// shows (the box round what is painted cut to it, the result brought back to it), and so does
@@ -1181,9 +1185,6 @@ fn group_frame(
         return None;
     }
     let (cap, full) = (cap.max(4), render::needs_full_size(effects));
-    if full && (size.0.max(size.1) + 2) as f32 * 1.01 >= cap as f32 {
-        return None;
-    }
     let whole = IRect::from_size(size.0, size.1);
     let (mut unmoved_past, mut moved_past) = (false, false);
     for &(r, _, m, _, redraw, (_, _, frame)) in items.iter().flat_map(Layered::leaves) {

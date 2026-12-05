@@ -198,3 +198,83 @@ fn a_warp_dragged_over_shapes_draws_them_at_full_size_once_and_each_move_is_quic
     );
     assert!(quickest < Duration::from_millis(1000), "the quickest move took {quickest:?}");
 }
+
+/// A symbol as large as a 1580 × 1152 canvas under adjustments, whose clip holds a group of rows
+/// under a pixelate (a big painted row, a text row under adjustments of its own and a row showing
+/// another symbol), the GPU drawing: at the medium quality, whose working size is smaller than
+/// both, its frame is carried as at the default one (made smaller there), and so is the group's
+/// inside it, so laying them out takes no longer than at the default quality. Before, the
+/// processor worked on both pictures at the medium quality, hundreds of milliseconds a frame.
+#[test]
+fn a_large_symbols_effects_stay_carried_at_a_lower_quality_and_lay_out_as_quickly() {
+    use crate::symbol::SymbolPictures;
+    let (w, h) = (1580, 1152);
+    let mut p = Project::new("t", w, h, 24);
+    let adjust = |p: &mut Project, hue: f32| {
+        let kind = EffectKind::Adjustments { hue, saturation: 0.2, brightness: 0.05, contrast: 0.1 };
+        super::effect_of(p, effects::ADJUSTMENTS, kind)
+    };
+    let pivot = Vec2::new(0.5, 0.5);
+    let pixelate = super::effect_of(&mut p, effects::PIXELATE, EffectKind::Pixelate { cell_size: 6, pivot });
+    // the clip's rows: the group, then what it holds
+    let mut group = p.new_row_group("G");
+    group.effects = vec![pixelate];
+    let mut big = p.new_animation_layer("Big");
+    let (bw, bh) = (1500, 1100);
+    let bytes: Vec<u8> =
+        (0..bw * bh).flat_map(|i| [(i % 251) as u8, (i / bw % 241) as u8, (i % 7 * 30) as u8, 255]).collect();
+    big.drawings[0].layers[0].pixels.paste(40, 30, bw, bh, &bytes);
+    let mut words = p.new_animation_layer("Words");
+    let mut text = p.new_text_layer("T", TextArt { text: "Words".into(), size: 96.0, ..TextArt::default() });
+    text.effects.push(adjust(&mut p, 0.3));
+    words.drawings[0].layers = vec![text];
+    let mut small = p.new_drawing_layer("S");
+    small.pixels.paste(10, 10, 100, 80, &[200, 40, 90, 255].repeat(8000));
+    let mut inside = p.new_animation_layer("Inside");
+    let mut drawing = p.new_drawing(1, 2);
+    drawing.layers = vec![small];
+    inside.drawings = vec![drawing];
+    let nested = p.new_symbol("Nested", (200, 160), 24, vec![inside]);
+    let mut holder = p.new_animation_layer("Holder");
+    let mut shows = p.new_symbol_layer("Shows", nested, Vec2::new(100.0, 80.0));
+    shows.transform.position = Vec2::new(700.0, 500.0);
+    holder.drawings[0].layers = vec![shows];
+    let mut rows = vec![group, big, words, holder];
+    for r in rows.iter_mut().skip(1) {
+        r.depth = 1;
+    }
+    p.scenes[0].layers = rows;
+    p.scenes[0].settle_groups();
+    let rows = std::mem::take(&mut p.scenes[0].layers);
+    let clip = p.new_symbol("Clip", (w, h), 24, rows);
+    // the scene: the clip shown under adjustments
+    let mut shown = p.new_symbol_layer("Shown", clip, Vec2::new(w as f32 / 2.0, h as f32 / 2.0));
+    shown.effects.push(adjust(&mut p, -0.2));
+    let id = shown.id;
+    let mut row = p.new_animation_layer("Row");
+    row.drawings[0].layers = vec![shown];
+    p.scenes[0].layers = vec![row];
+    // laid out from nothing at a quality, the quickest of three
+    let lay = |quality: usize| {
+        let cap = render::cap(quality);
+        let mut quickest = Duration::MAX;
+        for _ in 0..3 {
+            let mut p = p.clone();
+            let started = Instant::now();
+            let mut pictures = SymbolPictures::of(&p.file).with_gpu(true);
+            pictures.set_effect_cap(cap);
+            p.show_symbols(0, None, 1, &mut pictures);
+            let mut cache = EffectCache::default();
+            cache.update(&p.scenes[0], 1, cap, &p.file);
+            quickest = quickest.min(started.elapsed());
+            let frame = cache.nested(id).cloned();
+            assert!(frame.is_some(), "not carried at quality {quality}");
+            assert!(cache.get(id).is_some_and(Raster::is_undrawn), "made at quality {quality}");
+            assert_eq!(frame.and_then(|f| f.smaller), (cap < w + 2).then_some(cap), "quality {quality}");
+        }
+        quickest
+    };
+    let (high, medium) = (lay(render::DEFAULT_QUALITY), lay(1));
+    eprintln!("laid out: at the default quality {high:?}, at the medium {medium:?}");
+    assert!(medium <= high + high / 4 + Duration::from_millis(10), "medium {medium:?}, default {high:?}");
+}

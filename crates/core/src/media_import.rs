@@ -111,6 +111,8 @@ pub(crate) struct Job {
     gathered: Mutex<Option<Gathered>>,
     /// When it started (for the log).
     started: std::time::Instant,
+    /// The memory free as it started (bytes, where known): a project file is read within it.
+    free: Option<u64>,
 }
 
 /// What the files of an import gave: what was taken, and the first that couldn't be (none when
@@ -131,7 +133,13 @@ impl Job {
             cancelled: AtomicBool::new(false),
             gathered: Mutex::new(None),
             started: std::time::Instant::now(),
+            free: None,
         }
+    }
+
+    /// Its project files read within `free` bytes of memory (where known).
+    fn within(self, free: Option<u64>) -> Job {
+        Job { free, ..self }
     }
 
     fn set_progress(&self, v: f32) {
@@ -255,11 +263,13 @@ fn take(
     }
     if target == ImportFor::Library && end == crate::library_import::PROJECT_ENDING {
         nested(IMPORTING_PROJECT);
-        let bytes = read_file(job, &f.path, base, share * 0.5)?;
-        // read here, away from the interface's thread, which then only takes it in
-        let opened = tooncraft_engine::projfile::read(&bytes)
-            .map_err(|_| crate::library_import::UNREADABLE_PROJECT.to_owned())?;
-        drop(bytes);
+        // read here, away from the interface's thread, which then only takes it in: a piece at a
+        // time within the memory free, as opening one is (an asset pack can take more than the
+        // device holds), never the whole file at once
+        let opened = crate::read_project_within(std::path::Path::new(&f.path), job.free).map_err(|e| match e {
+            crate::FileError::NotEnoughMemory { .. } => e.to_string(),
+            _ => crate::library_import::UNREADABLE_PROJECT.to_owned(),
+        })?;
         if job.cancelled() {
             return Err(String::new());
         }
@@ -446,7 +456,7 @@ impl Session {
     /// while they are read, and the next [`Session::import_done`] after puts in what they gave.
     /// False while another import runs.
     pub fn start_import(&self, target: ImportFor, files: Vec<ImportPath>) -> bool {
-        let job = Arc::new(Job::new(target, files.len()));
+        let job = Arc::new(Job::new(target, files.len()).within(self.memory_free()));
         let decoder = self.with(|st| {
             if st.import.is_some() {
                 return None;

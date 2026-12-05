@@ -1003,6 +1003,26 @@ pub const OPEN_SHARE: u64 = 2;
 /// the symbols' first pictures are left to be drawn when shown.
 pub const OPEN_HEAP_SHARE: (u64, u64) = (3, 5);
 
+/// Reads the project file at `at` a piece at a time, never whole, within the memory free (`free`,
+/// bytes, where known): one it can't hold [`OPEN_SHARE`] times over isn't tried, and while it is
+/// read the heap may grow by [`OPEN_HEAP_SHARE`] of it (where it is counted), past which the read
+/// stops cleanly. Opening a project and taking one into the Library both read this way.
+pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Result<projfile::Opened, FileError> {
+    let len = std::fs::metadata(at).map_or(0, |m| m.len());
+    if let Some(free) = free
+        && len > free / OPEN_SHARE
+    {
+        return Err(FileError::NotEnoughMemory {
+            reason: format!("the project takes {} MB and the device has {} MB free", len.div_ceil(1 << 20), free >> 20),
+        });
+    }
+    let limit = tooncraft_engine::memory::heap().zip(free).map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
+    tooncraft_engine::memory::set_heap_limit(limit);
+    let read = projfile::read_path(at).map_err(FileError::from);
+    tooncraft_engine::memory::set_heap_limit(None);
+    read
+}
+
 /// On Android the heap is counted for [`OPEN_HEAP_SHARE`]: the system ends an app that takes
 /// more than the device has, or its allocator gives up, without a word.
 #[cfg(target_os = "android")]
@@ -3212,30 +3232,9 @@ impl Session {
         let read = if folder {
             projfile::read_folder(at).map_err(FileError::from).map(|opened| (opened, None, 0))
         } else {
-            // read a piece at a time, never whole; one the memory free can't hold isn't tried
             let len = std::fs::metadata(at).map_or(0, |m| m.len());
-            match self.memory_free() {
-                Some(free) if len > free / OPEN_SHARE => Err(FileError::NotEnoughMemory {
-                    reason: format!(
-                        "the project takes {} MB and the device has {} MB free",
-                        len.div_ceil(1 << 20),
-                        free >> 20
-                    ),
-                }),
-                free => {
-                    // the heap may grow by a share of what is free while it is read (where it is
-                    // counted): past it the read stops cleanly
-                    let limit = tooncraft_engine::memory::heap()
-                        .zip(free)
-                        .map(|(h, f)| h + f / OPEN_HEAP_SHARE.1 * OPEN_HEAP_SHARE.0);
-                    tooncraft_engine::memory::set_heap_limit(limit);
-                    let read = projfile::read_path(at)
-                        .map_err(FileError::from)
-                        .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)));
-                    tooncraft_engine::memory::set_heap_limit(None);
-                    read
-                }
-            }
+            read_project_within(at, self.memory_free())
+                .map(|opened| (opened, Some(at.to_path_buf()), usize::try_from(len).unwrap_or(usize::MAX)))
         };
         let (opened, file, bytes) = read.inspect_err(|e| {
             let why = applog::work::hidden(&e.to_string(), &path);

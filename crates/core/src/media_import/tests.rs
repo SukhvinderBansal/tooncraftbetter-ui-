@@ -391,3 +391,64 @@ fn svg_files_from_the_library_and_add_layer_image_go_into_the_open_clips_drawing
     assert_eq!(report.clips, 2);
     assert_eq!(row_names(&s)[0], "Image Sequence");
 }
+
+/// A pack of `clips` clips of the open project's size and rate, as a project file.
+fn asset_pack(s: &Session, clips: usize) -> Vec<u8> {
+    let (w, h, fps) = s.edit(|e| (e.project.width, e.project.height, e.project.scenes[0].fps));
+    let mut src = tooncraft_engine::project::Project::new("Pack", w, h, fps);
+    for i in 0..clips {
+        src.new_clip(&format!("Pose {i}"), (w, h), fps);
+    }
+    tooncraft_engine::projfile::write(&src, &Default::default(), 0).unwrap()
+}
+
+#[test]
+fn an_asset_pack_the_memory_free_cant_hold_is_refused_before_any_of_it_is_read() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("pack");
+    let pack = asset_pack(&s, 12);
+    let len = pack.len() as u64;
+    // as large as the pack, but no project inside: read at all, it couldn't be taken in
+    let junk = file(&dir, "Junk.tsproj", &vec![7u8; pack.len()]);
+    let pack = file(&dir, "Pack.tsproj", &pack);
+    let short = len * crate::OPEN_SHARE - 1;
+    for f in [&junk, &pack] {
+        let job = Job::new(ImportFor::Library, 1).within(Some(short));
+        let got = gather(&job, None, ImportFor::Library, std::slice::from_ref(f));
+        assert!(got.taken.is_empty());
+        // told as memory, not as an unreadable file: the gate stopped it before a byte was read
+        let why = got.failed.unwrap();
+        assert!(why.contains("not enough memory") && !why.contains(crate::library_import::UNREADABLE_PROJECT), "{why}");
+    }
+    // with room for it, the pack comes in whole, and junk is told as such
+    let job = Job::new(ImportFor::Library, 1).within(Some(len * crate::OPEN_SHARE));
+    let got = gather(&job, None, ImportFor::Library, std::slice::from_ref(&pack));
+    assert!(got.failed.is_none(), "{:?}", got.failed);
+    match got.taken.as_slice() {
+        [Taken::Project(p)] => assert_eq!(p.symbols.len(), 12),
+        other => panic!("taken {}", other.len()),
+    }
+    let job = Job::new(ImportFor::Library, 1).within(Some(len * crate::OPEN_SHARE));
+    let why = gather(&job, None, ImportFor::Library, &[junk]).failed.unwrap();
+    assert!(why.contains(crate::library_import::UNREADABLE_PROJECT), "{why}");
+}
+
+#[test]
+fn a_second_copy_of_a_pack_on_the_projects_screen_is_read_again_only_within_the_memory_free() {
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("pack-again");
+    let library = crate::library::ProjectLibrary::new(dir.join("projects").to_string_lossy().into_owned());
+    let pack = asset_pack(&s, 12);
+    let len = pack.len() as u64;
+    let short = crate::MemoryFacts { total: Some(8 << 30), available: Some(len * crate::OPEN_SHARE - 1), app: None };
+    s.with(|st| st.memory = short);
+    // the first copy is kept as it came, never read whole
+    assert!(library.import_file(s.clone(), "Pack.tsproj".into(), pack.clone(), 1).is_ok());
+    // a second takes an id of its own, read and written again: not within this little memory
+    match library.import_file(s.clone(), "Pack.tsproj".into(), pack.clone(), 1) {
+        Err(crate::FileError::NotEnoughMemory { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+    s.with(|st| st.memory.available = Some(len * crate::OPEN_SHARE));
+    assert!(library.import_file(s.clone(), "Pack.tsproj".into(), pack, 1).is_ok());
+}

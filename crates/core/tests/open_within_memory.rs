@@ -300,8 +300,11 @@ mod open_within_memory {
         // now: the session told the tablet's memory
         let s = Session::new();
         s.set_memory(TOTAL, FREE, APP);
+        // the pictures' share of the app's (256 MB), cut alike with what the GPU and the processor
+        // keep (some 1.7 GB on this device, whole) so that together they take no more than half of
+        // the 1.6 GB free: about 119 MB, whatever the machine running the test has free
         let budget = tooncraft_engine::unpack::budget();
-        assert_eq!(budget, 256 * MB);
+        assert!((112 * MB..128 * MB).contains(&budget), "{} MB", budget / MB);
         assert_eq!(tooncraft_engine::unpack::packed_bytes(), 0, "nothing packed yet");
         let base = peak_from_here();
         let started = Instant::now();

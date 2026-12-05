@@ -682,7 +682,11 @@ impl Raster {
         let height = u16::try_from(at.height()).map_err(|_| too_large())?;
         let container =
             crate::texture::encode(&crate::texture::Texture { width, height, pixels: px }).ok_or_else(too_large)?;
-        std::fs::write(path, &container)?;
+        if let Err(e) = std::fs::write(path, &container) {
+            // a disk too full for it keeps no part of it
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         let bytes = container.len() as u64;
         STORED.fetch_add(bytes, Ordering::Relaxed);
         let stored = Stored { path: path.to_owned(), bytes, at: (at.x0, at.y0), area: (at.width(), at.height()) };

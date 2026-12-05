@@ -968,7 +968,7 @@ fn drawing_cell(
         return;
     }
     p.rect_filled(whole, chrome::CELL_RADIUS, c(theme().cell_hold));
-    let strip = session.drawing_strip(row, cell.id, fw);
+    let strip = tooncraft_core::drawing_cell_strip(cell.length, fw, cell.clear, cell.held_from);
     let first = strip.first().map_or(fw - 1.0, |s| s.width).min(whole.width());
     cell_paper(ui, state, p, Rect::from_min_size(at, vec2(first, whole.height())));
     strip_pictures(p, whole, &strip, |frame| {

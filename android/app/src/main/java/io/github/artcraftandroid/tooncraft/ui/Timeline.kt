@@ -85,6 +85,7 @@ import io.github.artcraftandroid.tooncraft.core.HeaderLift
 import io.github.artcraftandroid.tooncraft.core.TimelineInfo
 import io.github.artcraftandroid.tooncraft.core.cellWidth
 import io.github.artcraftandroid.tooncraft.core.currentFrameBox
+import io.github.artcraftandroid.tooncraft.core.drawingCellStrip
 import io.github.artcraftandroid.tooncraft.core.drawingMarks
 import io.github.artcraftandroid.tooncraft.core.fitPicture
 import io.github.artcraftandroid.tooncraft.core.frameX
@@ -130,6 +131,11 @@ private fun gripCells(tl: TimelineInfo): List<Pair<Int, Grip>> = tl.rows.flatMap
  * the core's bound.
  */
 private class Thumbs {
+    private companion object {
+        /** How many cells' layouts are kept (a pinch of the frames lays each at many widths). */
+        const val KEPT_STRIPS = 256
+    }
+
     /** Moves on as pictures come: the timeline's drawing reads it, so it draws again. */
     var arrived by mutableIntStateOf(0)
 
@@ -143,6 +149,19 @@ private class Thumbs {
 
     fun group(s: Session, row: RowInfo, frame: UInt): ImageBitmap? =
         picture(s, PictureKey.Group(row.index, frame), row.groupVersion)
+
+    /** What a drawing's cell is laid from: its length, its frames' width and what the timeline tells of it. */
+    private data class StripKey(val length: UInt, val fw: Float, val clear: Boolean, val heldFrom: UInt)
+
+    private val strips = HashMap<StripKey, List<StripPicture>>()
+
+    /** The pictures along drawing [cell]'s cell, its frames [fw] wide: asked of the core (which needs no session for them) once for each length, width and look, so drawing the cells waits for nothing. */
+    fun strip(cell: CellInfo, fw: Float): List<StripPicture> {
+        val key = StripKey(cell.length, fw, cell.clear, cell.heldFrom)
+        strips[key]?.let { return it }
+        if (strips.size >= KEPT_STRIPS) strips.clear()
+        return drawingCellStrip(cell.length, fw, cell.clear, cell.heldFrom).also { strips[key] = it }
+    }
 
     private fun picture(s: Session, key: PictureKey, version: ULong): ImageBitmap? {
         // (read while drawing: the timeline draws again as pictures come)
@@ -989,7 +1008,7 @@ private fun DrawScope.drawingCell(s: Session, thumbs: Thumbs, row: Int, cell: Ce
     val w = cellWidth(cell.length, fw) * u
     if (x > size.width || x + w < 0f) return
     drawRoundRect(rgb(Look.theme.cellHold), Offset(x, y), Size(w, rowH), CornerRadius(Look.sizes.cellRadius * u), alpha = alpha)
-    val strip = s.drawingStrip(row.toUInt(), cell.id, fw)
+    val strip = thumbs.strip(cell, fw)
     val first = minOf((strip.firstOrNull()?.width ?: (fw - 1)) * u, w)
     checker(x, y, first, rowH, alpha)
     stripPictures(strip, x, y, w, rowH, alpha) { thumbs.drawing(s, row, cell, it) }

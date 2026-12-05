@@ -180,10 +180,16 @@ fn last_key(d: &Drawing) -> i64 {
     keys.map(|k| k.frame).max().unwrap_or(0).max(0)
 }
 
+/// The frame of drawing `d` (from 0 at its first) from which its cell's pictures hold: its last
+/// key (0 for a drawing without keys), [`u32::MAX`] for one past what a frame counts.
+pub fn held_from(d: &Drawing) -> u32 {
+    u32::try_from(last_key(d)).unwrap_or(u32::MAX)
+}
+
 /// The frame of drawing `d` (from 0 at its first) whose picture its cell shows for its frame
 /// `local`: held at its last key, so a drawing without keys shows one picture all along.
 pub fn picture_frame(d: &Drawing, local: u32) -> u32 {
-    u32::try_from(last_key(d)).map_or(local, |last| local.min(last))
+    local.min(held_from(d))
 }
 
 /// The box round what drawing `d` shows `local` frames into it, on its canvas (each layer where

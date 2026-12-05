@@ -519,6 +519,8 @@ pub struct CellInfo {
     pub length: u32,
     /// Whether nothing is drawn on it.
     pub clear: bool,
+    /// The frame (from 0 at its first) from which its cell's pictures hold: its last key.
+    pub held_from: u32,
     /// Whether it is the drawing on the current frame of the selected row, or selected beside it
     /// (it shows the same way).
     pub selected: bool,
@@ -5438,6 +5440,7 @@ impl Editor {
                             start: d.start,
                             length: d.length,
                             clear: d.is_clear(),
+                            held_from: tooncraft_engine::thumbnail::held_from(d),
                             selected: i == self.layer && Some(j) == selected_drawing,
                             secondary: self.secondary_drawings.contains(&d.id),
                         })

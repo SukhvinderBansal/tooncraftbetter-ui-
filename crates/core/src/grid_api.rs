@@ -30,6 +30,17 @@ pub fn fit_picture(width: f32, height: f32, box_width: f32, box_height: f32) -> 
     crate::editor::cell_strip::fit_in(width, height, box_width, box_height).to_vec()
 }
 
+/// The pictures along a drawing's cell of `length` frames, its frames `frame_width` wide, from what
+/// the timeline told of it (its [`crate::CellInfo`]'s `clear` and `held_from`): each one's left from
+/// the cell's left, its width, and the drawing's frame it shows (0 its first; see
+/// [`Session::drawing_picture`]). The first is over the paper, the rest over the cell's grey; one
+/// alone, over the paper, for an empty drawing. The session isn't asked: a timeline drawing its
+/// cells never waits for it.
+#[uniffi::export]
+pub fn drawing_cell_strip(length: u32, frame_width: f32, clear: bool, held_from: u32) -> Vec<StripPicture> {
+    crate::editor::cell_strip::drawing_strip_of(length, frame_width, clear, held_from)
+}
+
 #[uniffi::export]
 impl Session {
     /// The pictures along the cell of group of rows `row`, its frames `frame_width` wide: each one's
@@ -43,14 +54,6 @@ impl Session {
     /// it shows there.
     pub fn group_picture(&self, row: u32, frame: u32) -> Option<Thumbnail> {
         self.edit(|e| e.group_picture(row as usize, frame))
-    }
-
-    /// The pictures along the cell of drawing `drawing` on row `row`, its frames `frame_width` wide:
-    /// each one's left from the cell's left, its width, and the drawing's frame it shows (0 its
-    /// first; see [`Session::drawing_picture`]). The first is over the paper, the rest over the
-    /// cell's grey; none for an empty drawing.
-    pub fn drawing_strip(&self, row: u32, drawing: u64, frame_width: f32) -> Vec<StripPicture> {
-        self.edit(|e| e.drawing_strip(row as usize, drawing, frame_width))
     }
 
     /// What drawing `drawing` on row `row` shows `frame` frames into it, cropped to the box round it
@@ -117,5 +120,114 @@ impl Session {
     /// following the pointer, or that the press scrolls it.
     pub fn grid_view(&self, now: f64) -> Option<GridView> {
         self.edit(|e| e.grid_view(now))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use tooncraft_engine::project::{Drawing, Project};
+    use tooncraft_engine::projfile::EditState;
+    use tooncraft_engine::raster::Raster;
+
+    use super::drawing_cell_strip;
+    use crate::Session;
+    use crate::editor::CellInfo;
+    use crate::editor::cell_strip::StripPicture;
+
+    /// A 1024² project of `rows` rows of `drawings` drawings each, of 1 to 7 frames, every other one
+    /// with a painted tile.
+    fn project(rows: u32, drawings: u32) -> Project {
+        let mut p = Project::new("strips", 1024, 1024, 24);
+        let mut made = Vec::new();
+        for i in 0..rows {
+            let mut row = p.new_animation_layer(&format!("Row {i}"));
+            let mut start = 1;
+            row.drawings = (0..drawings)
+                .map(|j| {
+                    let mut d: Drawing = p.new_drawing(start, 1 + (i + j) % 7);
+                    start += d.length;
+                    if j % 2 == 0 {
+                        let mut r = Raster::new(1024, 1024);
+                        if let Some(t) = r.tile_mut(1, 1) {
+                            t.px.fill(255);
+                        }
+                        d.layers[0].pixels = r;
+                    }
+                    d
+                })
+                .collect();
+            made.push(row);
+        }
+        p.scenes[0].layers = made;
+        p
+    }
+
+    /// How long laying every cell of `cells` with `lay` takes, the least of five passes.
+    fn pass(cells: &[(u32, CellInfo)], lay: impl Fn(u32, &CellInfo) -> Vec<StripPicture>) -> Duration {
+        (0..5)
+            .map(|_| {
+                let t = Instant::now();
+                for (row, c) in cells {
+                    std::hint::black_box(lay(*row, c));
+                }
+                t.elapsed()
+            })
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
+
+    /// The timeline lays its drawings' cells from what it was told of them: the same pictures the
+    /// session gives, without asking it. Asked of the session cell by cell, each waited while it was
+    /// held elsewhere (a frame gathered, a stroke, a save: a 274 ms stall of the app's thread on a
+    /// slow tablet); now a pass over 300 cells takes well under a frame however long it is held.
+    #[test]
+    fn the_timeline_lays_its_cells_without_waiting_for_the_session() {
+        let session = Session::new();
+        let s = &session;
+        s.with(|st| st.editor.open(project(10, 30), &EditState::default()));
+        let tl = s.timeline();
+        let cells: Vec<(u32, CellInfo)> =
+            tl.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (r.index, c.clone()))).collect();
+        assert_eq!(cells.len(), 300);
+        assert!(cells.iter().any(|(_, c)| c.clear) && cells.iter().any(|(_, c)| !c.clear));
+        let asked = move |fw: f32| move |row: u32, c: &CellInfo| s.edit(|e| e.drawing_strip(row as usize, c.id, fw));
+        let told = move |fw: f32| move |_: u32, c: &CellInfo| drawing_cell_strip(c.length, fw, c.clear, c.held_from);
+        for fw in [3.0, 20.0, 54.0, 130.0] {
+            for (row, c) in &cells {
+                assert_eq!(told(fw)(*row, c), asked(fw)(*row, c), "row {row}, drawing {}, frames {fw} wide", c.id);
+            }
+        }
+
+        // the session free: each cell asked of it (before) and laid from what was told (now)
+        let (before, now) = (pass(&cells, asked(20.0)), pass(&cells, told(20.0)));
+        println!("300 cells: {before:?} asking the session, {now:?} laid from the timeline's facts");
+        assert!(now < before, "laying the cells ({now:?}) took no less than asking the session ({before:?})");
+        assert!(now < Duration::from_millis(20), "300 cells laid in {now:?}");
+
+        // the session held elsewhere for 300 ms: the cells laid at once, one cell asked of it waits
+        let hold = Duration::from_millis(300);
+        let (held_pass, waited) = std::thread::scope(|scope| {
+            let (taken, holding) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _held = s.shared.state.lock();
+                let _ = taken.send(());
+                std::thread::sleep(hold);
+            });
+            let _ = holding.recv();
+            let laid = Instant::now();
+            for (row, c) in &cells {
+                std::hint::black_box(told(20.0)(*row, c));
+            }
+            let laid = laid.elapsed();
+            let (row, c) = &cells[0];
+            let one = Instant::now();
+            std::hint::black_box(asked(20.0)(*row, c));
+            (laid, one.elapsed())
+        });
+        println!("held 300 ms: 300 cells laid in {held_pass:?}; one cell asked of the session waited {waited:?}");
+        assert!(held_pass < Duration::from_millis(20), "300 cells laid in {held_pass:?} while the session was held");
+        assert!(waited > hold / 2, "the session wasn't held ({waited:?}): the test measured nothing");
     }
 }

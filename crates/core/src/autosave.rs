@@ -383,6 +383,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_project_saved_as_the_app_left_opens_again_whole_after_the_system_ends_the_app() {
+        let dir = folder("ended");
+        let projects = dir.join("projects").to_string_lossy().into_owned();
+        let library = crate::ProjectLibrary::new(projects.clone());
+        let path = library
+            .create(crate::library::ProjectConfig {
+                name: "Walk".into(),
+                width: 200,
+                height: 100,
+                fps: 12,
+                keyframing: false,
+            })
+            .unwrap();
+        let s = opened(Path::new(&path));
+        library.settled();
+        // things put in its timeline: a drawing, and a second on a frame of its own
+        stroke(&s, 40.0);
+        s.add_drawing();
+        stroke(&s, 60.0);
+        let drawn = s.timeline();
+        assert_eq!(painted(&drawn), 2);
+        // the save as the app left the front, then the system ends the app: nothing else of it runs
+        // (no close, no destructor)
+        assert!(s.save().unwrap());
+        std::mem::forget(s);
+        std::mem::forget(library);
+        // the next run finds the project it left and opens it, its timeline as drawn
+        let next = crate::ProjectLibrary::new(projects);
+        let found = next.reopen();
+        let back = opened(Path::new(&path));
+        let timeline = back.timeline();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(path));
+        assert_eq!(painted(&timeline), 2);
+        assert_eq!(timeline.length, drawn.length);
+        let cells = |t: &TimelineInfo| {
+            t.rows.iter().map(|r| r.cells.iter().map(|c| (c.start, c.length)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        assert_eq!(cells(&timeline), cells(&drawn));
+    }
+
+    #[test]
     fn a_save_cut_off_mid_write_leaves_the_last_whole_project() {
         let dir = folder("halfway");
         let path = dir.join("Half.tsproj");

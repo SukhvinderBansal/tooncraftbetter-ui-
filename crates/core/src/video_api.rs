@@ -281,13 +281,14 @@ mod tests {
         let s = session();
         assert_eq!(s.import_video("walk.mov".into(), movie("walk.mov")), None);
         s.go_to_frame(4);
-        assert!(s.settle_videos(5000));
+        assert!(s.settle_videos(60_000));
         // the symbol row's picture: frame 4 at 24 fps is 0.125 s into the clip at its own 10 fps:
         // its frame 2, the movie's picture 1 (0.1 s in)
         let px = s.edit(|e| e.clip().map(|c| c.layers[0].drawings[0].layers[0].pixels.pixel(2, 2)));
         assert_eq!(px, Some([10, 200, 0, 255]));
-        // the sound read from the movie in the background, then heard through the symbol
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // the sound read from the movie in the background, then heard through the symbol (waited
+        // for as long as a loaded machine may take to run that thread: how soon isn't asked here)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let read = || s.edit(|e| e.project.sounds.iter().any(|x| x.video.is_some() && x.pcm.is_some()));
         while !read() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));

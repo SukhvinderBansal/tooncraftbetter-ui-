@@ -907,6 +907,29 @@ impl EffectCache {
                 }
                 continue;
             }
+            // a pixel layer under effects the GPU runs on its own pixels (adjustments): carried as
+            // a frame of its picture and run over it there (made smaller there first where it is
+            // larger than the working size), the picture here made only when read
+            if bend.is_none()
+                && let Some(frame) = pixel_frame(l, &effects, cap)
+            {
+                let place = (Masking::default(), 0, 0, false, true);
+                let sources = vec![(fingerprint(&l.pixels), 0, bits(Affine::IDENTITY), place)];
+                let key = Key { sources, effects, cap, bend: None };
+                self.carried
+                    .insert(l.id, was_carried.filter(|f| f.key == frame.key).unwrap_or_else(|| Arc::new(frame)));
+                if !self.have(l.id, &key) {
+                    let (own, kinds) = (l.pixels.clone(), key.effects.clone());
+                    let made = Raster::drawn_when_read(
+                        own.width(),
+                        own.height(),
+                        own.has_beyond(),
+                        Arc::new(move |_, _| render::apply(&own, &kinds, cap, IDENTITY).unwrap_or_else(|| own.clone())),
+                    );
+                    self.entries.insert(l.id, (key, Some(made)));
+                }
+                continue;
+            }
             // the effects work in the layer's own space; a shadow in global space reads its turn
             // and scale
             let m = self.world(row, l, time, local, fps, true);
@@ -1150,6 +1173,20 @@ fn carried_frame<'a>(l: &'a DrawingLayer, effects: &[EffectKind], cap: u32) -> O
     let finite = effects.iter().filter_map(nested::bend_points).flatten().all(|p| p.is_finite());
     let runs = !effects.is_empty() && nested::chain_runs_on_gpu(effects) && finite;
     (!n.area.is_empty() && u.framed.is_none() && runs).then_some((n, !fits))
+}
+
+/// The frame for the GPU carrying pixel layer `l`'s effects `effects` (worked on within `cap`
+/// pixels a side), when the GPU makes what the processor would: each effect its to run and none
+/// worked on at the quality's full size (adjustments alone), over a frame of the layer's own
+/// picture as it is, made smaller first where it is larger than `cap` allows. None when the layer
+/// paints nothing.
+fn pixel_frame(l: &DrawingLayer, effects: &[EffectKind], cap: u32) -> Option<Nested> {
+    if !l.is_pixel() || render::needs_full_size(effects) {
+        return None;
+    }
+    let size = (l.pixels.width(), l.pixels.height());
+    let shown: Shown<'_> = (&l.pixels, 1.0, Affine::IDENTITY, BlendMode::Normal, None, (l.id, nested::OWN, None));
+    group_frame(&[Layered::One(shown)], l.id, size, effects, cap).map(|(frame, _)| frame).filter(|f| !f.area.is_empty())
 }
 
 /// Where picture `r` keeps what effects make of it: its canvas, or as far past it as it reaches

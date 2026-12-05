@@ -319,3 +319,87 @@ fn a_large_rows_adjustments_stay_carried_at_a_lower_quality_and_each_frame_is_as
     eprintln!("each frame played: at the default quality {high:?}, at the medium {medium:?}");
     assert!(medium <= high + high / 4 + Duration::from_millis(10), "medium {medium:?}, default {high:?}");
 }
+
+/// A pixel layer nearly as large as its 1580 × 1152 canvas under adjustments whose settings change
+/// each frame, played at the medium quality (whose working size is smaller than the layer): the
+/// layer stays carried for the GPU, made smaller there, and no picture of it is made on the
+/// processor, so each frame takes a small part of the time the processor took to make it smaller,
+/// adjust it and bring it back (as it did each frame before). Read on the processor, the picture
+/// is the one it made before, byte for byte.
+#[test]
+fn a_large_pixel_layers_animated_adjustments_stay_carried_and_each_frame_is_quick() {
+    let (w, h) = (1580, 1152);
+    let mut p = Project::new("t", w, h, 24);
+    let kind = |k: usize| EffectKind::Adjustments {
+        hue: 0.05 * k as f32,
+        saturation: 0.2,
+        brightness: 0.05 - 0.01 * k as f32,
+        contrast: 0.1,
+    };
+    let adjust = super::effect_of(&mut p, effects::ADJUSTMENTS, kind(0));
+    let (bw, bh) = (1500, 1100);
+    let bytes: Vec<u8> =
+        (0..bw * bh).flat_map(|i| [(i % 251) as u8, (i / bw % 241) as u8, (i % 7 * 30) as u8, 255]).collect();
+    let l = &mut p.scenes[0].layers[0].drawings[0].layers[0];
+    l.pixels.paste(40, 30, bw, bh, &bytes);
+    l.effects = vec![adjust];
+    let id = l.id;
+    let cap = render::cap(1);
+    assert!(cap < bw, "the medium quality's working size {cap} holds the layer");
+    let mut cache = EffectCache::default();
+    let (mut quickest, mut slowest) = (Duration::MAX, Duration::ZERO);
+    for k in 0..6 {
+        p.scenes[0].layers[0].drawings[0].layers[0].effects[0].kind = kind(k);
+        let started = Instant::now();
+        cache.update(&p.scenes[0], 1, cap, &FileIds::default());
+        let took = started.elapsed();
+        if k > 0 {
+            (quickest, slowest) = (quickest.min(took), slowest.max(took));
+        }
+        assert_eq!(cache.nested(id).and_then(|f| f.smaller), Some(cap), "frame {k} not carried, made smaller");
+        assert!(cache.get(id).is_some_and(Raster::is_undrawn), "frame {k}'s picture made on the processor");
+    }
+    // the processor making the last frame's picture, as it did each frame before
+    let pixels = p.scenes[0].layers[0].drawings[0].layers[0].pixels.clone();
+    let started = Instant::now();
+    let want = render::apply(&pixels, &[kind(5)], cap, IDENTITY).unwrap();
+    let made = started.elapsed();
+    eprintln!("each frame played: {quickest:?} to {slowest:?}; the processor's picture took {made:?}");
+    assert!(quickest * 20 <= made && slowest * 4 <= made, "{quickest:?} to {slowest:?}, made in {made:?}");
+    let got = cache.get(id).unwrap();
+    assert!(got.read_rect(got.bounds()) == want.read_rect(want.bounds()), "the picture read differs");
+}
+
+/// At the default quality (the layer within the working size) the same layer is carried as it is,
+/// not made smaller; a vector layer, a pixel layer under a blur and one bent by a pixelate stay the
+/// processor's.
+#[test]
+fn only_a_pixel_layers_adjustments_alone_are_carried() {
+    let mut p = Project::new("t", 300, 220, 24);
+    let adjust = EffectKind::Adjustments { hue: 0.3, saturation: 0.2, brightness: -0.1, contrast: 0.4 };
+    let chains = [
+        vec![adjust.clone()],
+        vec![EffectKind::new(effects::GAUSSIAN_BLUR), adjust.clone()],
+        vec![EffectKind::new(effects::PIXELATE), adjust.clone()],
+    ];
+    let mut layers = Vec::new();
+    for chain in &chains {
+        let mut l = p.new_drawing_layer("L");
+        l.pixels.paste(20, 30, 4, 4, &[200; 64]);
+        l.effects = chain.iter().map(|k| super::effect_of(&mut p, effects::ADJUSTMENTS, k.clone())).collect();
+        layers.push(l);
+    }
+    let mut vector = vector_layer(&mut p, square());
+    vector.effects = vec![super::effect_of(&mut p, effects::ADJUSTMENTS, adjust.clone())];
+    layers.push(vector);
+    let ids: Vec<Id> = layers.iter().map(|l| l.id).collect();
+    p.scenes[0].layers[0].drawings[0].layers = layers;
+    let mut cache = EffectCache::default();
+    cache.update(&p.scenes[0], 1, render::cap(render::DEFAULT_QUALITY), &FileIds::default());
+    let carried: Vec<bool> = ids.iter().map(|id| cache.nested(*id).is_some()).collect();
+    assert_eq!(carried, [true, false, false, false]);
+    assert_eq!(ids.first().and_then(|id| cache.nested(*id)).and_then(|f| f.smaller), None);
+    for id in &ids[1..] {
+        assert!(cache.get(*id).is_some_and(|r| !r.is_undrawn()), "a picture the processor makes isn't made");
+    }
+}

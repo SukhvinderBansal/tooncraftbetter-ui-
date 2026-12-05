@@ -724,6 +724,34 @@ fn adjustments_on_a_group_or_a_row_larger_than_the_working_size_stay_on_the_gpu(
     }
 }
 
+/// Adjustments alone on a pixel layer (moved between pixels and faint) are carried with a frame of
+/// its picture and run on the GPU: at the default quality as it is, at a lower one (the layer
+/// larger than the working size) made smaller there as the processor makes it, then mixed back.
+/// The canvas shows the processor's picture within a level, and no picture is made on the
+/// processor.
+#[test]
+fn adjustments_on_a_pixel_layer_are_carried_and_are_the_processors() {
+    let Some(gpu) = gpu() else { return };
+    let mut p = Project::new("fx", 300, 220, 24);
+    let mut l = pixel_layer(&mut p, painted(300, 220, 8));
+    l.transform.position = Vec2::new(6.5, -3.25);
+    l.opacity = 0.7;
+    l.effects = vec![adjustments(&mut p, 0.3, 0.2, -0.1, 0.4)];
+    let id = l.id;
+    p.scenes[0].layers[0].drawings[0].layers = vec![l];
+    let mut plain = p.clone();
+    plain.scenes[0].layers[0].drawings[0].layers[0].effects.clear();
+    for cap in [render::cap(render::DEFAULT_QUALITY), 160] {
+        let (want, _) = scene_at(&gpu, &p, false, cap);
+        let (got, carried) = scene_at(&gpu, &p, true, cap);
+        assert_eq!(carried, vec![id], "at {cap}");
+        assert_ne!(want, scene_at(&gpu, &plain, false, cap).0, "at {cap}: the effects change the picture");
+        let (most, differing, _) = compared(&format!("a pixel layer at {cap}"), &got, &want);
+        assert!(most <= 1, "at {cap}: a channel differs by {most}");
+        assert!(differing * 10 <= want.len(), "at {cap}: {differing} channels differ");
+    }
+}
+
 /// A row and a group of layers under a pixelate and adjustments, holding pictures alone (one
 /// moved by whole pixels, one faint): what they lay at the full size is the pictures' own pixels
 /// spread, so only the effects' sums differ from the processor's: within a level.

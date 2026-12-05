@@ -5,7 +5,7 @@
 
 use tooncraft_engine::geom::Vec2;
 
-use crate::editor::cell_strip::StripPicture;
+use crate::editor::cell_strip::{GroupLoop, StripPicture};
 use crate::editor::grid::{BOX_ALPHA, BOX_RADIUS};
 use crate::editor::{DrawingMenuAt, GridView, GridWindow};
 use crate::{Session, Thumbnail};
@@ -41,14 +41,18 @@ pub fn drawing_cell_strip(length: u32, frame_width: f32, clear: bool, held_from:
     crate::editor::cell_strip::drawing_strip_of(length, frame_width, clear, held_from)
 }
 
+/// The pictures along a group of rows' cell from frame `start` to `end` (its row's `span_start`,
+/// and its `span_end` or the scene's length), its frames `frame_width` wide, repeating as its row's
+/// `group_loop` says: each one's left from the cell's left, its width, and the frame it shows (see
+/// [`Session::group_picture`]). The session isn't asked: a timeline drawing its groups' cells never
+/// waits for it.
+#[uniffi::export]
+pub fn group_cell_strip(start: u32, end: u32, frame_width: f32, looping: Option<GroupLoop>) -> Vec<StripPicture> {
+    crate::editor::cell_strip::group_strip_of(start, end, frame_width, looping)
+}
+
 #[uniffi::export]
 impl Session {
-    /// The pictures along the cell of group of rows `row`, its frames `frame_width` wide: each one's
-    /// left from the cell's left, its width, and the frame it shows (see [`Session::group_picture`]).
-    pub fn group_strip(&self, row: u32, frame_width: f32) -> Vec<StripPicture> {
-        self.edit(|e| e.group_strip(row as usize, frame_width))
-    }
-
     /// What group of rows `row` shows on frame `frame`, cropped to the box round it and fitted into
     /// 180 × 100 pixels (premultiplied RGBA), to fit into its place in the cell; none when nothing of
     /// it shows there.
@@ -127,14 +131,16 @@ impl Session {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use tooncraft_engine::groups::Group;
+    use tooncraft_engine::playback::LoopMode;
     use tooncraft_engine::project::{Drawing, Project};
     use tooncraft_engine::projfile::EditState;
     use tooncraft_engine::raster::Raster;
 
-    use super::drawing_cell_strip;
+    use super::{drawing_cell_strip, group_cell_strip};
     use crate::Session;
-    use crate::editor::CellInfo;
     use crate::editor::cell_strip::StripPicture;
+    use crate::editor::{CellInfo, RowInfo};
 
     /// A 1024² project of `rows` rows of `drawings` drawings each, of 1 to 7 frames, every other one
     /// with a painted tile.
@@ -165,12 +171,12 @@ mod tests {
     }
 
     /// How long laying every cell of `cells` with `lay` takes, the least of five passes.
-    fn pass(cells: &[(u32, CellInfo)], lay: impl Fn(u32, &CellInfo) -> Vec<StripPicture>) -> Duration {
+    fn pass<T>(cells: &[T], lay: impl Fn(&T) -> Vec<StripPicture>) -> Duration {
         (0..5)
             .map(|_| {
                 let t = Instant::now();
-                for (row, c) in cells {
-                    std::hint::black_box(lay(*row, c));
+                for c in cells {
+                    std::hint::black_box(lay(c));
                 }
                 t.elapsed()
             })
@@ -201,7 +207,8 @@ mod tests {
         }
 
         // the session free: each cell asked of it (before) and laid from what was told (now)
-        let (before, now) = (pass(&cells, asked(20.0)), pass(&cells, told(20.0)));
+        let (before, now) =
+            (pass(&cells, |(row, c)| asked(20.0)(*row, c)), pass(&cells, |(row, c)| told(20.0)(*row, c)));
         println!("300 cells: {before:?} asking the session, {now:?} laid from the timeline's facts");
         assert!(now < before, "laying the cells ({now:?}) took no less than asking the session ({before:?})");
         assert!(now < Duration::from_millis(20), "300 cells laid in {now:?}");
@@ -228,6 +235,101 @@ mod tests {
         });
         println!("held 300 ms: 300 cells laid in {held_pass:?}; one cell asked of the session waited {waited:?}");
         assert!(held_pass < Duration::from_millis(20), "300 cells laid in {held_pass:?} while the session was held");
+        assert!(waited > hold / 2, "the session wasn't held ({waited:?}): the test measured nothing");
+    }
+
+    /// A scene of `groups` groups of rows, each holding a row of 1 to 4 short drawings: round and
+    /// round, back and forth or not looping, from frame 1 to 4, to their own last frame or the
+    /// scene's; a row of 120 frames after them sets the scene's length.
+    fn grouped(groups: u32) -> Project {
+        let mut p = Project::new("groups", 256, 256, 24);
+        let mut layers = Vec::new();
+        for i in 0..groups {
+            let mut g = p.new_row_group(&format!("Group {i}"));
+            let looping = [None, Some(LoopMode::Normal), Some(LoopMode::Boomerang)][(i % 3) as usize];
+            let start = (i % 4 != 0).then_some(1 + i % 4);
+            let end = (i % 5 != 0).then_some(20 + 7 * (i % 9));
+            g.group = Some(Group { start, end, looping, ..Group::default() });
+            let mut row = p.new_animation_layer(&format!("Row {i}"));
+            row.depth = 1;
+            let mut at = start.unwrap_or(1);
+            row.drawings = (0..1 + i % 4)
+                .map(|j| {
+                    let d: Drawing = p.new_drawing(at, 1 + (i + j) % 5);
+                    at += d.length;
+                    d
+                })
+                .collect();
+            layers.extend([g, row]);
+        }
+        let mut long = p.new_animation_layer("Long");
+        long.drawings = vec![p.new_drawing(1, 120)];
+        layers.push(long);
+        p.scenes[0].layers = layers;
+        p.scenes[0].settle_groups();
+        p
+    }
+
+    /// The timeline lays its groups' cells from what it was told of them, looping ones too: the
+    /// same pictures the session gives, without asking it. Asked of the session group by group,
+    /// each waited while it was held elsewhere (a frame gathered, a stroke, a save); now a pass over
+    /// 100 groups takes well under a frame however long it is held.
+    #[test]
+    fn the_timeline_lays_its_groups_cells_without_waiting_for_the_session() {
+        let session = Session::new();
+        let s = &session;
+        s.with(|st| st.editor.open(grouped(100), &EditState::default()));
+        let tl = s.timeline();
+        let groups: Vec<RowInfo> = tl.rows.iter().filter(|r| r.group).cloned().collect();
+        assert_eq!(groups.len(), 100);
+        let loops =
+            |boomerang: bool| groups.iter().filter(move |r| r.group_loop.is_some_and(|l| l.boomerang == boomerang));
+        assert!(loops(true).count() > 10 && loops(false).count() > 10, "too few looping groups");
+        assert!(groups.iter().any(|r| r.group_loop.is_none()));
+        let length = tl.length;
+        let asked = move |fw: f32| move |r: &RowInfo| s.edit(|e| e.group_strip(r.index as usize, fw));
+        let told = move |fw: f32| {
+            move |r: &RowInfo| {
+                let end = if r.span_end == 0 { length } else { r.span_end };
+                group_cell_strip(r.span_start, end, fw, r.group_loop)
+            }
+        };
+        for fw in [3.0, 8.0, 20.0, 54.0, 130.0] {
+            for r in &groups {
+                assert_eq!(told(fw)(r), asked(fw)(r), "group {}, frames {fw} wide", r.index);
+            }
+        }
+        // the loops repeat: a picture further on shows an earlier frame
+        let repeats = groups.iter().filter(|r| told(8.0)(r).windows(2).any(|w| w[1].frame <= w[0].frame)).count();
+        assert!(repeats > 10, "{repeats} groups' pictures repeat: the loops weren't laid");
+
+        // the session free: each group asked of it (before) and laid from what was told (now)
+        let (before, now) = (pass(&groups, asked(8.0)), pass(&groups, told(8.0)));
+        println!("100 groups: {before:?} asking the session, {now:?} laid from the timeline's facts");
+        assert!(now < before, "laying the groups ({now:?}) took no less than asking the session ({before:?})");
+        assert!(now < Duration::from_millis(20), "100 groups laid in {now:?}");
+
+        // the session held elsewhere for 300 ms: the groups laid at once, one asked of it waits
+        let hold = Duration::from_millis(300);
+        let (held_pass, waited) = std::thread::scope(|scope| {
+            let (taken, holding) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _held = s.shared.state.lock();
+                let _ = taken.send(());
+                std::thread::sleep(hold);
+            });
+            let _ = holding.recv();
+            let laid = Instant::now();
+            for r in &groups {
+                std::hint::black_box(told(8.0)(r));
+            }
+            let laid = laid.elapsed();
+            let one = Instant::now();
+            std::hint::black_box(asked(8.0)(&groups[1]));
+            (laid, one.elapsed())
+        });
+        println!("held 300 ms: 100 groups laid in {held_pass:?}; one group asked of the session waited {waited:?}");
+        assert!(held_pass < Duration::from_millis(20), "100 groups laid in {held_pass:?} while the session was held");
         assert!(waited > hold / 2, "the session wasn't held ({waited:?}): the test measured nothing");
     }
 }

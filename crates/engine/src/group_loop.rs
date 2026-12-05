@@ -39,23 +39,11 @@ impl Clip {
         let Some(group) = self.layers.get(g).and_then(|r| r.group) else { return frame };
         let Some(mode) = group.looping else { return frame };
         let first = group.start.unwrap_or(1);
-        if group.end.is_some_and(|e| frame > e) || frame < first || frame > self.length() {
+        let through = group.end.map_or(self.length(), |e| e.min(self.length()));
+        if frame < first || frame > through {
             return frame;
         }
-        let end = self.group_content_end(g);
-        if first >= frame || end == 0 || end >= frame || end < first {
-            return frame;
-        }
-        let span = end - first + 1;
-        let past = frame - first;
-        match mode {
-            LoopMode::Normal => first + past % span,
-            LoopMode::Boomerang if span <= 1 => first,
-            LoopMode::Boomerang => {
-                let (turns, at) = (past / (span - 1), past % (span - 1));
-                if turns % 2 == 0 { first + at } else { end - at }
-            }
-        }
+        loop_frame(mode, first, self.group_content_end(g), through, frame)
     }
 
     /// Where each row is in time at scene frame `frame` (from 1), the top row first: the frame it
@@ -110,6 +98,28 @@ impl Clip {
     /// doesn't show then.
     pub fn row_frame(&self, row: usize, frame: u32) -> Option<u32> {
         self.row_time(row, frame).map(|t| t.frame)
+    }
+}
+
+/// The frame a group of rows looping in `mode` from its first frame `first` shows its content at on
+/// scene frame `frame`, what is in it reaching to `content_end` (0 with nothing) and the loop
+/// running to `through` (its own last frame or the scene's, whichever comes first): past the
+/// content's end, round and round or back and forth; unchanged outside the loop. What
+/// [`Clip::looped_frame`] gives, from facts a timeline can be told once.
+pub fn loop_frame(mode: LoopMode, first: u32, content_end: u32, through: u32, frame: u32) -> u32 {
+    let end = content_end;
+    if frame > through || first >= frame || end == 0 || end >= frame || end < first {
+        return frame;
+    }
+    let span = end - first + 1;
+    let past = frame - first;
+    match mode {
+        LoopMode::Normal => first + past % span,
+        LoopMode::Boomerang if span <= 1 => first,
+        LoopMode::Boomerang => {
+            let (turns, at) = (past / (span - 1), past % (span - 1));
+            if turns % 2 == 0 { first + at } else { end - at }
+        }
     }
 }
 

@@ -548,6 +548,9 @@ pub struct RowInfo {
     pub group_selected: bool,
     /// A group of rows: changes whenever its cell's pictures would (0 for a row of drawings).
     pub group_version: u64,
+    /// A looping group of rows whose own keys don't change its look: how its cell's pictures
+    /// repeat (see `group_cell_strip`); none for any other row.
+    pub group_loop: Option<cell_strip::GroupLoop>,
     /// The scene's camera: one cell over the whole scene (`span_start` 1, `span_end` 0), a camera
     /// in every frame of it.
     pub camera: bool,
@@ -5416,6 +5419,7 @@ impl Editor {
                     span_end: row.group.and_then(|g| g.end).unwrap_or(0),
                     group_selected: selected_group == Some(row.id),
                     group_version: if row.is_group() { tooncraft_engine::thumbnail::group_version(c, i) } else { 0 },
+                    group_loop: cell_strip::group_loop(c, i),
                     camera: row.is_camera(),
                     transform_layer: row.is_transform_layer(),
                     video: row.is_video(),

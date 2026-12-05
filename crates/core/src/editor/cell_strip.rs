@@ -65,21 +65,56 @@ fn places(frames: u32, fw: f32, first_alone: bool) -> Vec<(f32, f32, u32)> {
         .collect()
 }
 
-/// The pictures along the cell of group of rows `g` of `clip`, its frames `frame_width` wide.
+/// How a looping group of rows' cell repeats its pictures, as the timeline is told of it (see
+/// [`crate::RowInfo`]): back and forth (else round and round), the last frame what is in it
+/// reaches, and the last frame the loop runs to (its own last frame or the scene's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct GroupLoop {
+    pub boomerang: bool,
+    pub content_end: u32,
+    pub through: u32,
+}
+
+/// How group of rows `g` of `clip` repeats its cell's pictures: none unless it loops and its own
+/// keys don't change its look (then each repeat shows the picture of the frame it repeats).
+pub fn group_loop(clip: &Clip, g: usize) -> Option<GroupLoop> {
+    let row = clip.layers.get(g)?;
+    let group = row.group?;
+    let mode = group.looping?;
+    if !row.keyframes.is_empty() || row.effects.iter().any(|e| !e.keyframes.is_empty()) {
+        return None;
+    }
+    Some(GroupLoop {
+        boomerang: mode == tooncraft_engine::playback::LoopMode::Boomerang,
+        content_end: clip.group_content_end(g),
+        through: group.end.map_or(clip.length(), |e| e.min(clip.length())),
+    })
+}
+
+/// The pictures along the cell of group of rows `g` of `clip`, its frames `frame_width` wide (see
+/// [`group_strip_of`]).
 pub fn strip(clip: &Clip, g: usize, frame_width: f32) -> Vec<StripPicture> {
     let Some(row) = clip.layers.get(g).filter(|r| r.is_group()) else { return Vec::new() };
     let (start, end) = tooncraft_engine::moves::group_span(clip, row);
-    // a looping group whose own keys don't change its look: each repeat shows the picture of the
-    // frame it repeats
-    let looped = row.group.is_some_and(|gr| gr.looping.is_some())
-        && row.keyframes.is_empty()
-        && row.effects.iter().all(|e| e.keyframes.is_empty());
-    places(end - start + 1, frame_width, false)
+    group_strip_of(start, end, frame_width, group_loop(clip, g))
+}
+
+/// The pictures along a group of rows' cell from frame `start` to `end`, its frames `frame_width`
+/// wide, repeating as `looping` says: laid from its left, each showing the scene frame it starts on
+/// (a repeat the frame it repeats). Nothing of the session is asked, so the timeline lays its
+/// groups' cells without waiting for it.
+pub fn group_strip_of(start: u32, end: u32, frame_width: f32, looping: Option<GroupLoop>) -> Vec<StripPicture> {
+    use tooncraft_engine::playback::LoopMode;
+    let shown = |at: u32| match looping {
+        Some(l) => {
+            let mode = if l.boomerang { LoopMode::Boomerang } else { LoopMode::Normal };
+            tooncraft_engine::group_loop::loop_frame(mode, start, l.content_end, l.through, at)
+        }
+        None => at,
+    };
+    places(end.max(start) - start + 1, frame_width, false)
         .into_iter()
-        .map(|(x, width, k)| {
-            let at = start.saturating_add(k);
-            StripPicture { x, width, frame: if looped { clip.looped_frame(g, at) } else { at } }
-        })
+        .map(|(x, width, k)| StripPicture { x, width, frame: shown(start.saturating_add(k)) })
         .collect()
 }
 

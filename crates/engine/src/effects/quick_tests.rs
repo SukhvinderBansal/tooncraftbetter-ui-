@@ -264,3 +264,31 @@ fn the_blurs_passes_keep_within_their_time() {
     println!("the effect's blur of radius 40 over {}²: {took:.1} ms (bound {bound} ms)", img.w);
     assert!(took < bound, "{took:.1} ms");
 }
+
+/// What the GPU is told of a picture whose painted box is larger than the working size allows:
+/// the sizes the processor makes it smaller to, with its scale, and the pixels it brings the result
+/// back to (from the painted box's corner, cut to the limit); nothing for a box worked on as it is.
+#[test]
+fn smaller_work_follows_the_processors_sizes() {
+    use crate::geom::IRect;
+    let limit = IRect::new(0, 0, 2000, 2000);
+    let cases = [(600, 200, 160), (200, 600, 160), (159, 100, 160), (160, 37, 160), (1100, 700, 1024), (1023, 9, 1024)];
+    for (w, h, cap) in cases {
+        let painted = IRect::new(30, 20, 30 + w as i32, 20 + h as i32);
+        let work = render::smaller_work(painted, cap, limit).unwrap();
+        let (first, size, scale) = render::kept_sizes(w, h, cap);
+        let sizes = |(w, h): (usize, usize)| (w as u32, h as u32);
+        assert_eq!((work.first, work.size, work.scale), (sizes(first), sizes(size), scale), "{w} x {h} in {cap}");
+        assert_eq!(work.painted, painted);
+        // as the processor places it: from the box's corner as far as the working picture reaches
+        // at its scale (the width's, so a tall box's may reach a few pixels past its foot)
+        let back = |from: i32, n: usize| (from as f32 + n as f32 / scale).ceil() as i32;
+        assert_eq!(work.placed, IRect::new(30, 20, back(30, size.0), back(20, size.1)), "{w} x {h} in {cap}");
+    }
+    // within the working size with the two pixels free, or empty: worked on as it is
+    assert_eq!(render::smaller_work(IRect::new(0, 0, 158, 40), 160, limit), None);
+    assert_eq!(render::smaller_work(IRect::new(5, 5, 5, 40), 160, limit), None);
+    // brought back no further than the limit
+    let cut = render::smaller_work(IRect::new(0, 0, 600, 200), 160, IRect::new(0, 0, 500, 150)).unwrap();
+    assert_eq!(cut.placed, IRect::new(0, 0, 500, 150));
+}

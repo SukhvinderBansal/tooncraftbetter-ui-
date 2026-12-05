@@ -18,6 +18,7 @@ use std::num::NonZeroU64;
 use tooncraft_engine::effects::EffectKind;
 use tooncraft_engine::effects::bend::{self, Tri};
 use tooncraft_engine::effects::render::{self, FullWork};
+use tooncraft_engine::geom::IRect;
 
 use crate::{CANVAS_FORMAT, PARAMS_STRIDE, extent, pipeline, texture_entry, uniform_entry};
 
@@ -484,6 +485,69 @@ impl EffectPasses {
             at += 1;
         }
         at
+    }
+
+    /// Runs `effects` (pixelates and adjustments) over a symbol frame's composite in `texture`
+    /// (`view` its view) as the processor runs them over a picture within `cap` pixels a side (see
+    /// [`render::smaller_work`]): the box round what it paints read back, and when that is larger
+    /// than `cap` allows, made smaller to the processor's sizes, the effects run there and the
+    /// result mixed back in its place; else run in place (see [`EffectPasses::run`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_within(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        (texture, view): (&wgpu::Texture, &wgpu::TextureView),
+        effects: &[EffectKind],
+        cap: u32,
+        renders: u64,
+    ) -> Result<(), String> {
+        let size = (texture.width(), texture.height());
+        let Some([x0, y0, x1, y1]) = self.painted_box((device, queue), encoder, view, size, renders)? else {
+            return Ok(());
+        };
+        let painted = IRect::new(x0, y0, x1, y1);
+        let Some(work) = render::smaller_work(painted, cap, IRect::from_size(size.0, size.1)) else {
+            self.run(device, queue, encoder, (texture, view), effects, renders);
+            return Ok(());
+        };
+        self.used = renders;
+        self.room(device, effects.len() as u64 + 3);
+        let (first, (w, h)) = (work.first, work.size);
+        for slot in &mut self.work {
+            *slot = Some(at_least(device, slot.take(), "effect work", (first.0.max(w), first.1.max(h)), WORK_FORMAT));
+        }
+        let [Some(a), Some(b)] = self.work.each_ref().map(|t| t.as_ref().map(|t| t.view.clone())) else {
+            return Err("no textures to work in".into());
+        };
+        let views = [a, b];
+        let corners = self.corners.view.clone();
+        let ends = (device, queue);
+        let (pw, ph) = (painted.width(), painted.height());
+        // made smaller to the working size, then by the two pixels (each as the processor does)
+        let fx = Fx {
+            a: [pw as f32 / first.0 as f32, ph as f32 / first.1 as f32, 0.0, 0.0],
+            size: [pw as f32, ph as f32, x0 as f32, y0 as f32],
+        };
+        let shrink = self.shrink.clone();
+        let [one, other] = &views;
+        self.pass(ends, encoder, &shrink, (view, &corners, one), fx, [0, 0, first.0, first.1]);
+        let mut at = 0;
+        if first != (w, h) {
+            let fx = Fx {
+                a: [first.0 as f32 / w as f32, first.1 as f32 / h as f32, 0.0, 0.0],
+                size: [first.0 as f32, first.1 as f32, 0.0, 0.0],
+            };
+            self.pass(ends, encoder, &shrink, (one, &corners, other), fx, [0, 0, w, h]);
+            at = 1;
+        }
+        at = self.worked_on(ends, encoder, effects, ((w, h), work.scale), (&views, at));
+        let placed = work.placed;
+        let back = Fx { a: [work.scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, x0 as f32, y0 as f32] };
+        let pipeline = self.mix_back.clone();
+        let area = [placed.x0 as u32, placed.y0 as u32, placed.width(), placed.height()];
+        self.pass(ends, encoder, &pipeline, (views.get(at % 2).unwrap_or(&corners), &corners, view), back, area);
+        Ok(())
     }
 
     /// A texture of the pixels each column (`cols`, its first row) and each row (`rows`, its

@@ -618,6 +618,66 @@ pub fn full_work(bounds: IRect, cap: u32, canvas: (u32, u32)) -> Option<FullWork
     (x1 > x0 && y1 > y0).then_some(FullWork { drawn: (w, h), to, size, scale, placed: IRect::new(x0, y0, x1, y1) })
 }
 
+/// The sizes a picture's painted part goes through in [`apply`] when it is larger than the
+/// working size allows, under effects that neither grow nor move it (the adjustments, a pixelate),
+/// for the GPU to do the processor's sums over the same pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SmallerWork {
+    /// The box round what is painted, in the picture's pixels: the picture worked on.
+    pub painted: IRect,
+    /// Its size made smaller to the working size (its longer side `cap` long; as it is when no
+    /// longer than that).
+    pub first: (u32, u32),
+    /// The size the effects work at (made that little smaller again, to leave the two pixels their
+    /// chain keeps free), and its pixels per picture pixel (below 1).
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// The picture's pixels the result is mixed back to (within `limit`).
+    pub placed: IRect,
+}
+
+/// What [`apply`] does with the painted box `painted` of a picture under effects that neither grow
+/// nor move it, its result kept within `limit`, as sizes: none where it works on the picture as it
+/// is (no larger than `cap` with the two pixels the chain keeps free), or on an empty box.
+pub fn smaller_work(painted: IRect, cap: u32, limit: IRect) -> Option<SmallerWork> {
+    let cap = cap.max(4) as usize;
+    let (w, h) = (painted.width() as usize, painted.height() as usize);
+    if painted.is_empty() || w.max(h) + 2 <= cap {
+        return None;
+    }
+    // as [`Work::shrink`] makes it smaller: each side rounded, the scale the width's
+    let shrunk = |(w, h): (usize, usize), f: f32, scale: f32| {
+        let (w2, h2) = (((w as f32 * f).round() as usize).max(1), ((h as f32 * f).round() as usize).max(1));
+        ((w2, h2), scale * (w2 as f32 / w.max(1) as f32))
+    };
+    let (mut at, mut scale) = ((w, h), 1.0f32);
+    if w.max(h) > cap {
+        (at, scale) = shrunk(at, cap as f32 / w.max(h) as f32, scale);
+    }
+    let first = at;
+    let grown = at.0.max(at.1);
+    if grown > cap - 2 {
+        (at, scale) = shrunk(at, (cap - 2) as f32 / grown as f32, scale);
+    }
+    if scale.is_nan() || scale <= 0.0 || scale >= 1.0 {
+        return None;
+    }
+    // as [`place`] brings it back
+    let (ox, oy) = (painted.x0 as f32, painted.y0 as f32);
+    let x0 = (painted.x0).max(limit.x0);
+    let y0 = (painted.y0).max(limit.y0);
+    let x1 = (ox + at.0 as f32 / scale).ceil().min(limit.x1 as f32) as i32;
+    let y1 = (oy + at.1 as f32 / scale).ceil().min(limit.y1 as f32) as i32;
+    let size = |(w, h): (usize, usize)| (w as u32, h as u32);
+    (x1 > x0 && y1 > y0).then_some(SmallerWork {
+        painted,
+        first: size(first),
+        size: size(at),
+        scale,
+        placed: IRect::new(x0, y0, x1, y1),
+    })
+}
+
 /// Runs `effects` on the shapes `art` (in a layer `width` × `height`), drawn at the quality's full
 /// size (see [`full_size_scale`]) rather than at the layer's pixels, the result brought back to them.
 /// None when there is nothing to draw differently.
@@ -1329,6 +1389,24 @@ pub(super) fn img_of(w: usize, h: usize, f: impl Fn(usize, usize) -> [f32; 4]) -
 #[cfg(test)]
 pub(super) fn place_img(img: Img, origin: Vec2, scale: f32, width: u32, height: u32) -> Raster {
     place(Work { img, origin, scale }, width, height, false)
+}
+
+/// The sizes [`run_all_keeping`] works at on a painted box `w` × `h` under effects that neither
+/// grow nor move it (made smaller to `cap` where larger, then as the first effect makes it smaller
+/// to leave the chain's two pixels free), and its scale, for the tests.
+#[cfg(test)]
+pub(super) fn kept_sizes(w: usize, h: usize, cap: u32) -> ((usize, usize), (usize, usize), f32) {
+    let cap = cap.max(4) as usize;
+    let mut work = Work { img: Img::new(w, h), origin: Vec2::ZERO, scale: 1.0 };
+    if w.max(h) > cap {
+        work.shrink(cap as f32 / w.max(h) as f32);
+    }
+    let first = (work.img.w, work.img.h);
+    let longest = first.0.max(first.1);
+    if longest > cap - 2 {
+        work.shrink((cap - 2) as f32 / longest as f32);
+    }
+    (first, (work.img.w, work.img.h), work.scale)
 }
 
 #[cfg(test)]

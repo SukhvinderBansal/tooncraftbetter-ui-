@@ -2144,6 +2144,8 @@ impl Renderer {
             if let Some(work) = full {
                 self.effects.full_target(device, work.drawn);
             }
+            // (its effects not the GPU's to run after all: its layer shows its picture)
+            let mut refused = false;
             if let Some(tex) = self.nested.get(&n.key) {
                 let pass = &self.nested_pass;
                 let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
@@ -2151,8 +2153,17 @@ impl Renderer {
                     None => {
                         let target = Target::whole(&tex.texture, &tex.view);
                         self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
-                        // the effects it carries, over what it lays
-                        self.effects.run(device, queue, encoder, (&tex.texture, &tex.view), &n.effects, renders);
+                        // the effects it carries, over what it lays (within the quality's working
+                        // size, made smaller first where the processor makes it so)
+                        let laid = (&tex.texture, &tex.view);
+                        match n.smaller {
+                            None => self.effects.run(device, queue, encoder, laid, &n.effects, renders),
+                            Some(cap) => {
+                                let ends = (device, queue);
+                                refused =
+                                    self.effects.run_within(ends, encoder, laid, &n.effects, cap, renders).is_err();
+                            }
+                        }
                     }
                     Some(work) => {
                         if let Some((texture, view)) = self.effects.full() {
@@ -2170,6 +2181,9 @@ impl Renderer {
                         }
                     }
                 }
+            }
+            if refused {
+                corners.remove(&n.key);
             }
             self.note_nested_peak();
             // frames no pass after this lays and the canvas doesn't show, kept within the budget

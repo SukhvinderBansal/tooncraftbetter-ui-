@@ -3501,7 +3501,12 @@ mod tests {
         let properties =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../android/gradle.properties")).unwrap();
         let listed = properties.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=")).unwrap().trim();
-        assert_eq!(core_version(), listed);
+        // or a nightly's, <version>-nightly.<date>.<n>, when the release workflow built it
+        let shown = core_version();
+        assert!(
+            shown == listed || shown.strip_prefix(listed).is_some_and(|rest| rest.starts_with("-nightly.")),
+            "{shown}"
+        );
         // 1.2.3, or 1.2.3-beta, 1.2.3-beta.4 and the like
         let (numbers, suffix) = listed.split_once('-').unwrap_or((listed, "none"));
         let parts: Vec<&str> = numbers.split('.').collect();

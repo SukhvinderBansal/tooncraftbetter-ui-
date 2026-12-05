@@ -9,11 +9,22 @@ const ICON: &str = "../assets/app-icon/tooncraft.ico";
 fn main() {
     println!("cargo:rerun-if-changed={PROPERTIES}");
     println!("cargo:rerun-if-changed={ICON}");
-    let version = std::fs::read_to_string(PROPERTIES)
+    // a nightly's version (<version>-nightly.<date>.<n>), which the release workflow and the
+    // Android build give as TOONCRAFT_APP_VERSION, else gradle.properties'
+    println!("cargo:rerun-if-env-changed=TOONCRAFT_APP_VERSION");
+    let version = std::env::var("TOONCRAFT_APP_VERSION")
         .ok()
-        .and_then(|text| text.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=").map(str::to_owned)))
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string(PROPERTIES)
+                .ok()
+                .and_then(|text| {
+                    text.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=").map(str::to_owned))
+                })
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
     println!("cargo:rustc-env=TOONCRAFT_VERSION={version}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {

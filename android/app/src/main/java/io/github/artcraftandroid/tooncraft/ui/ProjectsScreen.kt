@@ -31,13 +31,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -107,6 +111,8 @@ import io.github.artcraftandroid.tooncraft.core.selectBarLayout
 import io.github.artcraftandroid.tooncraft.core.thumbFrame
 import io.github.artcraftandroid.tooncraft.core.viewPopoverHeight
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /** The projects screen's sizes, from the core, read once (its colours are [Look.projects]). */
 object Projects {
@@ -119,16 +125,35 @@ object Projects {
 /** The popovers the projects screen opens. */
 enum class ProjectsPopover { VIEW, HELP }
 
-/** The projects' pictures, made once per version and size. */
-private class ProjectThumbs {
-    private val kept = HashMap<String, Triple<ULong, Pair<Int, Int>, ImageBitmap>>()
+/**
+ * The projects' pictures, made once per version and size by [make] (`id`, width, height) on
+ * [worker], off the interface's thread (a project without a picture of its own is read and drawn
+ * for it): the screen shows what is [kept] at once and the rest as each is made.
+ */
+internal class ProjectThumbs<T : Any>(private val make: (String, Int, Int) -> T?) {
+    private val made = ConcurrentHashMap<String, Triple<ULong, Pair<Int, Int>, T>>()
 
-    fun get(library: ProjectLibrary, item: LibraryItem, w: Int, h: Int): ImageBitmap? {
-        kept[item.id]?.let { (version, size, image) -> if (version == item.version && size == (w to h)) return image }
-        val t = library.thumbnail(item.id, w.coerceAtLeast(1).toUInt(), h.coerceAtLeast(1).toUInt()) ?: return null
-        val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
-        return bitmap.asImageBitmap().also { kept[item.id] = Triple(item.version, w to h, it) }
+    /** Item [id]'s picture at [version] and this size if it has been made; never waits. */
+    fun kept(id: String, version: ULong, w: Int, h: Int): T? =
+        made[id]?.takeIf { (v, size, _) -> v == version && size == (w to h) }?.third
+
+    /** Item [id]'s picture at [version] and this size, made now if it isn't kept (on [worker]). */
+    fun get(id: String, version: ULong, w: Int, h: Int): T? =
+        kept(id, version, w, h) ?: make(id, w, h)?.also { made[id] = Triple(version, w to h, it) }
+
+    companion object {
+        /** The one thread the pictures are made on, one at a time (a phone's memory is small). */
+        val worker: CoroutineDispatcher =
+            Executors.newSingleThreadExecutor { Thread(it, "tooncraft-thumbs").apply { isDaemon = true } }.asCoroutineDispatcher()
+
+        /** The library's pictures as the screen draws them. */
+        fun of(library: ProjectLibrary) = ProjectThumbs { id, w, h ->
+            library.thumbnail(id, w.coerceAtLeast(1).toUInt(), h.coerceAtLeast(1).toUInt())?.let { t ->
+                val bitmap = Bitmap.createBitmap(t.width.toInt(), t.height.toInt(), Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(t.pixels))
+                bitmap.asImageBitmap()
+            }
+        }
     }
 }
 
@@ -177,7 +202,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
     val view = remember(version) { lib.view() }
     val k = Look.projects
     val z = Projects.sizes
-    val thumbs = remember { ProjectThumbs() }
+    val thumbs = remember { ProjectThumbs.of(lib) }
     var popover by remember { mutableStateOf<ProjectsPopover?>(null) }
     var sheet by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -325,7 +350,7 @@ fun ProjectsScreen(vm: CanvasViewModel) {
             Box(Modifier.fillMaxSize()) {
                 val lw = pw * z.dragLift
                 val lh = ph * z.dragLift
-                Picture(lib, thumbs, held, cx - lw / 2f, cy - lh / 2f, lw, lh, minOf(lw, z.folderWidth), false)
+                Picture(thumbs, held, cx - lw / 2f, cy - lh / 2f, lw, lh, minOf(lw, z.folderWidth), false)
                 CountBadge(cx + pw * z.dragLift / 2f, cy - ph * z.dragLift / 2f, (dragView?.ids?.size ?: 1).toUInt())
             }
         }
@@ -482,7 +507,7 @@ private fun SearchField(vm: CanvasViewModel, lib: ProjectLibrary, view: LibraryV
 
 /** A project's or folder's picture in the box at ([x], [y]), [w] by [h]. */
 @Composable
-private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryItem, x: Float, y: Float, w: Float, h: Float, folderBox: Float, selected: Boolean) {
+private fun Picture(thumbs: ProjectThumbs<ImageBitmap>, item: LibraryItem, x: Float, y: Float, w: Float, h: Float, folderBox: Float, selected: Boolean) {
     val k = Look.projects
     val z = Projects.sizes
     val shape = RoundedCornerShape(z.thumbRadius.dp)
@@ -490,7 +515,11 @@ private fun Picture(lib: ProjectLibrary, thumbs: ProjectThumbs, item: LibraryIte
         ItemKind.PROJECT -> {
             val density = LocalDensity.current.density
             val (pw, ph) = (w * density).toInt() to (h * density).toInt()
-            val image = remember(item.id, item.version, pw, ph) { thumbs.get(lib, item, pw, ph) }
+            // (made off the interface's thread: the cell is white until its picture comes)
+            val image by produceState(thumbs.kept(item.id, item.version, pw, ph), item.id, item.version, pw, ph) {
+                value = thumbs.kept(item.id, item.version, pw, ph)
+                    ?: withContext(ProjectThumbs.worker) { thumbs.get(item.id, item.version, pw, ph) }
+            }
             Canvas(Modifier.offset(x.dp, y.dp).size(w.dp, h.dp).clip(shape).background(Color.White)) {
                 image?.let { drawImage(it, dstOffset = IntOffset.Zero, dstSize = IntSize(size.width.toInt(), size.height.toInt())) }
             }
@@ -630,7 +659,7 @@ private fun Modifier.press(vm: CanvasViewModel, lib: ProjectLibrary, item: Libra
 private fun GridCell(
     vm: CanvasViewModel,
     lib: ProjectLibrary,
-    thumbs: ProjectThumbs,
+    thumbs: ProjectThumbs<ImageBitmap>,
     view: LibraryView,
     item: LibraryItem,
     x: Float,
@@ -651,7 +680,7 @@ private fun GridCell(
     val picture = DamagedAt(item.id, tx, y, tw, thumbH)
     vm.pictures[item.id] = picture
     Box(Modifier.offset(tx.dp, y.dp).size(tw.dp, thumbH.dp).press(vm, lib, item, blocked, cellDrag, tx, y, picture))
-    Picture(lib, thumbs, item, tx, y, tw, thumbH, z.folderWidth, view.selecting && item.selected && !folder)
+    Picture(thumbs, item, tx, y, tw, thumbH, z.folderWidth, view.selecting && item.selected && !folder)
     if (view.selecting) CheckCircle(x + cellW / 2f, y + z.checkY, item.selected)
     val desc = descriptionFrame(cellW, if (folder) z.folderWidth else tw)
     val dx = x + desc.getOrElse(0) { 0f }
@@ -670,7 +699,7 @@ private fun GridCell(
 private fun ListRow(
     vm: CanvasViewModel,
     lib: ProjectLibrary,
-    thumbs: ProjectThumbs,
+    thumbs: ProjectThumbs<ImageBitmap>,
     view: LibraryView,
     item: LibraryItem,
     y: Float,
@@ -687,7 +716,7 @@ private fun ListRow(
     val picture = DamagedAt(item.id, tx, ty, z.listThumb, z.listThumb)
     vm.pictures[item.id] = picture
     Box(Modifier.offset(0.dp, y.dp).size((w - z.inset).dp, z.listRow.dp).press(vm, lib, item, blocked, cellDrag, 0f, y, picture))
-    Picture(lib, thumbs, item, tx, ty, z.listThumb, z.listThumb, z.listThumb, false)
+    Picture(thumbs, item, tx, ty, z.listThumb, z.listThumb, z.listThumb, false)
     if (view.selecting) CheckCircle(tx + z.listThumb / 2f, ty + z.listThumb / 2f, item.selected)
     NameLine(
         vm, lib, item, z.listTextX, y + z.listNameMid - z.nameHeight / 2f, w - z.listTextX - z.inset,

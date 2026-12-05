@@ -1228,21 +1228,37 @@ impl ProjectLibrary {
 
     /// Item `id`'s picture cut to fill `width` × `height` pixels (premultiplied RGBA); none for a
     /// folder or a damaged file. A project file without a picture gets one drawn from it.
+    ///
+    /// The library is held only to find what is kept of it: the picture is read, drawn and cut
+    /// with it let go of, so that the interface's thread lists, taps and opens meanwhile (the
+    /// projects screen makes its pictures on a thread of their own).
     pub fn thumbnail(&self, id: String, width: u32, height: u32) -> Option<Thumbnail> {
         let (w, h) = (width.clamp(1, 2048), height.clamp(1, 2048));
-        let mut st = self.inner.lock();
-        let path = st.path_of(&id)?;
-        let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
-        let summary = st.summary(&path, &meta)?;
+        let (path, summary, rendered) = {
+            let mut st = self.inner.lock();
+            let path = st.path_of(&id)?;
+            let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
+            let summary = st.summary(&path, &meta)?;
+            let rendered = st.cache.get(&path).and_then(|c| c.rendered.clone());
+            (path, summary, rendered)
+        };
+        #[cfg(test)]
+        tests::pause_at(&path);
         let picture = match &summary.thumbnail {
             Some((sw, sh, px)) => cover(*sw, *sh, px, w, h),
             None => {
-                let rendered = match st.cache.get(&path).and_then(|c| c.rendered.clone()) {
+                let rendered = match rendered {
                     Some(r) => r,
                     None => {
                         let opened = projfile::read_path(&path).ok()?;
                         let r = Arc::new(projfile::thumbnail(&opened.project)?);
-                        if let Some(c) = st.cache.get_mut(&path) {
+                        // kept for next time, unless the file changed meanwhile (a new summary)
+                        let mut st = self.inner.lock();
+                        if let Some(c) = st
+                            .cache
+                            .get_mut(&path)
+                            .filter(|c| c.summary.as_ref().is_some_and(|s| Arc::ptr_eq(s, &summary)))
+                        {
                             c.rendered = Some(Arc::clone(&r));
                         }
                         r
@@ -2094,6 +2110,53 @@ mod tests {
 
     fn names(l: &ProjectLibrary) -> Vec<String> {
         l.view().items.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// Pictures being made that wait at [`pause_at`] (their file's path) until told to go on.
+    static PAUSES: Mutex<Vec<(PathBuf, std::sync::mpsc::Receiver<()>)>> = Mutex::new(Vec::new());
+
+    /// A picture of `path` being made waits here, with the library let go of, if a test said so.
+    pub(super) fn pause_at(path: &Path) {
+        let paused = {
+            let mut p = PAUSES.lock();
+            p.iter().position(|(q, _)| q == path).map(|i| p.swap_remove(i).1)
+        };
+        if let Some(go_on) = paused {
+            let _ = go_on.recv_timeout(std::time::Duration::from_secs(20));
+        }
+    }
+
+    /// A project's picture being made (a project without one of its own is read whole and drawn
+    /// for its cell, which took most of a second on a slow phone) doesn't hold the library: the
+    /// interface's thread lists the projects meanwhile, and the picture comes all the same.
+    #[test]
+    fn a_picture_being_made_holds_no_one_else_up() {
+        let dir = Scratch::new("picture-unheld");
+        let l = dir.library();
+        let path = l.create(config("Walk", 640, 360, 12)).unwrap();
+        let id = l.view().items[0].id.clone();
+        let (go_on, wait) = std::sync::mpsc::channel();
+        PAUSES.lock().push((PathBuf::from(&path), wait));
+        let making = {
+            let l = Arc::clone(&l);
+            let id = id.clone();
+            std::thread::spawn(move || l.thumbnail(id, 48, 27))
+        };
+        // until the picture's thread waits with the library let go of
+        let started = std::time::Instant::now();
+        while PAUSES.lock().iter().any(|(q, _)| q == Path::new(&path)) {
+            assert!(started.elapsed().as_secs() < 10, "the picture was never begun");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (told, listed) = std::sync::mpsc::channel();
+        {
+            let l = Arc::clone(&l);
+            std::thread::spawn(move || told.send(names(&l)));
+        }
+        assert_eq!(listed.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), ["Walk"]);
+        go_on.send(()).unwrap();
+        let t = making.join().unwrap().unwrap();
+        assert_eq!((t.width, t.height), (48, 27));
     }
 
     impl ProjectLibrary {

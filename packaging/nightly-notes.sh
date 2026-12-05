@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A nightly's release notes, which the Release workflow (.github/workflows/release.yml) writes
-# itself, with nothing added by hand: one line linking to the commits since the release before it
-# (the newest earlier tag, a nightly or a full release). With no earlier release, the notes are an
-# empty "What's New", as a full release's are.
+# itself, with nothing added by hand: one line saying what a nightly is and the commit it was built
+# from, then one line linking to the commits since the release before it (the newest earlier tag, a
+# nightly or a full release; left out when there is none).
 #
 # Usage: packaging/nightly-notes.sh <tag> [<commit>]   (prints the notes; the commit is the tag's
 # when left out; GITHUB_SERVER_URL and GITHUB_REPOSITORY name the repository, as a workflow run
@@ -14,8 +14,10 @@ url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:?set GITHUB_RE
 
 # the nearest release tag the commit's history holds, other than this one
 previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "$tag" "$commit" 2>/dev/null || true)"
-if [ -z "$previous" ]; then
-  echo "## What's New"
-else
+short="$(git rev-parse --short=7 "$commit^{commit}")"
+full="$(git rev-parse "$commit^{commit}")"
+echo "These are in-development builds between releases, to test fixes and features that might be implemented for major releases; feedback is welcome. Nightly builds are (not stable). Source: [$short]($url/commit/$full)"
+if [ -n "$previous" ]; then
+  echo
   echo "A full list of changes from the previous release ($previous) is available through the [Git commit log between the releases]($url/compare/$previous...$tag)."
 fi

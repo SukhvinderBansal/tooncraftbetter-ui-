@@ -99,14 +99,19 @@ expect_notes() {
   shift
   diff <(printf '%s\n' "$@") "$out" >/dev/null || { echo "FAIL notes $what:"; diff <(printf '%s\n' "$@") "$out"; failed=1; }
 }
+# the first line of every nightly's notes: what a nightly is, and the commit it was built from
+about() {
+  local full
+  full="$(git -C "$repo" rev-parse "$1^{commit}")"
+  echo "These are in-development builds between releases, to test fixes and features that might be implemented for major releases; feedback is welcome. Nightly builds are (not stable). Source: [${full:0:7}]($U/commit/$full)"
+}
 notes v1.0.0-nightly.20261205.1
-expect_notes "after a release" "A full list of changes from the previous release (v1.0.0) is available through the [Git commit log between the releases]($U/compare/v1.0.0...v1.0.0-nightly.20261205.1)."
+expect_notes "after a release" "$(about v1.0.0-nightly.20261205.1)" "" "A full list of changes from the previous release (v1.0.0) is available through the [Git commit log between the releases]($U/compare/v1.0.0...v1.0.0-nightly.20261205.1)."
 notes v1.0.0-nightly.20261206.1
-expect_notes "after a nightly" "A full list of changes from the previous release (v1.0.0-nightly.20261205.1) is available through the [Git commit log between the releases]($U/compare/v1.0.0-nightly.20261205.1...v1.0.0-nightly.20261206.1)."
+expect_notes "after a nightly" "$(about v1.0.0-nightly.20261206.1)" "" "A full list of changes from the previous release (v1.0.0-nightly.20261205.1) is available through the [Git commit log between the releases]($U/compare/v1.0.0-nightly.20261205.1...v1.0.0-nightly.20261206.1)."
 notes v1.0.0-nightly.20261206.2 main~1
-expect_notes "on the same commit as the one before" "A full list of changes from the previous release (v1.0.0-nightly.20261205.1) is available through the [Git commit log between the releases]($U/compare/v1.0.0-nightly.20261205.1...v1.0.0-nightly.20261206.2)."
+expect_notes "on the same commit as the one before" "$(about main~1)" "" "A full list of changes from the previous release (v1.0.0-nightly.20261205.1) is available through the [Git commit log between the releases]($U/compare/v1.0.0-nightly.20261205.1...v1.0.0-nightly.20261206.2)."
 notes v1.0.0
-expect_notes "with no release before" "## What's New"
-
+expect_notes "with no release before" "$(about v1.0.0)"
 if [ "$failed" = 0 ]; then echo "release-name.sh: all names right, every bad tag refused; nightly-notes.sh: notes right"; fi
 exit "$failed"

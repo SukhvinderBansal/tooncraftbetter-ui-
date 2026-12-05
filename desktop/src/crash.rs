@@ -64,6 +64,12 @@ fn write_bytes(line: &[u8]) {
     let _ = file.flush();
 }
 
+/// Writes `text` to the log as a crash happens (taking no memory).
+#[cfg(windows)]
+pub fn told(text: &str) {
+    write_line(SEEN_PREFIX, &[text]);
+}
+
 /// From now on a native crash is written to `log` (this run's log file) before the app goes.
 pub fn watch(log: &File) {
     if let Ok(second) = log.try_clone() {
@@ -174,6 +180,8 @@ mod native {
                 super::write_line(super::PREFIX, &[head, file]);
             }
         }
+        // before the window's first frame: started again on the next graphics backend
+        crate::gpu_start::crashed();
         EXCEPTION_CONTINUE_SEARCH
     }
 

@@ -21,6 +21,7 @@ mod effects;
 mod export;
 mod fallback_fonts;
 mod gestures;
+mod gpu_start;
 mod gradient;
 mod guides;
 mod guides_card;
@@ -122,6 +123,11 @@ fn main() {
         Ok(()) => tooncraft_core::applog::log_app_closed(),
         Err(e) => log::error!("the window's event loop stopped: {e}"),
     }
+}
+
+/// This run's log file.
+fn log_path() -> PathBuf {
+    app_folder().join(tooncraft_core::applog::LOG_FILE)
 }
 
 /// The app's folder: the projects, the brushes, the settings and the log are in it.
@@ -522,6 +528,13 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
+        // the graphics backend to start on: none left once each has crashed as it started
+        let plan = gpu_start::plan();
+        let Some(first_backend) = gpu_start::first(plan) else {
+            gpu_start::tell_none("each graphics backend crashed as it started", &log_path());
+            event_loop.exit();
+            return;
+        };
         let attributes = Window::default_attributes()
             .with_title("ToonCraft")
             .with_window_icon(window_icon())
@@ -594,13 +607,13 @@ impl ApplicationHandler for App {
         }
         self.library = Some(library);
         self.showing_projects = !first.is_some_and(|path| self.open(&path));
-        match screen::Screen::new(window, &event_loop.owned_display_handle()) {
+        match screen::Screen::new(window, &event_loop.owned_display_handle(), plan, first_backend) {
             Ok(screen) => {
                 screen.window.request_redraw();
                 self.screen = Some(screen);
             }
             Err(e) => {
-                log::error!("no GPU for the window: {e}");
+                gpu_start::tell_none(&e, &log_path());
                 event_loop.exit();
             }
         }

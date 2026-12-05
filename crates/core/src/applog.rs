@@ -25,6 +25,7 @@
 //! meanwhile, with their times ([`frame_costs`]).
 
 pub(crate) mod actions;
+pub mod desktop_start;
 pub mod device;
 pub(crate) mod frame_costs;
 pub(crate) mod gpu_memory;

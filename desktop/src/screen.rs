@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tooncraft_core::Session;
-use tooncraft_core::applog::{self, GpuStart};
+use tooncraft_core::applog;
 use tooncraft_core::gpu::{Gpu, Renderer};
 use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
@@ -21,6 +21,8 @@ pub struct Screen {
     losses: u32,
     /// The device has drawn a frame (the GPU start record says so once).
     drew: bool,
+    /// Its backend, as an index of the start's order (see `gpu_start`).
+    backend: usize,
     pub egui: egui_winit::State,
     /// Made for the surface's format.
     renderer: egui_wgpu::Renderer,
@@ -34,15 +36,43 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(window: Arc<Window>, display: &OwnedDisplayHandle) -> Result<Screen, String> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone())));
-        let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
+    /// The window's device on the first backend of `plan`'s order, from `first` on, that can make
+    /// one; why each failed if none can.
+    pub fn new(
+        window: Arc<Window>,
+        display: &OwnedDisplayHandle,
+        plan: &crate::gpu_start::Plan,
+        first: usize,
+    ) -> Result<Screen, String> {
+        let mut failed = Vec::new();
+        for (index, backend) in plan.order.iter().copied().enumerate().skip(first) {
+            match Screen::on(Arc::clone(&window), display, index, backend) {
+                Ok(screen) => return Ok(screen),
+                Err(e) => {
+                    log::error!("graphics backend {backend:?} couldn't start: {e}");
+                    failed.push(format!("{backend:?}: {e}"));
+                }
+            }
+        }
+        Err(failed.join("; "))
+    }
+
+    /// The window's device on `backend` (`index` of the start's order).
+    fn on(
+        window: Arc<Window>,
+        display: &OwnedDisplayHandle,
+        index: usize,
+        backend: wgpu::Backend,
+    ) -> Result<Screen, String> {
+        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
+        desc.backends = wgpu::Backends::from(backend);
+        let instance = wgpu::Instance::new(desc);
         // (its errors logged, never a panic: wgpu's own handler panics at the first); the GPU start
         // record says how far it got, for a driver that takes the app down
-        applog::gpu_start(GpuStart::Trying, None);
+        crate::gpu_start::trying(index, backend)?;
+        let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
         let gpu = Gpu::for_surface(instance, &surface)?;
-        applog::gpu_start(GpuStart::Made, Some(&gpu));
+        crate::gpu_start::made(index, &gpu.adapter.get_info());
         // the effects' blurs and large batches of brush stamps on it too
         tooncraft_core::effects_gpu::blur_effects_on(&gpu);
         tooncraft_core::effects_gpu::stamps_on(&gpu);
@@ -71,6 +101,7 @@ impl Screen {
             gpu,
             losses: 0,
             drew: false,
+            backend: index,
             egui,
             renderer,
             canvas,
@@ -95,7 +126,6 @@ impl Screen {
     /// atlas is sent again here, its pictures as they are made again). False while none can be
     /// made (the next frame tries again).
     fn remake(&mut self) -> bool {
-        applog::gpu_start(GpuStart::Trying, None);
         let gpu = match Gpu::for_surface(self.gpu.instance.clone(), &self.surface) {
             Ok(g) => g,
             Err(e) => {
@@ -105,7 +135,6 @@ impl Screen {
         };
         self.losses += 1;
         log::warn!("drawing again on a new GPU device ({} lost so far)", self.losses);
-        applog::gpu_start(GpuStart::Made, Some(&gpu));
         self.gpu = gpu;
         self.drew = false;
         let size = self.window.inner_size();
@@ -255,7 +284,7 @@ impl Screen {
         queue.present(frame);
         if !self.drew {
             self.drew = true;
-            applog::gpu_start(GpuStart::Drew, Some(&self.gpu));
+            crate::gpu_start::drew(self.backend, &self.gpu.adapter.get_info());
         }
         // the interface asked for another frame at once (an animation running)
         let again = viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay == Duration::ZERO);

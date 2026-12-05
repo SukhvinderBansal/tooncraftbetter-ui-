@@ -79,6 +79,11 @@ pub fn start(path: &Path) {
         log::log!(level, "{text}");
         log::logger().flush();
         if level == log::Level::Error {
+            // one on the window's thread before its first frame ends the app: started again on the next
+            // graphics backend
+            if std::thread::current().name() == Some("main") {
+                crate::gpu_start::crashed();
+            }
             before(info);
         }
     }));

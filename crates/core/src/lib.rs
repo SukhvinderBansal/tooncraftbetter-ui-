@@ -3556,6 +3556,8 @@ mod drag_timing_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
+mod layers_timing_tests;
+#[cfg(test)]
 mod memory_fit_tests;
 #[cfg(test)]
 mod playback_tests;

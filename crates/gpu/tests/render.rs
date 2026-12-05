@@ -4,7 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use tooncraft_engine::brush::BlendMode;
+use tooncraft_engine::geom::{Affine, IRect};
 use tooncraft_engine::layered::Layered;
+use tooncraft_engine::nested::{NESTED_BIT, Nested, NestedPart};
 use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::{Frame, FrameLayer, FrameSelection, Gpu, Renderer, UNMOVED, composite_area, read_texture, wgpu};
 
@@ -1119,5 +1121,100 @@ fn a_composite_takes_the_bindings_of_the_one_before_for_what_it_showed() {
             _ => 0,
         };
         assert_eq!(made, anew, "step {k}: bindings made");
+    }
+}
+
+/// A symbol's frame and a group are laid only where they can lay anything (the part of the frame
+/// its texture holds where the layer's map puts it; what a group's pictures reach together): the
+/// canvas comes out pixel for pixel as with both reaching all of it, far fewer pixels laid. Laid
+/// over the whole canvas each, as they were, the four of the paper, the layer, the symbol and the
+/// group make four canvases whatever they hold.
+#[test]
+fn a_symbol_s_frame_and_a_group_are_laid_only_where_they_reach() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512u32, 384u32);
+    let mut under = Raster::new(w, h);
+    fill(&mut under, 0, 0, w, h, [60, 120, 30, 255]);
+    let mut part = Raster::new(256, 256);
+    fill(&mut part, 70, 80, 150, 140, [200, 40, 10, 255]);
+    fill(&mut part, 90, 90, 110, 120, [20, 30, 90, 130]);
+    let blank = Raster::new(256, 256);
+    let mut member = Raster::new(w, h);
+    fill(&mut member, 400, 300, 440, 330, [10, 20, 200, 255]);
+    let mut specked = member.clone();
+    fill(&mut specked, w - 1, 0, w, 1, [0; 4]);
+    fill(&mut specked, 0, h - 1, 1, h, [0; 4]);
+    let symbol = |key: u64, area: IRect| {
+        std::sync::Arc::new(Nested {
+            key,
+            size: (256, 256),
+            area,
+            paper: None,
+            items: vec![Layered::One(NestedPart {
+                id: NESTED_BIT | 5,
+                pixels: part.clone(),
+                nested: None,
+                opacity: 1.0,
+                blend: BlendMode::Normal,
+                matrix: Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 },
+            })],
+            made: 0,
+            effects: Vec::new(),
+            full: None,
+            smaller: None,
+        })
+    };
+    // (the frame's texture over its painted tiles alone, and over all of the frame)
+    let tight = symbol(1, IRect::new(64, 64, 192, 192));
+    let whole = symbol(2, IRect::new(0, 0, 256, 256));
+    let render = |symbol: &std::sync::Arc<Nested>, member: &Raster, transform: [f32; 6]| {
+        let frame = Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers: vec![
+                Layered::One(placed(1, &under, IDENTITY)),
+                Layered::One(FrameLayer { nested: Some(symbol), opacity: 0.8, ..placed(2, &blank, transform) }),
+                Layered::Group {
+                    items: vec![Layered::One(placed(3, member, IDENTITY))],
+                    opacity: 0.7,
+                    blend: BlendMode::Normal,
+                    tint: None,
+                },
+            ],
+            selection: None,
+            revision: 1,
+        };
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, w, h);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    let (sin, cos) = 0.3f32.sin_cos();
+    let canvas = u64::from(w * h);
+    for (k, transform) in [
+        [2.0, 0.0, 0.0, 2.0, 0.0, -60.0],
+        [2.0, 0.0, 0.0, 2.0, 0.5, -60.25],
+        [cos * 1.7, sin * 1.7, -sin * 1.7, cos * 1.7, 80.3, -70.6],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (px, laid) = render(&tight, &member, transform);
+        let (all, everywhere) = render(&whole, &specked, transform);
+        let mut shown = 0;
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(at(&px, w, x, y), at(&all, w, x, y), "({x}, {y}) under {transform:?}");
+                shown += usize::from(at(&px, w, x, y) != [60, 120, 30, 255]);
+            }
+        }
+        // (the symbol's block and the group's both show)
+        assert!(shown > 4000, "{shown} pixels show under {transform:?}");
+        println!("a symbol and a group over a layer: {laid} pixels laid, {everywhere} reaching everywhere");
+        assert!(laid < 3 * canvas, "{laid} pixels laid under {transform:?}");
+        // (twice the frame's size, it covers the canvas: all four laid over all of it)
+        assert!(k == 2 || everywhere >= 4 * canvas, "{everywhere} pixels laid under {transform:?}");
     }
 }

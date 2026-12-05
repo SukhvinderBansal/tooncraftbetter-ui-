@@ -1208,6 +1208,9 @@ enum Planned {
         show_base: bool,
         members: Vec<Planned>,
         blend: BlendMode,
+        /// The part of the target it can lay anything on: what its pictures reach together (see
+        /// [`joint_reach`]); none: all of it.
+        reach: Option<[i32; 4]>,
     },
 }
 
@@ -1283,8 +1286,13 @@ fn plan(
                     let (x, y) = (area[0] as i32, area[1] as i32);
                     [r.x0.saturating_sub(x), r.y0.saturating_sub(y), r.x1.saturating_sub(x), r.y1.saturating_sub(y)]
                 });
-                // (a symbol frame's composite, or a pass with the processor's sums: laid everywhere)
-                let reach = (shown.is_none() && exact == Exact::No).then(|| reach_on(layer, area)).flatten();
+                // (a pass with the processor's sums: laid everywhere; a symbol frame's composite:
+                // where the part of the frame its texture holds goes)
+                let reach = match (exact, layer.nested.filter(|_| shown.is_some())) {
+                    (Exact::Yes, _) => None,
+                    (Exact::No, Some(n)) => reach_of(n.area, layer.transform, area),
+                    (Exact::No, None) => reach_on(layer, area),
+                };
                 Planned::Layer { slot: params.len() - 1, id: layer.id, nested: shown, blend: layer.blend, bytes, reach }
             }
             Layered::Masked { base, show_base, inverted, members, blend } => {
@@ -1301,7 +1309,8 @@ fn plan(
                 let slot = params.len() - 1;
                 let base = plan(base, depth + 1, area, params, corners, exact);
                 let members = plan(members, depth + 1, area, params, corners, exact);
-                Planned::Group { slot, depth, base: Some(base), show_base: *show_base, members, blend: *blend }
+                let reach = (exact == Exact::No).then(|| joint_reach(base.iter().chain(&members))).flatten();
+                Planned::Group { slot, depth, base: Some(base), show_base: *show_base, members, blend: *blend, reach }
             }
             Layered::Group { items, opacity, blend, tint } => {
                 params.push(LayerParams {
@@ -1315,7 +1324,8 @@ fn plan(
                 });
                 let slot = params.len() - 1;
                 let members = plan(items, depth + 1, area, params, corners, exact);
-                Planned::Group { slot, depth, base: None, show_base: false, members, blend: *blend }
+                let reach = (exact == Exact::No).then(|| joint_reach(&members)).flatten();
+                Planned::Group { slot, depth, base: None, show_base: false, members, blend: *blend, reach }
             }
         })
         .collect()
@@ -1327,18 +1337,21 @@ fn plan(
 /// into it, reaching half a pixel past its painted part). Empty when nothing is painted; none
 /// (all of it) when the map takes it out of reach of numbers.
 fn reach_on(layer: &FrameLayer<'_>, area: [f32; 4]) -> Option<[i32; 4]> {
-    let own = layer.pixels.content_tile_bounds();
+    reach_of(layer.pixels.content_tile_bounds(), layer.transform, area)
+}
+
+/// As [`reach_on`], of a picture holding nothing outside `own` (in its own pixels) that map
+/// `transform` puts on the plane: a layer's painted tiles, or the part of a symbol's frame its
+/// composite's texture holds.
+fn reach_of(own: IRect, transform: [f32; 6], area: [f32; 4]) -> Option<[i32; 4]> {
     if own.is_empty() {
         return Some([0; 4]);
     }
     let grown = IRect::new(own.x0 - 1, own.y0 - 1, own.x1 + 1, own.y1 + 1);
-    let [a, b, c, d, e, f] = layer.transform;
+    let [a, b, c, d, e, f] = transform;
     // (a map that isn't all numbers lays the picture where it is: see back_params)
-    let r = if layer.transform.iter().all(|v| v.is_finite()) {
-        mapped_bounds(Affine { a, b, c, d, e, f }, grown)
-    } else {
-        grown
-    };
+    let r =
+        if transform.iter().all(|v| v.is_finite()) { mapped_bounds(Affine { a, b, c, d, e, f }, grown) } else { grown };
     if r.is_empty() || !area[0].is_finite() || !area[1].is_finite() {
         return None;
     }
@@ -1349,6 +1362,23 @@ fn reach_on(layer: &FrameLayer<'_>, area: [f32; 4]) -> Option<[i32; 4]> {
         r.x1.saturating_sub(ax).saturating_add(1),
         r.y1.saturating_sub(ay).saturating_add(1),
     ])
+}
+
+/// The part of a target a group's `parts` can lay anything on together: a group is laid from a
+/// picture of what they laid, clear wherever none of them reaches (its mask only takes away from
+/// it). None (all of the target) when any of them may lay anywhere; empty when none lays anything.
+fn joint_reach<'p>(parts: impl IntoIterator<Item = &'p Planned>) -> Option<[i32; 4]> {
+    let empty = |r: [i32; 4]| r[0] >= r[2] || r[1] >= r[3];
+    let mut all = [0; 4];
+    for part in parts {
+        let (Planned::Layer { reach, .. } | Planned::Group { reach, .. }) = part;
+        let r = (*reach)?;
+        if empty(r) {
+            continue;
+        }
+        all = if empty(all) { r } else { [all[0].min(r[0]), all[1].min(r[1]), all[2].max(r[2]), all[3].max(r[3])] };
+    }
+    Some(all)
 }
 
 /// The part `[x, y, width, height]` of `whole` (the same) that `reach` (x0, y0, x1, y1) covers;
@@ -3053,7 +3083,12 @@ impl Renderer {
                     pending.push((*slot, Draw::LayerBlend, None));
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                 }
-                Planned::Group { slot, depth, base, show_base, members, blend } => {
+                Planned::Group { slot, depth, base, show_base, members, blend, reach } => {
+                    // (reaching nothing of the target: neither it nor what it holds is drawn)
+                    let all = [0, 0, target.size.0, target.size.1];
+                    if *blend == BlendMode::Normal && reach.is_some_and(|r| scissor_within(r, all).is_none()) {
+                        continue;
+                    }
                     self.flush(encoder, &mut pending, binds, target, &mut cleared);
                     if let (Some(group), Some(mask)) = (pass.scratch.get(2 * depth), pass.scratch.get(2 * depth + 1)) {
                         let group = Target { texture: &group.texture, view: &group.view, size: target.size };
@@ -3072,7 +3107,7 @@ impl Renderer {
                         self.draw_list(encoder, members, binds, group, group_clear, None, pass);
                     }
                     if *blend == BlendMode::Normal {
-                        pending.push((*slot, Draw::Group, None));
+                        pending.push((*slot, Draw::Group, *reach));
                     } else {
                         self.copy_backdrop(encoder, target, pass, None);
                         pending.push((*slot, Draw::GroupBlend, None));

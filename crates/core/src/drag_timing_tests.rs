@@ -13,14 +13,14 @@ use crate::editor::Tool;
 use crate::touch::{Phase, PointerEvent, PointerKind};
 use crate::{Session, gather_away, paint};
 
-const W: u32 = 1920;
-const H: u32 = 1080;
+pub(super) const W: u32 = 1920;
+pub(super) const H: u32 = 1080;
 /// The drag's frames, and how far each moves (screen pixels).
 const FRAMES: usize = 60;
 const STEP: f32 = 2.0;
 
 /// A layer painted one colour over its left `cover` part.
-fn painted(shade: u8, cover: f32) -> Raster {
+pub(super) fn painted(shade: u8, cover: f32) -> Raster {
     let mut r = Raster::new(W, H);
     let w = (W as f32 * cover) as u32;
     r.paste(0, 0, w, H, &[shade, shade / 2, 40, 255].repeat((w * H) as usize));
@@ -43,7 +43,7 @@ fn project() -> Project {
 }
 
 /// A plain SVG of `3 · n` filled and stroked shapes over 600 × 400 (in rows of four sets).
-fn svg(n: u32) -> String {
+pub(super) fn svg(n: u32) -> String {
     let mut s = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400">"#);
     for i in 0..n {
         let x = 20 + (i % 4) * 140 + (i / 4) % 7;
@@ -104,24 +104,28 @@ fn target(gpu: &Gpu) -> wgpu::Texture {
 /// What a drag's frames took on average: taking the move in, the gizmo asked for, gathering the
 /// frame (its pictures made included), sending and drawing it; the texture writes a frame sent.
 #[derive(Debug, Default)]
-struct Costs {
-    input: Duration,
-    gizmo: Duration,
-    gather: Duration,
-    draw: Duration,
+pub(super) struct Costs {
+    pub input: Duration,
+    pub gizmo: Duration,
+    pub gather: Duration,
+    pub draw: Duration,
     /// Of `draw`, making and sending the commands (the rest waits for the GPU).
-    encode: Duration,
-    writes: usize,
+    pub encode: Duration,
+    pub writes: usize,
     /// The pixels the composite's draws laid, in canvases.
-    laid: f64,
+    pub laid: f64,
     /// The bindings a frame's composite made (the most of any frame).
-    binds: u64,
+    pub binds: u64,
     /// Drawing a frame where nothing moved (the view drawn again alone).
-    still: Duration,
+    pub still: Duration,
+    /// The first frame of all: every picture made and sent.
+    pub first: Duration,
+    /// Taking in the press and the lift (the whole stroke or move begun and ended).
+    pub ends: Duration,
 }
 
 impl Costs {
-    fn total(&self) -> Duration {
+    pub fn total(&self) -> Duration {
         self.input + self.gizmo + self.gather + self.draw
     }
 }
@@ -129,6 +133,11 @@ impl Costs {
 /// Drags the SVG's group `FRAMES` frames, drawing each (on `gpu` when there is one), and what
 /// the frames took on average.
 fn drag(s: &Session, gpu: Option<&Gpu>) -> Costs {
+    drag_with(s, gpu, 1, STEP)
+}
+
+/// As [`drag`], each frame taking `samples` moves that go `step` screen pixels between them.
+pub(super) fn drag_with(s: &Session, gpu: Option<&Gpu>, samples: usize, step: f32) -> Costs {
     let mut r = gpu.map(|g| Renderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm));
     let out = gpu.map(target);
     let view = out.as_ref().map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()));
@@ -151,22 +160,30 @@ fn drag(s: &Session, gpu: Option<&Gpu>) -> Costs {
     // the first frame: every picture made and sent
     let mut warm = Costs::default();
     frame(&mut warm);
+    let first = warm.gather + warm.draw;
     let m = s.view_map();
     let at = (m[0] * W as f32 / 2.0 + m[4], m[3] * H as f32 / 2.0 + m[5]);
+    let t = Instant::now();
     s.pointer(event(Phase::Down, at));
+    let mut ends = t.elapsed();
     frame(&mut warm);
     let mut c = Costs::default();
     for k in 1..=FRAMES {
-        let to = (at.0 + STEP * k as f32, at.1 + STEP * k as f32 / 2.0);
         let t = Instant::now();
-        s.pointer(event(Phase::Move, to));
+        for i in 1..=samples {
+            let far = step * ((k - 1) as f32 + i as f32 / samples as f32);
+            let time = ((k - 1) * samples + i) as f64 / (60 * samples) as f64;
+            s.pointer(PointerEvent { time, ..event(Phase::Move, (at.0 + far, at.1 + far / 2.0)) });
+        }
         c.input += t.elapsed();
         let t = Instant::now();
         let _ = s.transform_gizmo();
         c.gizmo += t.elapsed();
         frame(&mut c);
     }
-    s.pointer(event(Phase::Up, (at.0 + STEP * FRAMES as f32, at.1)));
+    let t = Instant::now();
+    s.pointer(PointerEvent { time: 1.0, ..event(Phase::Up, (at.0 + step * FRAMES as f32, at.1)) });
+    ends += t.elapsed();
     let mut still = Costs::default();
     frame(&mut still);
     still.draw = Duration::ZERO;
@@ -184,6 +201,8 @@ fn drag(s: &Session, gpu: Option<&Gpu>) -> Costs {
         laid: c.laid / FRAMES as f64,
         binds: c.binds,
         still: still.draw / n,
+        first,
+        ends,
     }
 }
 
@@ -211,7 +230,7 @@ fn measured(sets: u32, gpu: Option<&Gpu>) -> Costs {
     c
 }
 
-fn gpu() -> Option<Gpu> {
+pub(super) fn gpu() -> Option<Gpu> {
     Gpu::headless().map_err(|e| eprintln!("drawn without a GPU: {e}")).ok()
 }
 

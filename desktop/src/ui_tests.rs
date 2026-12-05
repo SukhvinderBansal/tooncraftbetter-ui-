@@ -2241,6 +2241,15 @@ fn settings_backup_now_tells_how_it_went_on_its_card_over_the_sheet() {
         }
         ui::editor(ui, &session, &mut state)
     });
+    // the "Backing Up" sheet shows first; the work runs once it is on the screen
+    assert!(state.settings.showing().1, "the sheet while it works");
+    for _ in 0..4 {
+        if !state.settings.showing().1 {
+            break;
+        }
+        frames(&ctx, screen, 1, |ui| ui::editor(ui, &session, &mut state));
+    }
+    assert_eq!(state.settings.showing().2.as_deref(), Some(tooncraft_core::backup::NOT_BACKED_UP));
     let shapes = painted(&ctx, screen, |ui| ui::editor(ui, &session, &mut state));
     // the card (the alerts' fill), the title on it, both over the sheet
     let card = rects_in(&shapes, ui::c(ui::looks().alert_fill));

@@ -617,6 +617,43 @@ fn a_group_of_rows_adjustments_on_the_gpu_are_the_processors() {
     assert!(differing * 10 <= want.len(), "{differing} channels differ");
 }
 
+/// At a lower quality, adjustments alone on a group of rows or on a row stay carried where what it
+/// holds is larger than the working size: the GPU makes what its frame paints smaller as the
+/// processor makes the picture (to the working size, then by the two pixels the chain keeps free),
+/// runs them there and mixes the result back. The canvas shows the processor's picture within a
+/// level.
+#[test]
+fn adjustments_on_a_group_or_a_row_larger_than_the_working_size_stay_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    let chain = |p: &mut Project| vec![adjustments(p, 0.3, 0.2, -0.1, 0.4)];
+    let row = {
+        let mut p = Project::new("fx", 300, 220, 24);
+        let mut top = pixel_layer(&mut p, painted(300, 220, 5));
+        top.transform.position = Vec2::new(14.0, -9.0);
+        top.opacity = 0.6;
+        let bottom = pixel_layer(&mut p, painted(300, 220, 6));
+        let effects = chain(&mut p);
+        let row = &mut p.scenes[0].layers[0];
+        (row.drawings[0].layers, row.effects) = (vec![top, bottom], effects);
+        let id = row.id;
+        (p, id)
+    };
+    let cap = 160;
+    for (name, (p, carrier)) in [("a group of rows", group_of_rows_under(chain)), ("a row", row)] {
+        let (want, _) = scene_at(&gpu, &p, false, cap);
+        let (got, carried) = scene_at(&gpu, &p, true, cap);
+        assert_eq!(carried, vec![carrier], "{name}");
+        let area = carried_area(&p, carrier).unwrap();
+        assert!(area.width().max(area.height()) + 2 > cap, "{name}: {area:?} fits the working size");
+        let mut plain = p.clone();
+        plain.scenes[0].layers.iter_mut().for_each(|r| r.effects.clear());
+        assert_ne!(want, scene_at(&gpu, &plain, false, cap).0, "{name}: the effects change the picture");
+        let (most, differing, _) = compared(name, &got, &want);
+        assert!(most <= 1, "{name}: a channel differs by {most}");
+        assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
+    }
+}
+
 /// A row and a group of layers under a pixelate and adjustments, holding pictures alone (one
 /// moved by whole pixels, one faint): what they lay at the full size is the pictures' own pixels
 /// spread, so only the effects' sums differ from the processor's: within a level.

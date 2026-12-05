@@ -278,3 +278,44 @@ fn a_large_symbols_effects_stay_carried_at_a_lower_quality_and_lay_out_as_quickl
     eprintln!("laid out: at the default quality {high:?}, at the medium {medium:?}");
     assert!(medium <= high + high / 4 + Duration::from_millis(10), "medium {medium:?}, default {high:?}");
 }
+
+/// A row under adjustments alone holding a picture nearly as large as its 1580 × 1152 canvas,
+/// played (the picture moved a pixel each frame): at the medium quality, whose working size is
+/// smaller than what it holds, the row stays carried (made smaller on the GPU) as at the default
+/// quality, its picture not made, so each frame takes no longer than there. Before, the processor
+/// worked on the row's picture each frame at the medium quality.
+#[test]
+fn a_large_rows_adjustments_stay_carried_at_a_lower_quality_and_each_frame_is_as_quick() {
+    let (w, h) = (1580, 1152);
+    let mut p = Project::new("t", w, h, 24);
+    let kind = EffectKind::Adjustments { hue: 0.2, saturation: 0.2, brightness: 0.05, contrast: 0.1 };
+    let adjust = super::effect_of(&mut p, effects::ADJUSTMENTS, kind);
+    let (bw, bh) = (1500, 1100);
+    let bytes: Vec<u8> =
+        (0..bw * bh).flat_map(|i| [(i % 251) as u8, (i / bw % 241) as u8, (i % 7 * 30) as u8, 255]).collect();
+    let row = &mut p.scenes[0].layers[0];
+    row.drawings[0].layers[0].pixels.paste(40, 30, bw, bh, &bytes);
+    row.effects = vec![adjust];
+    let id = row.id;
+    // played at a quality: the quickest of four frames after the first
+    let play = |quality: usize| {
+        let (cap, mut p, mut cache) = (render::cap(quality), p.clone(), EffectCache::default());
+        let mut quickest = Duration::MAX;
+        for k in 0..5 {
+            p.scenes[0].layers[0].drawings[0].layers[0].transform.position = Vec2::new(k as f32, 0.0);
+            let started = Instant::now();
+            cache.update(&p.scenes[0], 1, cap, &FileIds::default());
+            if k > 0 {
+                quickest = quickest.min(started.elapsed());
+            }
+            let frame = cache.nested(id).cloned();
+            assert!(frame.is_some(), "not carried at quality {quality}");
+            assert!(cache.get(id).is_some_and(Raster::is_undrawn), "made at quality {quality}");
+            assert_eq!(frame.and_then(|f| f.smaller), (cap < bw).then_some(cap), "quality {quality}");
+        }
+        quickest
+    };
+    let (high, medium) = (play(render::DEFAULT_QUALITY), play(1));
+    eprintln!("each frame played: at the default quality {high:?}, at the medium {medium:?}");
+    assert!(medium <= high + high / 4 + Duration::from_millis(10), "medium {medium:?}, default {high:?}");
+}

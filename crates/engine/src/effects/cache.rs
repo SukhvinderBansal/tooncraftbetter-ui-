@@ -1165,8 +1165,8 @@ fn kept_within(r: &Raster) -> IRect {
 /// the GPU can make what the processor would: each effect its to run (see
 /// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size, the result
 /// averaged back or, at a quality smaller than what it holds, mixed back), nothing drawn again
-/// from shapes or text at that size; else a frame the processor would work on as it is, never
-/// made smaller first.
+/// from shapes or text at that size; else a frame worked on at its own pixels, made smaller first
+/// where it is larger than `cap` allows, as the processor makes it (see [`Nested::made_smaller`]).
 ///
 /// What lies past the canvas: worked on at full size, the processor works on what the canvas
 /// shows (the box round what is painted cut to it, the result brought back to it), and so does
@@ -1220,9 +1220,9 @@ fn group_frame(
         })
         .collect();
     let frame = Nested::group(id, size, parts, effects.to_vec(), full.then_some(cap), bound);
-    if !full && frame.area.width().max(frame.area.height()).saturating_add(2) > cap {
-        return None;
-    }
+    // larger than the working size (with the two pixels the chain keeps free): worked on within it
+    let fits = full || frame.area.width().max(frame.area.height()).saturating_add(2) <= cap;
+    let frame = if fits { frame } else { frame.made_smaller(cap) };
     let kept =
         items.iter().map(|item| item.map(&mut |&(r, opacity, m, mode, ..): &Shown<'_>| (r.clone(), opacity, m, mode)));
     Some((frame, kept.collect()))
@@ -1573,11 +1573,21 @@ mod tests {
         // adjustments alone: at its own pixels
         p.scenes[0].layers[0].effects = vec![adjust];
         cache.update(&p.scenes[0], 1, 2048, &FileIds::default());
-        assert_eq!(cache.nested(g).map(|n| n.full), Some(None));
-        // the working size no larger than the canvas: the processor's to make smaller, not carried
+        let own = cache.nested(g).cloned().unwrap();
+        assert_eq!((own.full, own.smaller), (None, None));
+        // the working size no larger than the canvas: carried still, worked on within it (made
+        // smaller first as the processor makes it), its picture not made; read, the processor's
         cache.update(&p.scenes[0], 1, 64, &FileIds::default());
-        assert!(cache.nested(g).is_none());
-        assert!(cache.get(g).is_some_and(|r| !r.is_undrawn()));
+        let smaller = cache.nested(g).cloned().unwrap();
+        assert_eq!((smaller.full, smaller.smaller), (None, Some(64)));
+        assert_ne!(smaller.key, own.key);
+        assert!(cache.get(g).is_some_and(Raster::is_undrawn));
+        let items = cache.rows_shown(&p.scenes[0], 1, 1..3);
+        let Laid::Plain(together) = laid_for(&items, Affine::IDENTITY, (64, 64), 64, false) else {
+            panic!("drawn at full size")
+        };
+        let want = render::apply(&together, &smaller.effects, 64, IDENTITY).unwrap();
+        assert_eq!(cache.get(g).unwrap().read_rect(whole), want.read_rect(whole));
         // nor under an effect the GPU doesn't run
         let stroke = red_stroke(&mut p);
         p.scenes[0].layers[0].effects.push(stroke);

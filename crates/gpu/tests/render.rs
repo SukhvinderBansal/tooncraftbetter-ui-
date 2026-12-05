@@ -1218,3 +1218,112 @@ fn a_symbol_s_frame_and_a_group_are_laid_only_where_they_reach() {
         assert!(k == 2 || everywhere >= 4 * canvas, "{everywhere} pixels laid under {transform:?}");
     }
 }
+
+/// Row `id` among others: `pixels` laid with `opacity` and `blend`, moved by `shift`.
+fn row(id: u64, pixels: &Raster, opacity: f32, blend: BlendMode, shift: f32) -> Layered<FrameLayer<'_>> {
+    let transform = [1.0, 0.0, 0.0, 1.0, shift, shift * 0.4];
+    Layered::One(FrameLayer { nested: None, id, pixels, opacity, tint: None, transform, nearest: false, blend })
+}
+
+/// Eight rows over a paper: the third (the last of `rows`) empty at first, the fourth with
+/// `opacity`, the fifth laid with a blend mode, two in a group (one moved by `shift`, one with a
+/// blend mode), the last moved a little.
+fn rows_frame(rows: &[Raster], opacity: f32, shift: f32, revision: u64) -> Frame<'_> {
+    let one = |i: usize, opacity: f32, blend: BlendMode, shift: f32| {
+        rows.get(i).map(|r| row(i as u64 + 1, r, opacity, blend, shift))
+    };
+    let normal = BlendMode::Normal;
+    let mut layers: Vec<_> = [
+        one(0, 1.0, normal, 0.0),
+        one(1, 1.0, normal, 0.0),
+        one(7, 1.0, normal, 0.0),
+        one(2, opacity, normal, 0.0),
+        one(3, 1.0, BlendMode::Multiply, 0.0),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let items: Vec<_> =
+        [one(4, 1.0, normal, shift), one(5, 1.0, BlendMode::Screen, 0.0)].into_iter().flatten().collect();
+    layers.push(Layered::Group { items, opacity: 0.8, blend: normal, tint: None });
+    layers.extend(one(6, 1.0, normal, 2.5));
+    Frame { canvas: (512, 384), paper: Some([1.0, 1.0, 1.0]), paper_infinite: false, layers, selection: None, revision }
+}
+
+#[test]
+fn a_stroke_under_other_rows_lays_them_again_only_where_it_went_as_a_whole_composite_would() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let colours: [[u8; 4]; 7] = [
+        [200, 30, 30, 255],
+        [30, 200, 30, 150],
+        [30, 30, 200, 110],
+        [240, 200, 20, 90],
+        [20, 20, 20, 70],
+        [250, 250, 250, 40],
+        [120, 20, 160, 130],
+    ];
+    let mut rows: Vec<Raster> = colours
+        .iter()
+        .zip(0u32..)
+        .map(|(c, i)| {
+            let mut r = Raster::new(w, h);
+            // (painted to the page's corners: the tiles its texture covers stay as a stroke goes)
+            fill(&mut r, 0, 0, 6, 6, *c);
+            fill(&mut r, w - 6, h - 6, w, h, *c);
+            fill(&mut r, 30 + 25 * i, 20 + 15 * i, w - 30 - 40 * i, h - 20 - 30 * i, *c);
+            r
+        })
+        .collect();
+    rows.push(Raster::new(w, h));
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, f: &Frame<'_>| {
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let page = u64::from(w * h);
+    let mut revision = 0;
+    let mut check = |rows: &[Raster], opacity: f32, shift: f32, what: &str, most: Option<u64>| {
+        revision += 1;
+        let f = rows_frame(rows, opacity, shift, revision);
+        let (px, laid) = draw(&mut kept, &f);
+        let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f);
+        assert!(px == whole, "{what}: the composite differs from a whole one");
+        // (a whole composite lays the paper and each row over the page)
+        assert!(all >= 6 * page, "{what}: {all}");
+        assert!(most.is_none_or(|most| laid <= most), "{what}: {laid} pixels laid, {all} drawing all of it");
+    };
+    check(&rows, 1.0, 0.0, "the first frame", None);
+    // a stroke on the second row, on the lowest, on the one laid with a blend mode and on the
+    // empty one (whose texture is made anew at each step, over more tiles): where it starts, how
+    // far a step goes, its colour
+    let strokes = [
+        (1, 40, 100, 12, 0, [20, 20, 220, 200]),
+        (0, 200, 230, 12, 0, [0, 90, 90, 180]),
+        (3, 300, 150, 12, 0, [90, 200, 90, 220]),
+        (7, 20, 40, 70, 60, [255, 120, 0, 230]),
+    ];
+    for (i, x, y, dx, dy, px) in strokes {
+        for k in 0..6u32 {
+            if let Some(r) = rows.get_mut(i) {
+                fill(r, x + dx * k, y + dy * k, x + dx * k + 12, y + dy * k + 12, px);
+            }
+            // (its first step makes the picture kept under it; from the next, the rows over it
+            // are laid over the step's tiles alone: half a page at most, of six and more)
+            check(&rows, 1.0, 0.0, &format!("row {i}, step {k}"), (k >= 1).then_some(page / 2));
+        }
+    }
+    // a row fading, a row in the group moving, a stroke on the other row in it: what is over them
+    // laid again where they reach
+    for (opacity, shift) in [(0.9, 0.0), (0.6, 0.0), (0.6, 1.5), (0.6, 3.0), (0.3, 4.5)] {
+        check(&rows, opacity, shift, &format!("opacity {opacity}, moved {shift}"), None);
+    }
+    for k in 0..3u32 {
+        if let Some(r) = rows.get_mut(5) {
+            fill(r, 100 + 12 * k, 300, 112 + 12 * k, 312, [10, 200, 200, 255]);
+        }
+        check(&rows, 0.3, 4.5, &format!("in the group, step {k}"), None);
+    }
+}

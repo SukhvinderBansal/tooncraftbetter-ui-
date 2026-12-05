@@ -875,6 +875,9 @@ struct LayerTex {
     packed: Option<u64>,
     /// The render that last drew it.
     used: u64,
+    /// The part of the picture (its pixels) sent since the canvas last took all of it in (see
+    /// [`Renderer::changed_in`]); none: all of it (the texture made anew).
+    sent: Option<IRect>,
 }
 
 /// Where a picture's texture lies: the tiles it covers, from tile `origin`, `tiles` across and
@@ -955,6 +958,17 @@ fn cover_within(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), w
         |end: i32, start: i32, g: u32, f: u32| (right(end, g, f) - i64::from(start) * t).clamp(1, 1 << 20) as u32;
     let size = (side(x1, x0, grid.0, full.0), side(y1, y0, grid.1, full.1));
     Placement { origin: (x0, y0), tiles, size }
+}
+
+/// What the canvas holds since the last composite, for the next to lay only where anything changed:
+/// where it was made (its size, area and page), the paper's number, and each item's reach (see
+/// [`item_reach`]) and laying (see [`layings_of`]) then. The items' numbers are `last_sigs`.
+struct Shown {
+    size: (u32, u32),
+    at: (Area, (u32, u32)),
+    paper: u64,
+    reach: Vec<Option<[i32; 4]>>,
+    layings: Vec<u64>,
 }
 
 /// The composite of a frame's first items over the paper, kept while the items over them change
@@ -1473,15 +1487,10 @@ fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
         }
         Layered::One(l) => {
             1u8.hash(h);
-            l.id.hash(h);
             // (a picture's stamp changes with every change of its tiles, those past the canvas
             // too: it stands for all of their versions)
-            (l.pixels.width(), l.pixels.height(), l.pixels.stamp()).hash(h);
-            l.opacity.to_bits().hash(h);
-            l.tint.map(|t| t.map(f32::to_bits)).hash(h);
-            l.transform.map(f32::to_bits).hash(h);
-            l.nearest.hash(h);
-            l.blend.raw().hash(h);
+            l.pixels.stamp().hash(h);
+            hash_laying(l, h);
         }
         Layered::Masked { base, show_base, inverted, members, blend } => {
             (2u8, *show_base, *inverted, blend.raw()).hash(h);
@@ -1495,6 +1504,44 @@ fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
             items.iter().for_each(|i| hash_item(i, h));
             6u8.hash(h);
         }
+    }
+}
+
+/// How picture `l` is laid, into `h`: all of its item but its pixels.
+fn hash_laying(l: &FrameLayer<'_>, h: &mut impl Hasher) {
+    l.id.hash(h);
+    (l.pixels.width(), l.pixels.height()).hash(h);
+    l.opacity.to_bits().hash(h);
+    l.tint.map(|t| t.map(f32::to_bits)).hash(h);
+    l.transform.map(f32::to_bits).hash(h);
+    l.nearest.hash(h);
+    l.blend.raw().hash(h);
+}
+
+/// Each of a frame's items as a number that stays while only its pixels change, for a picture laid
+/// as it is; for the others, their numbers `sigs` (see [`signatures`]).
+fn layings_of(frame: &Frame<'_>, sigs: &[u64]) -> Vec<u64> {
+    let laying = |item: &FrameItem<'_>, sig: &u64| match item {
+        Layered::One(l) if l.nested.is_none() => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_laying(l, &mut h);
+            h.finish()
+        }
+        _ => *sig,
+    };
+    frame.layers.iter().zip(sigs).map(|(item, sig)| laying(item, sig)).collect()
+}
+
+/// The part of the target a planned item can change anything in (x0, y0, x1, y1), where that is
+/// told: of one laid over what is under it as it is. None: maybe all of it.
+fn item_reach(item: &Planned) -> Option<[i32; 4]> {
+    match item {
+        Planned::Layer { blend, bytes: None, reach, .. } | Planned::Group { blend, reach, .. }
+            if *blend == BlendMode::Normal =>
+        {
+            *reach
+        }
+        _ => None,
     }
 }
 
@@ -1649,6 +1696,7 @@ pub struct Renderer {
     /// as last composited.
     below: Option<Below>,
     last_sigs: Vec<u64>,
+    shown: Option<Shown>,
     /// The turns the last composite was laid in (one when not laid in turns).
     turns: usize,
 }
@@ -1943,6 +1991,7 @@ impl Renderer {
             composite_budget: COMPOSITE_BUDGET,
             below: None,
             last_sigs: Vec::new(),
+            shown: None,
             turns: 0,
         }
     }
@@ -1997,6 +2046,7 @@ impl Renderer {
         // (laid in turns, the next change lays them all again, the picture under it made anew)
         self.below = None;
         self.last_sigs.clear();
+        self.shown = None;
         self.kept_binds = KeptBinds::default();
         before.saturating_sub(self.texture_bytes().total())
     }
@@ -2084,6 +2134,7 @@ impl Renderer {
         if self.canvas.as_ref().is_none_or(|c| !fits(c)) {
             self.canvas = Some(canvas_texture(device, wanted, area, page));
             self.composed = None;
+            self.shown = None;
         }
         if let Some(c) = self.canvas.as_mut()
             && (c.area, c.page) != (area, page)
@@ -2360,7 +2411,7 @@ impl Renderer {
                 match full {
                     None => {
                         let target = Target::whole(&tex.texture, &tex.view);
-                        self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+                        self.draw_list(encoder, &planned, &binds, target, true, paper, pass, None);
                         // the effects it carries, over what it lays (within the quality's working
                         // size, made smaller first where the processor makes it so)
                         let laid = (&tex.texture, &tex.view);
@@ -2376,7 +2427,7 @@ impl Renderer {
                     Some(work) => {
                         if let Some((texture, view)) = self.effects.full() {
                             let target = Target { texture, view, size: work.drawn };
-                            self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
+                            self.draw_list(encoder, &planned, &binds, target, true, paper, pass, None);
                         }
                         // (brought back within its own picture: mixed back from a picture worked
                         // on smaller, the result may reach a pixel or two past what is painted)
@@ -2508,6 +2559,12 @@ impl Renderer {
         let full = (pixels.width(), pixels.height());
         let size = place.size;
         let renders = self.renders;
+        // (made anew over other tiles: what the texture before held, to tell what changes with it)
+        let before = self
+            .layers
+            .get(&id)
+            .filter(|t| t.full == full && t.placement != place)
+            .map(|t| (t.placement, t.versions.clone(), t.sent));
         let tex = match self.layers.get_mut(&id) {
             Some(t) if t.full == full && t.placement == place => t,
             _ => {
@@ -2523,7 +2580,16 @@ impl Renderer {
                 });
                 let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                 let versions = vec![0; (place.tiles.0 * place.tiles.1) as usize];
-                let made = LayerTex { texture, view, full, placement: place, versions, packed: None, used: renders };
+                let made = LayerTex {
+                    texture,
+                    view,
+                    full,
+                    placement: place,
+                    versions,
+                    packed: None,
+                    used: renders,
+                    sent: None,
+                };
                 self.layers.entry(id).insert_entry(made).into_mut()
             }
         };
@@ -2559,6 +2625,11 @@ impl Renderer {
                 }
                 sent = true;
                 let run = (tx - start) as usize;
+                if let Some(s) = tex.sent.as_mut() {
+                    let t = TILE as i32;
+                    let r = IRect::new(start * t, ty * t, tx * t, (ty + 1) * t);
+                    *s = if s.is_empty() { r } else { s.union(r) };
+                }
                 // (the run's tiles held while they are sent: a packed picture may let go of its own)
                 let tiles: Vec<_> = (start..tx).map(|t| pixels.tile_at(t, ty)).collect();
                 let tile = |i: usize| tiles.get(i).and_then(Option::as_ref).map_or(&ZEROS[..], |t| &t.px[..]);
@@ -2595,6 +2666,27 @@ impl Renderer {
                 );
                 self.writes += 1;
             }
+        }
+        if let Some((was, versions, Some(mut all))) = before {
+            // each tile the texture before held otherwise (or not at all) is one sent
+            let version = |p: &Placement, held: &[u64], tx: i32, ty: i32| {
+                let (x, y) = (i64::from(tx) - i64::from(p.origin.0), i64::from(ty) - i64::from(p.origin.1));
+                let within = x >= 0 && y >= 0 && x < i64::from(p.tiles.0) && y < i64::from(p.tiles.1);
+                let at = usize::try_from(y * i64::from(p.tiles.0) + x).ok().filter(|_| within);
+                at.and_then(|at| held.get(at)).copied().unwrap_or(0)
+            };
+            let tiles_of = |p: Placement| {
+                let ((ox, oy), (cols, rows)) = (p.origin, p.tiles);
+                (oy..oy + rows as i32).flat_map(move |ty| (ox..ox + cols as i32).map(move |tx| (tx, ty)))
+            };
+            let t = TILE as i32;
+            for (tx, ty) in tiles_of(was).chain(tiles_of(place)) {
+                if version(&was, &versions, tx, ty) != version(&place, &tex.versions, tx, ty) {
+                    let r = IRect::new(tx * t, ty * t, (tx + 1) * t, (ty + 1) * t);
+                    all = if all.is_empty() { r } else { all.union(r) };
+                }
+            }
+            tex.sent = Some(all);
         }
         // (unpacked: a picture refused the memory read clear this once, to be sent again)
         tex.packed = pixels.packed_id().filter(|_| pixels.is_unpacked());
@@ -2860,7 +2952,7 @@ impl Renderer {
                 &self.pass,
                 None,
             );
-            self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0), &self.pass);
+            self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0), &self.pass, None);
             self.turns += 1;
             // the items under the one changing, kept as one picture
             if end == live && live > kept {
@@ -2902,7 +2994,55 @@ impl Renderer {
         }
         self.mips(device, &mut encoder);
         self.last_sigs = sigs;
+        self.shown = None;
         encoder
+    }
+
+    /// The part of the target (x0, y0, x1, y1; maybe none of it) in which a composite of `frame`
+    /// differs from the one the canvas holds (`shown`, of the items numbered `last_sigs`): what
+    /// each item changed since reached then and reaches now, or, of a picture only whose pixels
+    /// changed, where those sent since lie. None when nothing changed, or when it can't be told.
+    fn changed_in(
+        &self,
+        frame: &Frame<'_>,
+        shown: &Shown,
+        sigs: &[u64],
+        layings: &[u64],
+        reach: &[Option<[i32; 4]>],
+        area: [f32; 4],
+    ) -> Option<[i32; 4]> {
+        let n = frame.layers.len();
+        let lens =
+            [sigs.len(), self.last_sigs.len(), layings.len(), shown.layings.len(), reach.len(), shown.reach.len()];
+        if lens != [n; 6] {
+            return None;
+        }
+        let empty = |r: &[i32; 4]| r[0] >= r[2] || r[1] >= r[3];
+        let mut all: Option<[i32; 4]> = None;
+        let mut any = false;
+        let numbers = sigs.iter().zip(&self.last_sigs).zip(layings.iter().zip(&shown.layings));
+        let reaches = reach.iter().zip(&shown.reach);
+        for ((item, ((sig, was), (laying, laid))), (now, then)) in frame.layers.iter().zip(numbers).zip(reaches) {
+            if sig == was {
+                continue;
+            }
+            any = true;
+            let sent = match item {
+                Layered::One(l) if l.nested.is_none() && laying == laid => {
+                    self.layers.get(&l.id).and_then(|t| t.sent).map(|sent| (sent, l.transform))
+                }
+                _ => None,
+            };
+            let parts = match sent {
+                // (only its pixels changed)
+                Some((sent, transform)) => [reach_of(sent, transform, area)?, [0; 4]],
+                None => [(*then)?, (*now)?],
+            };
+            for r in parts.iter().filter(|r| !empty(r)) {
+                all = Some(all.map_or(*r, |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]));
+            }
+        }
+        any.then(|| all.unwrap_or([0; 4]))
     }
 
     /// Composites `frame` into the canvas. With `keep_below`, what lies under the first item
@@ -2952,52 +3092,112 @@ impl Renderer {
             };
             encoder.copy_texture_to_texture(at(from), at(to), extent(size.0, size.1));
         };
-        if kept > 0
-            && let Some(b) = self.below.as_ref()
-        {
-            if b.size == size && b.at == at {
-                copy(encoder, &b.scratch.texture, &texture);
-            } else {
-                // made in another area: what it holds laid where this one has it, the rest clear
-                drop(begin(encoder, "compose", &level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-                if let Some((origin, to, part)) = b.held.and_then(|held| moved_part(held, b.at.0, at.0)) {
-                    let side = |texture, origin| wgpu::TexelCopyTextureInfo {
+        let layings = layings_of(frame, &sigs);
+        let reach: Vec<Option<[i32; 4]>> = planned.iter().map(item_reach).collect();
+        // the part of the canvas anything changed in since the composite it holds, when that can
+        // be told and the picture kept (made here) holds all that lies under what changed, or
+        // nothing does
+        let made_here = self.below.as_ref().is_some_and(|b| b.size == size && b.at == at);
+        let part = self
+            .shown
+            .as_ref()
+            .filter(|s| keep_below && (s.size, s.at, s.paper) == (size, at, paper_sig))
+            .filter(|_| live == kept && (kept == 0 || made_here))
+            .and_then(|s| self.changed_in(frame, s, &sigs, &layings, &reach, area));
+        if let Some(part) = part {
+            // the rest of the canvas stays: the kept picture's part copied there and what is over
+            // it laid in that part alone (a stroke under twenty rows lays them over its last step,
+            // not over the canvas)
+            if let Some(clip) = scissor_within(part, [0, 0, size.0, size.1]) {
+                if kept == 0 {
+                    // (nothing under what changed: the paper alone is the picture kept)
+                    let ready =
+                        made_here && self.below.as_ref().is_some_and(|b| b.sigs.is_empty() && b.paper == paper_sig);
+                    if !ready {
+                        let scratch = match self.below.take() {
+                            Some(b) if b.size == size => b.scratch,
+                            _ => below_texture(device, size),
+                        };
+                        let alone = Target::whole(&scratch.texture, &scratch.view);
+                        self.draw_list(encoder, &[], &binds, alone, true, paper, &self.pass, None);
+                        let held = held_within(frame, 0, at.1);
+                        self.below = Some(Below { scratch, sigs: Vec::new(), paper: paper_sig, at, size, held });
+                    }
+                }
+                let [x, y, wide, high] = clip;
+                if let Some(b) = self.below.as_ref() {
+                    let side = |texture| wgpu::TexelCopyTextureInfo {
                         texture,
                         mip_level: 0,
-                        origin,
+                        origin: wgpu::Origin3d { x, y, z: 0 },
                         aspect: wgpu::TextureAspect::All,
                     };
-                    encoder.copy_texture_to_texture(side(&b.scratch.texture, origin), side(&texture, to), part);
+                    encoder.copy_texture_to_texture(side(&b.scratch.texture), side(&texture), extent(wide, high));
+                }
+                let over = planned.get(kept..).unwrap_or_default();
+                let target = Target::whole(&texture, &level0);
+                self.draw_list(encoder, over, &binds, target, false, None, &self.pass, Some(clip));
+            }
+        } else {
+            if kept > 0
+                && let Some(b) = self.below.as_ref()
+            {
+                if b.size == size && b.at == at {
+                    copy(encoder, &b.scratch.texture, &texture);
+                } else {
+                    // made in another area: what it holds laid where this one has it, the rest clear
+                    drop(begin(encoder, "compose", &level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+                    if let Some((origin, to, part)) = b.held.and_then(|held| moved_part(held, b.at.0, at.0)) {
+                        let side = |texture, origin| wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin,
+                            aspect: wgpu::TextureAspect::All,
+                        };
+                        encoder.copy_texture_to_texture(side(&b.scratch.texture, origin), side(&texture, to), part);
+                    }
+                }
+            }
+            let target = Target::whole(&texture, &level0);
+            let mut from = kept;
+            if live > kept && live < planned.len() {
+                let first = from == 0;
+                let under = planned.get(from..live).unwrap_or_default();
+                self.draw_list(encoder, under, &binds, target, first, paper.filter(|_| first), &self.pass, None);
+                if self.below.as_ref().is_none_or(|b| b.size != size) {
+                    self.below = Some(Below {
+                        scratch: below_texture(device, size),
+                        sigs: Vec::new(),
+                        paper: paper_sig,
+                        at,
+                        size,
+                        held: None,
+                    });
+                }
+                if let Some(b) = self.below.as_mut() {
+                    copy(encoder, &texture, &b.scratch.texture);
+                    b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
+                    (b.paper, b.at) = (paper_sig, at);
+                    b.held = held_within(frame, live, at.1);
+                }
+                from = live;
+            }
+            let first = from == 0;
+            let rest = planned.get(from..).unwrap_or_default();
+            self.draw_list(encoder, rest, &binds, target, first, paper.filter(|_| first), &self.pass, None);
+        }
+        // (the canvas holds all of this composite: what is sent of its pictures from now on is
+        // what changes in it)
+        if keep_below {
+            for item in &frame.layers {
+                if let Layered::One(l) = item
+                    && let Some(t) = self.layers.get_mut(&l.id)
+                {
+                    t.sent = Some(IRect::EMPTY);
                 }
             }
         }
-        let target = Target::whole(&texture, &level0);
-        let mut from = kept;
-        if live > kept && live < planned.len() {
-            let first = from == 0;
-            let under = planned.get(from..live).unwrap_or_default();
-            self.draw_list(encoder, under, &binds, target, first, paper.filter(|_| first), &self.pass);
-            if self.below.as_ref().is_none_or(|b| b.size != size) {
-                self.below = Some(Below {
-                    scratch: below_texture(device, size),
-                    sigs: Vec::new(),
-                    paper: paper_sig,
-                    at,
-                    size,
-                    held: None,
-                });
-            }
-            if let Some(b) = self.below.as_mut() {
-                copy(encoder, &texture, &b.scratch.texture);
-                b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
-                (b.paper, b.at) = (paper_sig, at);
-                b.held = held_within(frame, live, at.1);
-            }
-            from = live;
-        }
-        let first = from == 0;
-        let rest = planned.get(from..).unwrap_or_default();
-        self.draw_list(encoder, rest, &binds, target, first, paper.filter(|_| first), &self.pass);
+        self.shown = keep_below.then_some(Shown { size, at, paper: paper_sig, reach, layings });
         if !keep_below {
             self.below = None;
         }
@@ -3047,6 +3247,7 @@ impl Renderer {
     /// Draws `items` into `target` (cleared first with `clear`), after slot `first` (the paper):
     /// each group laid together in its level's scratch texture (a masked group's base alone in the
     /// other) and then laid on; anything with a blend mode laid onto a copy of the target.
+    /// With `clip` (x, y, width, height), only within it: the rest of the target stays as it is.
     fn draw_list(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3056,6 +3257,7 @@ impl Renderer {
         clear: bool,
         first: Option<usize>,
         pass: &PassTextures,
+        clip: Option<[u32; 4]>,
     ) {
         let mut pending: Pending = first.into_iter().map(|slot| (slot, Draw::Layer, None)).collect();
         let mut cleared = !clear;
@@ -3063,13 +3265,9 @@ impl Renderer {
             match item {
                 Planned::Layer { slot, bytes: Some(r), .. } => {
                     // (only where it may change anything: the copy and the draw within that)
-                    let (w, h) = (target.texture.width() as i32, target.texture.height() as i32);
-                    let (x0, y0, x1, y1) = (r[0].clamp(0, w), r[1].clamp(0, h), r[2].clamp(0, w), r[3].clamp(0, h));
-                    if x0 >= x1 || y0 >= y1 {
-                        continue;
-                    }
-                    let part = [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32];
-                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    let all = clip.unwrap_or([0, 0, target.texture.width(), target.texture.height()]);
+                    let Some(part) = scissor_within(*r, all) else { continue };
+                    self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
                     self.copy_backdrop(encoder, target, pass, Some(part));
                     pending.push((*slot, Draw::LayerBlend, None));
                     self.flush_within(encoder, &mut pending, binds, target, &mut cleared, Some(part));
@@ -3078,45 +3276,45 @@ impl Renderer {
                     pending.push((*slot, Draw::Layer, *reach));
                 }
                 Planned::Layer { slot, .. } => {
-                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
-                    self.copy_backdrop(encoder, target, pass, None);
+                    self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
+                    self.copy_backdrop(encoder, target, pass, clip);
                     pending.push((*slot, Draw::LayerBlend, None));
-                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
                 }
                 Planned::Group { slot, depth, base, show_base, members, blend, reach } => {
                     // (reaching nothing of the target: neither it nor what it holds is drawn)
-                    let all = [0, 0, target.size.0, target.size.1];
+                    let all = clip.unwrap_or([0, 0, target.size.0, target.size.1]);
                     if *blend == BlendMode::Normal && reach.is_some_and(|r| scissor_within(r, all).is_none()) {
                         continue;
                     }
-                    self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                    self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
                     if let (Some(group), Some(mask)) = (pass.scratch.get(2 * depth), pass.scratch.get(2 * depth + 1)) {
                         let group = Target { texture: &group.texture, view: &group.view, size: target.size };
                         let mask = Target { texture: &mask.texture, view: &mask.view, size: target.size };
                         let mut group_clear = true;
                         if let Some(base) = base {
-                            self.draw_list(encoder, base, binds, mask, true, None, pass);
+                            self.draw_list(encoder, base, binds, mask, true, None, pass, clip);
                             if *show_base {
                                 // the base's colours, opaque, under its run
                                 let mut opaque = vec![(*slot, Draw::Opaque, None)];
                                 let mut fresh = false;
-                                self.flush(encoder, &mut opaque, binds, group, &mut fresh);
+                                self.flush_within(encoder, &mut opaque, binds, group, &mut fresh, clip);
                                 group_clear = false;
                             }
                         }
-                        self.draw_list(encoder, members, binds, group, group_clear, None, pass);
+                        self.draw_list(encoder, members, binds, group, group_clear, None, pass, clip);
                     }
                     if *blend == BlendMode::Normal {
                         pending.push((*slot, Draw::Group, *reach));
                     } else {
-                        self.copy_backdrop(encoder, target, pass, None);
+                        self.copy_backdrop(encoder, target, pass, clip);
                         pending.push((*slot, Draw::GroupBlend, None));
-                        self.flush(encoder, &mut pending, binds, target, &mut cleared);
+                        self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
                     }
                 }
             }
         }
-        self.flush(encoder, &mut pending, binds, target, &mut cleared);
+        self.flush_within(encoder, &mut pending, binds, target, &mut cleared, clip);
     }
 
     /// Copies `target` as it is now into the backdrop (all of it, or `part`: x, y, width, height),
@@ -3143,19 +3341,8 @@ impl Renderer {
         encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(pw, ph));
     }
 
-    /// Draws the slots waiting into `target` in one pass, clearing it first if it isn't yet.
-    fn flush(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pending: &mut Pending,
-        binds: &Binds,
-        target: Target<'_>,
-        cleared: &mut bool,
-    ) {
-        self.flush_within(encoder, pending, binds, target, cleared, None);
-    }
-
-    /// As [`Self::flush`], drawing only within `part` (x, y, width, height) when given.
+    /// Draws the slots waiting into `target` in one pass, clearing it first if it isn't yet; only
+    /// within `part` (x, y, width, height) when given.
     fn flush_within(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -3413,7 +3600,11 @@ fn below_texture(device: &wgpu::Device, size: (u32, u32)) -> Scratch {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: CANVAS_FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        // (drawn into when the paper alone is kept: see `Renderer::compose`)
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

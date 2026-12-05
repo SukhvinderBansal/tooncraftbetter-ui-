@@ -149,8 +149,11 @@ fn a_stroke_or_a_drag_among_pictures_keeps_each_frame_quick() {
     // a picture put in as a symbol and an SVG file's group are laid only where they lie, not over
     // the whole canvas each. Before, on the PC that measured it, among 20 rows a frame of the
     // stroke under them laid 10.1 canvases, of the stroke on the new row 8.3, of the drag 9.7.
-    assert!(under.laid < 7.5, "{under:?}");
-    assert!(over.laid < 6.5, "{over:?}");
+    // A stroke lays the rows over it again only where its last step went, not over the canvas:
+    // before, among 20 rows a frame of the stroke under them laid 6.1 canvases, of the stroke on
+    // the new row 4.8.
+    assert!(under.laid < 2.0, "{under:?}");
+    assert!(over.laid < 2.0, "{over:?}");
     assert!(moved.laid < 7.5, "{moved:?}");
     for c in [&under, &over, &moved] {
         assert!(c.total() < Duration::from_millis(40), "{c:?}");

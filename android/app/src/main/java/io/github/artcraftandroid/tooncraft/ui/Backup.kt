@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,7 +23,10 @@ import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.BackupNotice
 import io.github.artcraftandroid.tooncraft.core.Session
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The backup reminder over the editor: its clock moved on when the core says, its card under the
@@ -32,6 +36,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun BackupReminder(s: Session, vm: CanvasViewModel, w: Float, h: Float, shown: Boolean) {
     var notice by remember { mutableStateOf<BackupNotice?>(null) }
+    var backingUp by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(s) {
         while (true) {
             val due = s.backupDue()
@@ -64,8 +70,15 @@ fun BackupReminder(s: Session, vm: CanvasViewModel, w: Float, h: Float, shown: B
         card.backup.let { b -> At(b.x, b.y, b.width, b.height) {
             Box(
                 Modifier.fillMaxSize().background(rgb(card.backupFill), RoundedCornerShape(card.buttonRadius.dp)).clickable {
-                    notice = s.backupProject()
-                    vm.changed()
+                    // a big project's save and copy take a while: never on the interface's thread
+                    if (!backingUp) {
+                        backingUp = true
+                        scope.launch {
+                            notice = withContext(Dispatchers.IO) { s.backupProject() }
+                            backingUp = false
+                            vm.changed()
+                        }
+                    }
                 },
                 contentAlignment = Alignment.Center,
             ) {

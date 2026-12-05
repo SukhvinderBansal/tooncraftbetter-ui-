@@ -57,6 +57,8 @@ pub const BACKUP_NOW: &str = "Backup now";
 /// The titles of the alert after a backup.
 pub const BACKED_UP: &str = "Project Backed Up";
 pub const NOT_BACKED_UP: &str = "Backup Failed";
+/// The sheet over Settings while Backup Now saves and copies the project (off the interface's thread).
+pub const BACKING_UP: &str = "Backing Up";
 
 /// What the reminder looks at besides its count.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,8 +279,8 @@ pub(crate) fn write(
     numbers.sort_unstable();
     let next = numbers.last().map_or(1, |n| n.saturating_add(1));
     let to = folder.join(format!("Backup {next}.{ext}"));
-    let bytes = std::fs::read(file)?;
-    crate::write_whole(&to, &bytes)?;
+    // (copied a piece at a time: a big project's file is never held whole)
+    copy_whole(file, &to)?;
     // the newest `keep` stay (the new one among them)
     numbers.push(next);
     let extra = numbers.len().saturating_sub(keep.max(1));
@@ -297,10 +299,28 @@ pub(crate) fn write(
         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let from = written.or(created).unwrap_or(now);
     let stale = now.saturating_sub(from) / 60 >= LONG_INTERVAL_MINUTES;
-    if stale && let Err(e) = crate::write_whole(&long, &bytes) {
+    if stale && let Err(e) = copy_whole(&to, &long) {
         log::warn!("the long-term backup wasn't kept: {}: {e}", long.display());
     }
     Ok(to)
+}
+
+/// Copies `from` to `to` through a file beside it, a piece at a time, and moves it over `to` once
+/// the disk holds it all: a copy cut short leaves `to` as it was and nothing beside it.
+fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut beside = to.as_os_str().to_owned();
+    beside.push(".saving");
+    let beside = PathBuf::from(beside);
+    let copied = (|| {
+        std::fs::copy(from, &beside)?;
+        // (opened to write: Windows flushes a file to the disk only through a handle that may)
+        std::fs::OpenOptions::new().write(true).open(&beside)?.sync_all()?;
+        std::fs::rename(&beside, to)
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    copied
 }
 
 #[cfg(test)]

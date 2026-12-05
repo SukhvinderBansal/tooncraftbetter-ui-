@@ -1178,9 +1178,9 @@ impl Session {
                 });
                 SettingsOutcome::Nothing
             }
+            // (a big project's save and copy take a while: off the interface's thread, under a sheet)
             SettingsButton::BackupNow => {
-                let notice = self.backup_project();
-                SettingsOutcome::Notice { title: notice.title, message: String::new(), seconds: notice.seconds }
+                SettingsOutcome::Working { title: crate::backup::BACKING_UP.into(), button: SettingsButton::BackupNow }
             }
             SettingsButton::Crop => {
                 self.edit(crate::editor::Editor::start_crop);
@@ -1247,6 +1247,10 @@ impl Session {
                 }
             }
             SettingsButton::CleanUpStorage => self.clean_up_storage(),
+            SettingsButton::BackupNow => {
+                let notice = self.backup_project();
+                SettingsOutcome::Notice { title: notice.title, message: String::new(), seconds: notice.seconds }
+            }
             _ => SettingsOutcome::Nothing,
         }
     }
@@ -1856,8 +1860,40 @@ mod tests {
         assert_eq!(byte_text(u64::MAX), "17179869184 GB");
         let s = Session::new();
         let button = SettingsControl::Button { button: SettingsButton::BackupNow };
-        let SettingsOutcome::Notice { title, seconds, .. } = s.settings_button(button) else { panic!("no notice") };
+        // pressed, it works off the interface's thread under a sheet, then tells how it ended
+        let SettingsOutcome::Working { title, button: work } = s.settings_button(button) else { panic!("no sheet") };
+        assert_eq!((title.as_str(), work), (crate::backup::BACKING_UP, SettingsButton::BackupNow));
+        let SettingsOutcome::Notice { title, seconds, .. } = s.settings_work(work) else { panic!("no notice") };
         assert_eq!((title.as_str(), seconds), (crate::backup::NOT_BACKED_UP, 1.0));
+    }
+
+    #[test]
+    fn backup_now_backs_a_project_up_off_the_interfaces_thread() {
+        let root = std::env::temp_dir().join(format!("tooncraft-backup-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let settings = root.join("Settings");
+        std::fs::create_dir_all(&settings).unwrap();
+        let s = Session::new();
+        s.set_settings_folder(settings.to_string_lossy().into_owned());
+        let file = root.join("Big.tsproj");
+        s.save_project(file.to_string_lossy().into_owned()).unwrap();
+        s.open_project(file.to_string_lossy().into_owned()).unwrap();
+        let button = SettingsControl::Button { button: SettingsButton::BackupNow };
+        // the press itself writes nothing
+        let SettingsOutcome::Working { button: work, .. } = s.settings_button(button) else { panic!("no sheet") };
+        assert!(!root.join("Backup").exists());
+        // the work (on another thread, as the interfaces run it) saves and copies it
+        let done = std::thread::scope(|t| t.spawn(|| s.settings_work(work)).join().unwrap());
+        let SettingsOutcome::Notice { title, .. } = done else { panic!("no notice") };
+        assert_eq!(title, crate::backup::BACKED_UP);
+        let folder = std::fs::read_dir(root.join("Backup")).unwrap().next().unwrap().unwrap().path();
+        let copy = std::fs::read(folder.join("Backup 1.tsproj")).unwrap();
+        assert_eq!(copy, std::fs::read(&file).unwrap());
+        // nothing left beside it
+        assert!(
+            std::fs::read_dir(&folder).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".saving"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

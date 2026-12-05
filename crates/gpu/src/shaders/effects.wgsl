@@ -301,3 +301,31 @@ fn fs_average_x(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_average_y(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return to_bytes(averaged(vec2<i32>(p.xy) - vec2<i32>(fx.size.zw), vec2<i32>(0, 1)));
 }
+
+// worked on no larger than the layer's pixels (a.x working pixels to one of them, the picture
+// a.y x a.z of them): brought back with each pixel mixed from the four working pixels round its
+// middle (clear past the picture), across and then down as the processor sums them; drawn into
+// the frame's own picture from size.zw of it on
+fn worked(x: i32, y: i32) -> vec4<f32> {
+    if x < 0 || y < 0 || x >= i32(fx.a.y) || y >= i32(fx.a.z) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(src, vec2<i32>(x, y), 0);
+}
+
+@fragment
+fn fs_mix_back(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = floor(p.xy) - fx.size.zw;
+    let f = (q + vec2<f32>(0.5, 0.5)) * fx.a.x - vec2<f32>(0.5, 0.5);
+    let f0 = floor(f);
+    let t = f - f0;
+    let x = i32(f0.x);
+    let y = i32(f0.y);
+    let a = worked(x, y);
+    let b = worked(x + 1, y);
+    let c = worked(x, y + 1);
+    let d = worked(x + 1, y + 1);
+    let top = a + (b - a) * t.x;
+    let bottom = c + (d - c) * t.x;
+    return to_bytes(top + (bottom - top) * t.y);
+}

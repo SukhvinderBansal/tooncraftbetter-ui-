@@ -574,14 +574,22 @@ pub struct FullWork {
     /// two pixels their chain keeps free), and its pixels per layer pixel.
     pub size: (u32, u32),
     pub scale: f32,
-    /// The layer's pixels the result is brought back to (each the average of what it covers).
+    /// The layer's pixels the result is brought back to: each the average of what it covers when
+    /// worked on larger (see [`FullWork::averaged`]), else mixed from the pixels round it.
     pub placed: IRect,
+}
+
+impl FullWork {
+    /// Whether the result is brought back by averaging (worked on larger than the layer's pixels)
+    /// rather than mixed from the four working pixels round each of them.
+    pub fn averaged(&self) -> bool {
+        self.scale > 1.0
+    }
 }
 
 /// What [`FullPicture::draw`] and then [`FullPicture::apply`] do with what lies in `bounds` of a
 /// layer `canvas` big, under effects that neither grow nor move the picture (the adjustments, a
-/// pixelate), as sizes: none for an empty box, or where the result isn't brought back by
-/// averaging (the working picture no larger than the layer's pixels).
+/// pixelate), as sizes: none for an empty box (or one no picture can be made of).
 pub fn full_work(bounds: IRect, cap: u32, canvas: (u32, u32)) -> Option<FullWork> {
     let s = full_size_scale(bounds, cap)?;
     let cap = cap.max(4);
@@ -600,7 +608,7 @@ pub fn full_work(bounds: IRect, cap: u32, canvas: (u32, u32)) -> Option<FullWork
     } else {
         ((w, h), s)
     };
-    if scale.is_nan() || scale <= 1.0 {
+    if scale.is_nan() || scale <= 0.0 {
         return None;
     }
     let x0 = origin.x.floor().max(0.0) as i32;

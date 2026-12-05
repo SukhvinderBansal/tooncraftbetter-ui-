@@ -1935,7 +1935,7 @@ impl Renderer {
     /// `render::full_work`), from the box round what its pictures paint as the processor finds it:
     /// each picture's painted box where its map puts it (a frame's read back from its composite:
     /// see [`effects::EffectPasses::painted_box`]), within the canvas. None: nothing painted.
-    /// An error: not the GPU's to make (larger than its textures, or brought back otherwise).
+    /// An error: not the GPU's to make (larger than its textures).
     fn full_work(
         &mut self,
         device: &wgpu::Device,
@@ -2159,8 +2159,15 @@ impl Renderer {
                             let target = Target { texture, view, size: work.drawn };
                             self.draw_list(encoder, &planned, &binds, target, true, paper, pass);
                         }
-                        let into = (&tex.view, (n.area.x0, n.area.y0));
-                        self.effects.run_full((device, queue), encoder, &work, &n.effects, into, renders);
+                        // (brought back within its own picture: mixed back from a picture worked
+                        // on smaller, the result may reach a pixel or two past what is painted)
+                        let (a, p) = (n.area, work.placed);
+                        let placed = IRect::new(p.x0, p.y0, p.x1.min(a.x1), p.y1.min(a.y1));
+                        if !placed.is_empty() {
+                            let work = FullWork { placed, ..work };
+                            let into = (&tex.view, (n.area.x0, n.area.y0));
+                            self.effects.run_full((device, queue), encoder, &work, &n.effects, into, renders);
+                        }
                     }
                 }
             }

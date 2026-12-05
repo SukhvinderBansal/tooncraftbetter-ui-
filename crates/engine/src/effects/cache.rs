@@ -1159,10 +1159,10 @@ fn kept_within(r: &Raster) -> IRect {
 /// What group or row `id` shows (`items`, laid on a canvas `size`) as a frame for the GPU carrying
 /// its effects `effects` (worked on within `cap` pixels a side), with its pictures to keep, when
 /// the GPU can make what the processor would: each effect its to run (see
-/// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size), nothing
-/// drawn again from shapes or text at that size, and a canvas enough smaller than that size for
-/// the result to be averaged back; else a frame the processor would work on as it is, never made
-/// smaller first.
+/// [`nested::runs_on_gpu`]); under a pixelate (worked on at the quality's full size, the result
+/// averaged back or, at a quality smaller than what it holds, mixed back), nothing drawn again
+/// from shapes or text at that size; else a frame the processor would work on as it is, never
+/// made smaller first.
 ///
 /// What lies past the canvas: worked on at full size, the processor works on what the canvas
 /// shows (the box round what is painted cut to it, the result brought back to it), and so does
@@ -1181,9 +1181,6 @@ fn group_frame(
         return None;
     }
     let (cap, full) = (cap.max(4), render::needs_full_size(effects));
-    if full && (size.0.max(size.1) + 2) as f32 * 1.01 >= cap as f32 {
-        return None;
-    }
     let whole = IRect::from_size(size.0, size.1);
     let (mut unmoved_past, mut moved_past) = (false, false);
     for &(r, _, m, _, redraw, (_, _, frame)) in items.iter().flat_map(Layered::leaves) {

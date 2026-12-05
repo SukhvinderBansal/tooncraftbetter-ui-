@@ -8,11 +8,22 @@ use std::path::Path;
 fn main() {
     let properties = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/gradle.properties");
     println!("cargo:rerun-if-changed={}", properties.display());
-    let version = std::fs::read_to_string(&properties)
+    // a nightly's version (<version>-nightly.<date>.<n>), which the release workflow and the
+    // Android build give as TOONCRAFT_APP_VERSION, else gradle.properties'
+    println!("cargo:rerun-if-env-changed=TOONCRAFT_APP_VERSION");
+    let version = std::env::var("TOONCRAFT_APP_VERSION")
         .ok()
-        .and_then(|text| text.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=").map(str::to_owned)))
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string(&properties)
+                .ok()
+                .and_then(|text| {
+                    text.lines().find_map(|l| l.trim().strip_prefix("tooncraft.version=").map(str::to_owned))
+                })
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
     println!("cargo:rustc-env=TOONCRAFT_VERSION={version}");
 }

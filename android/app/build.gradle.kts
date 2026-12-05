@@ -13,11 +13,12 @@ val rustAbis: List<String> =
     providers.gradleProperty("tooncraft.abis").getOrElse("arm64-v8a,x86_64").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 val minApi = 28
 
-// The app's version (its name): gradle.properties' tooncraft.version, or the version tag's when
-// the release workflow builds a release.
+// The app's version (its name): gradle.properties' tooncraft.version, or the one the release
+// workflow gives a nightly (-Ptooncraft.version=<version>-nightly.<date>.<n>). The core's library
+// is built with the same (TOONCRAFT_APP_VERSION), so the Help card and the log say it too.
 val appVersion: String = providers.gradleProperty("tooncraft.version").get().also { v ->
-    require(Regex("""\d+\.\d+\.\d+(-[0-9A-Za-z-]+?(\.\d+)?)?""").matches(v)) {
-        "tooncraft.version $v is not a version like 1.2.3, 1.2.3-beta or 1.2.3-beta.4"
+    require(Regex("""\d+\.\d+\.\d+(-[0-9A-Za-z-]+?(\.\d+)*)?""").matches(v)) {
+        "tooncraft.version $v is not a version like 1.2.3, 1.2.3-beta, 1.2.3-beta.4 or 1.2.3-beta-nightly.20261205.1"
     }
 }
 
@@ -82,6 +83,7 @@ abstract class CargoNdkBuild : DefaultTask() {
     @get:Input abstract val ndkDir: Property<String>
     @get:Input abstract val abis: ListProperty<String>
     @get:Input abstract val apiLevel: Property<Int>
+    @get:Input abstract val appVersion: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -97,6 +99,7 @@ abstract class CargoNdkBuild : DefaultTask() {
         execOperations.exec {
             workingDir(workspaceDir.get())
             environment("ANDROID_NDK_HOME", ndkDir.get())
+            environment("TOONCRAFT_APP_VERSION", appVersion.get())
             environment("CARGO_ENCODED_RUSTFLAGS", remap.joinToString("\u001f"))
             commandLine(
                 listOf(cargo.get(), "ndk") + targets +
@@ -191,6 +194,8 @@ android {
 androidComponents {
     onVariants { variant ->
         val name = variant.name.replaceFirstChar { it.uppercase() }
+        // the task's own appVersion hides the script's inside the block
+        val appVersionName = appVersion
         val cargoBuild = tasks.register<CargoNdkBuild>("cargoBuild$name") {
             group = "rust"
             description = "Builds libtooncraft_core.so for $rustAbis"
@@ -199,6 +204,7 @@ androidComponents {
             ndkDir.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
             abis.set(rustAbis)
             apiLevel.set(minApi)
+            appVersion.set(appVersionName)
             // cargo knows what changed
             outputs.upToDateWhen { false }
         }

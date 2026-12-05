@@ -11,10 +11,20 @@
 # stops. A re-run on the same version replaces the draft's files; a published release is never
 # touched.
 #
+# A nightly: push a tag v<version>-nightly.<YYYYMMDD>.<n> (the day it is built and that day's build
+# number, 1 for the first: `git tag v0.0.1-beta-nightly.20261205.1 <commit>` and push it). It is
+# built and drafted as a release is, every platform, with the release key, but as a pre-release
+# (never the latest) titled "ToonCraft <tag> (nightly)", whose notes the run writes itself: a link to
+# the commits since the release before it, a nightly or a full one (packaging/nightly-notes.sh).
+# gradle.properties keeps <version>; only the build carries the nightly's name, as the Android
+# version name, the Help card and the log show it, so it installs over the release and says which
+# build it is.
+#
 # A test build: run by hand with "release" off (Actions › Release › Run workflow, or
 # `gh workflow run release.yml --ref main [-f macos=true]`): builds the chosen commit and keeps
 # these as the run's artifacts for a week, releasing nothing. <stem> is
-# tooncraft-test-<commit date>-<commit>; a release's is tooncraft-<version>.
+# tooncraft-test-<commit date>-<commit>; a release's is tooncraft-<version>, a nightly's
+# tooncraft-<version>-nightly.<date>.<n>.
 #
 # Which download to pick (a release's assets, or the run page's Artifacts list):
 #
@@ -99,7 +109,7 @@ env:
   RUST_VERSION: "1.99.0"
   NDK_VERSION: "29.0.14206865"
   NFPM_VERSION: "2.47.0"
-  # a release (a pushed tag, or a run by hand with release on) or a test build
+  # a release or a nightly (a pushed tag, or a run by hand with release on) or a test build
   RELEASE: ${{ github.event_name == 'push' || inputs.release }}
 
 jobs:
@@ -113,6 +123,8 @@ jobs:
       sums: ${{ steps.sums.outputs.sums }}
       version: ${{ steps.name.outputs.version }}
       tag: ${{ steps.name.outputs.tag }}
+      title: ${{ steps.name.outputs.title }}
+      prerelease: ${{ steps.name.outputs.prerelease }}
     steps:
       # the whole history: the version code counts its commits
       - uses: actions/checkout@v4
@@ -190,10 +202,12 @@ jobs:
         working-directory: android
         env:
           STEM: ${{ steps.name.outputs.stem }}
+          # the version name: gradle.properties' version, or a nightly's
+          APP_VERSION: ${{ steps.name.outputs.app }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           for build in arm64-v8a:arm64 armeabi-v7a:legacy-armeabi-v7a; do
-            ./gradlew --no-daemon :app:assembleRelease "-Ptooncraft.abis=${build%:*}"
+            ./gradlew --no-daemon :app:assembleRelease "-Ptooncraft.abis=${build%:*}" "-Ptooncraft.version=$APP_VERSION"
             cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/$STEM-android-${build#*:}.apk"
           done
 
@@ -304,6 +318,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          TOONCRAFT_APP_VERSION: ${{ steps.name.outputs.app }}
         run: ./packaging/windows/package.ps1
 
       - id: sums
@@ -397,6 +412,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          TOONCRAFT_APP_VERSION: ${{ steps.name.outputs.app }}
         run: ./packaging/windows/package.ps1
 
       - id: sums
@@ -478,6 +494,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          TOONCRAFT_APP_VERSION: ${{ steps.name.outputs.app }}
         run: bash packaging/linux/package.sh
 
       - id: sums
@@ -567,6 +584,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          TOONCRAFT_APP_VERSION: ${{ steps.name.outputs.app }}
         run: bash packaging/linux/package.sh
 
       - id: sums
@@ -662,6 +680,7 @@ jobs:
         env:
           NAME: ${{ steps.name.outputs.stem }}
           VERSION: ${{ steps.name.outputs.version }}
+          TOONCRAFT_APP_VERSION: ${{ steps.name.outputs.app }}
         run: bash packaging/macos/package.sh
 
       - name: Remove the signing keychain and key
@@ -734,7 +753,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # a release: the files every job made, their SHA256SUMS.txt, in a draft GitHub release
+  # a release or a nightly: the files every job made, their SHA256SUMS.txt, in a draft GitHub
+  # release (a nightly's a pre-release, with its notes written here)
   release:
     name: GitHub Release
     needs: [apk, windows, windows-arm64, linux, linux-aarch64, macos-release]
@@ -750,7 +770,16 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.apk.outputs.tag }}
       VERSION: ${{ needs.apk.outputs.version }}
+      TITLE: ${{ needs.apk.outputs.title }}
+      PRERELEASE: ${{ needs.apk.outputs.prerelease }}
     steps:
+      # a nightly's notes name the release before it: the history and the tags, no files
+      - uses: actions/checkout@v4
+        if: ${{ needs.apk.outputs.prerelease == 'true' }}
+        with:
+          fetch-depth: 0
+          filter: tree:0
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -776,6 +805,14 @@ jobs:
             echo "::error::$TAG already tags ${there::9}, not this commit ${GITHUB_SHA::9}: set a new version in android/gradle.properties"
             exit 1
           fi
+          # a nightly: a pre-release, never the latest, its notes a link to the commits since the
+          # release before; a release: an empty "What's New" to fill in by hand
+          if [ "$PRERELEASE" = true ]; then
+            bash packaging/nightly-notes.sh "$TAG" "$GITHUB_SHA" >"$RUNNER_TEMP/notes.md"
+            kind=(--prerelease --latest=false --notes-file "$RUNNER_TEMP/notes.md")
+          else
+            kind=(--notes "## What's New")
+          fi
           if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "$draft" != true ]; then
               echo "::error::$TAG is published already: a published release is never changed by a run"
@@ -785,7 +822,11 @@ jobs:
             echo "Draft **$TAG**: its files replaced by this run's." >>"$GITHUB_STEP_SUMMARY"
           else
             if [ "$GITHUB_REF_TYPE" = tag ]; then where=(--verify-tag); else where=(--target "$GITHUB_SHA"); fi
-            gh release create "$TAG" --draft "${where[@]}" --title "$TAG" --notes "## What's New" -- dist/*
-            echo "Draft **$TAG** is ready: fill in What's New and publish it." >>"$GITHUB_STEP_SUMMARY"
+            gh release create "$TAG" --draft "${where[@]}" --title "$TITLE" "${kind[@]}" -- dist/*
+            if [ "$PRERELEASE" = true ]; then
+              echo "Draft pre-release **$TAG** is ready, its notes written: publish it." >>"$GITHUB_STEP_SUMMARY"
+            else
+              echo "Draft **$TAG** is ready: fill in What's New and publish it." >>"$GITHUB_STEP_SUMMARY"
+            fi
           fi
           ls -l dist >>"$GITHUB_STEP_SUMMARY"

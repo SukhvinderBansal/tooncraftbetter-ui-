@@ -200,8 +200,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Timed in a process of its own: the host makes one module at a time for the whole process,
+    /// so other tests' modules queued in front of these would be counted as their start.
     #[test]
     fn a_bundled_plugin_starts_in_milliseconds() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "plugins::bundled::tests::bundled_plugins_started_alone",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        println!("{said}");
+        assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    #[ignore = "run by a_bundled_plugin_starts_in_milliseconds"]
+    fn bundled_plugins_started_alone() {
         for (name, bytes) in BUNDLED {
             let package = read_package(bytes).unwrap();
             let engine = craft_plugin_host::runtime::preferred();

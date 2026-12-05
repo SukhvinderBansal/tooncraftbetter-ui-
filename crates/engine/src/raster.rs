@@ -1751,11 +1751,13 @@ mod tests {
         assert!(!Arc::ptr_eq(&a.tiles, &b.tiles));
         assert!(b.is_clear() && b.tile(0, 0).is_none() && a.tile(0, 0).is_some());
         assert!(Arc::ptr_eq(&b.tiles, &Raster::new(1900, 1050).tiles), "the same grid of tiles");
-        // ten thousand clear pictures of a large canvas hold one list
-        let base = Arc::strong_count(&b.tiles);
+        // ten thousand clear pictures of a large canvas hold one list, a list of their own grid's
+        // (looked at by the lists themselves: other tests' clear pictures share these lists too,
+        // so how many hold one changes as they run)
         let many: Vec<Raster> = (0..10_000).map(|_| Raster::new(16_000, 16_000)).collect();
         assert!(many.windows(2).all(|w| Arc::ptr_eq(&w[0].tiles, &w[1].tiles)));
-        assert_eq!(Arc::strong_count(&b.tiles), base);
+        assert!(many.iter().all(|m| !Arc::ptr_eq(&m.tiles, &b.tiles)));
+        assert!(many.iter().all(|m| (m.cols, m.rows) == (250, 250) && m.tiles.len() == 62_500));
     }
 
     #[test]

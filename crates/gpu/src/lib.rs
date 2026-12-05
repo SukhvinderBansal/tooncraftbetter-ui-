@@ -68,7 +68,7 @@ pub use lost::{
     drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
     lost_device_call,
 };
-pub use sharp::{Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, plane_for};
+pub use sharp::{SHARP_SEND_TILES, Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, plane_for};
 pub use smooth::Smoother;
 pub mod blur;
 pub mod stamps;
@@ -1653,8 +1653,15 @@ pub struct Renderer {
     grid_params: wgpu::Buffer,
     /// The background grid drawn round the canvas, if it shows.
     grid: Option<BackgroundGrid>,
-    /// Vector layers' pictures drawn at the view's scale (see [`Renderer::set_sharp`]).
+    /// Vector layers' pictures drawn at the view's scale (see [`Renderer::set_sharp`]): those
+    /// shown, their textures all sent.
     sharp: Option<Arc<Sharp>>,
+    /// Those to show next, their textures sent a frame's share at a time meanwhile.
+    sharp_next: Option<Arc<Sharp>>,
+    /// The textures of both, kept while they are, and whether each is sent whole.
+    sharp_sent: HashMap<u64, bool>,
+    /// The most tiles [`Renderer::sync_layer`] sends, while sending sharp pictures.
+    tile_allowance: Option<usize>,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
@@ -1971,6 +1978,9 @@ impl Renderer {
             grid_params,
             grid: None,
             sharp: None,
+            sharp_next: None,
+            sharp_sent: HashMap::new(),
+            tile_allowance: None,
             sampler,
             blank,
             canvas: None,
@@ -2097,8 +2107,56 @@ impl Renderer {
     /// Vector layers' pictures drawn at the view's scale: while the view is zoomed in past 100 %
     /// and they hold what it shows, a frame with any of their layers (as they were drawn) is
     /// composited at the screen's scale over the part in sight, those layers showing them.
+    /// New pictures are shown once their textures are all sent, a frame's share at a time (see
+    /// [`SHARP_SEND_TILES`]); the last ones show meanwhile.
     pub fn set_sharp(&mut self, sharp: Option<Arc<Sharp>>) {
-        self.sharp = sharp;
+        let Some(sharp) = sharp else {
+            self.sharp = None;
+            self.sharp_next = None;
+            for id in std::mem::take(&mut self.sharp_sent).into_keys() {
+                self.layers.remove(&id);
+            }
+            return;
+        };
+        let same = |s: &Option<Arc<Sharp>>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, &sharp));
+        if !same(&self.sharp) && !same(&self.sharp_next) {
+            self.sharp_next = Some(sharp);
+        }
+    }
+
+    /// Whether sharp pictures are still being sent: frames are wanted to show them.
+    pub fn sharp_sending(&self) -> bool {
+        self.sharp_next.is_some()
+    }
+
+    /// A frame's share of the next sharp pictures' textures sent; once all are, they are shown and
+    /// the textures only the last ones had go.
+    fn send_sharp(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(next) = self.sharp_next.clone() else { return };
+        let mut allowance = SHARP_SEND_TILES;
+        for (id, s) in &next.layers {
+            let key = sharp::texture_id(*id, s);
+            if self.sharp_sent.get(&key) == Some(&true) {
+                continue;
+            }
+            if allowance == 0 {
+                return;
+            }
+            let place = self.placement(key, &s.pixels);
+            self.tile_allowance = Some(allowance);
+            self.sync_layer(device, queue, key, &s.pixels, place);
+            allowance = self.tile_allowance.take().unwrap_or(0);
+            // (one that took all that was left is looked at again next frame)
+            self.sharp_sent.insert(key, allowance > 0);
+        }
+        let keep: HashSet<u64> = next.layers.iter().map(|(id, s)| sharp::texture_id(*id, s)).collect();
+        let gone: Vec<u64> = self.sharp_sent.keys().filter(|id| !keep.contains(id)).copied().collect();
+        for id in gone {
+            self.sharp_sent.remove(&id);
+            self.layers.remove(&id);
+        }
+        self.sharp = Some(next);
+        self.sharp_next = None;
     }
 
     pub fn render(
@@ -2111,6 +2169,7 @@ impl Renderer {
         view: ViewMap,
         surround: [f32; 4],
     ) -> wgpu::CommandBuffer {
+        self.send_sharp(device, queue);
         if let Some(sharp) = self.sharp.clone()
             && let Some((plane, area)) = sharp::engage(&sharp, frame, view, target_size)
         {
@@ -2136,6 +2195,12 @@ impl Renderer {
         in_plane: Option<Area>,
     ) -> wgpu::CommandBuffer {
         self.renders += 1;
+        // (sharp pictures' textures kept: those shown and those being sent)
+        for id in self.sharp_sent.keys() {
+            if let Some(t) = self.layers.get_mut(id) {
+                t.used = self.renders;
+            }
+        }
         self.writes = 0;
         self.laid.store(0, Ordering::Relaxed);
         self.bound.store(0, Ordering::Relaxed);
@@ -2644,13 +2709,17 @@ impl Renderer {
         let row_bytes = (TILE * 4) as usize;
         let ((ox, oy), (cols, rows)) = (place.origin, place.tiles);
         let (end_x, end_y) = (ox + cols as i32, oy + rows as i32);
-        for ty in oy..end_y {
+        'rows: for ty in oy..end_y {
             let y = (ty - oy) as u32 * TILE;
             let mut tx = ox;
             while tx < end_x {
+                // (no more tiles this frame: the rest are sent by the next)
+                if self.tile_allowance == Some(0) {
+                    break 'rows;
+                }
                 // a run of changed tiles along the row: one write for all of it
                 let start = tx;
-                while tx < end_x {
+                while tx < end_x && self.tile_allowance != Some(0) {
                     let at = (ty - oy) as usize * cols as usize + (tx - ox) as usize;
                     let Some(kept) = tex.versions.get_mut(at) else { break };
                     let version = pixels.tile_version_at(tx, ty);
@@ -2659,6 +2728,9 @@ impl Renderer {
                     }
                     *kept = version;
                     tx += 1;
+                    if let Some(n) = self.tile_allowance.as_mut() {
+                        *n -= 1;
+                    }
                 }
                 if tx == start {
                     tx += 1;

@@ -24,6 +24,10 @@ pub const SHARP_MARGIN: f32 = 0.25;
 /// The most pixels a side of a sharp picture.
 pub const SHARP_MOST_SIDE: u32 = 8192;
 
+/// The most tiles of new sharp pictures a frame sends to their textures (6 MB): the last ones
+/// show until they are all sent.
+pub const SHARP_SEND_TILES: usize = 384;
+
 /// One vector layer's shapes drawn in a plane: the picture, its corner in the plane's pixels, and
 /// the stamp of the layer's own picture and its map to the canvas it was drawn for (a layer
 /// changed or moved since shows its own picture until it is drawn again).
@@ -158,9 +162,12 @@ pub(crate) fn view_in(view: ViewMap, plane: [f32; 6]) -> ViewMap {
     invert(plane).map_or(view, |back| then(back, view))
 }
 
-/// A sharp picture's id: its layer's, marked.
-fn sharp_id(id: u64) -> u64 {
-    id.rotate_left(29) ^ 0x5348_4152_5000_0001
+/// The id of `s`'s texture, `layer`'s sharp picture: one for each picture, so that the next one
+/// is sent while this one shows.
+pub(crate) fn texture_id(layer: u64, s: &SharpLayer) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (layer, s.pixels.stamp(), s.at, s.pixels.width(), s.pixels.height()).hash(&mut h);
+    h.finish() | (1 << 63)
 }
 
 /// `frame` in `plane`: every map carried into it, each vector layer with a sharp picture showing
@@ -176,7 +183,14 @@ pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6])
                 Some(s) => {
                     let at = [1.0, 0.0, 0.0, 1.0, s.at.0 as f32, s.at.1 as f32];
                     let transform = if plane == sharp.plane { at } else { then(then(at, back), plane) };
-                    FrameLayer { id: sharp_id(l.id), pixels: &s.pixels, transform, nearest: false, nested: None, ..*l }
+                    FrameLayer {
+                        id: texture_id(l.id, s),
+                        pixels: &s.pixels,
+                        transform,
+                        nearest: false,
+                        nested: None,
+                        ..*l
+                    }
                 }
                 None => FrameLayer {
                     transform: then(l.transform, plane),

@@ -178,29 +178,34 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
     let drawing = started.elapsed() / 20;
     let f = frame(canvas, ids.iter().map(|(id, _, own)| layer(*id, own)).collect());
     let time = |r: &mut Renderer| {
-        let first = Instant::now();
-        shown(&gpu, r, &f, view, size);
-        let first = first.elapsed();
-        let mut held: Vec<Duration> = (0..5)
-            .map(|_| {
-                let t = Instant::now();
-                shown(&gpu, r, &f, view, size);
-                t.elapsed()
-            })
-            .collect();
-        held.sort();
-        (first, held[2])
+        let t = Instant::now();
+        let px = shown(&gpu, r, &f, view, size);
+        (t.elapsed(), px)
     };
-    let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    let (p_first, p_held) = time(&mut plain);
-    let mut sharp = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    sharp.set_sharp(Some(s));
-    let (s_first, s_held) = time(&mut sharp);
+    // the canvas's pictures shown first (as the app shows them until the sharp ones come)
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let (p_first, _) = time(&mut r);
+    let (p_held, plain) = time(&mut r);
+    // then the sharp ones: sent a frame's share at a time, the canvas's showing meanwhile
+    r.set_sharp(Some(s));
+    let mut sending = Vec::new();
+    while r.sharp_sending() {
+        let (t, px) = time(&mut r);
+        assert!(!r.sharp_sending() || px == plain, "the last pictures show while the next are sent");
+        sending.push(t);
+        assert!(sending.len() < 100);
+    }
+    let (s_first, sharp) = time(&mut r);
+    assert!(sharp != plain);
+    let (s_held, _) = time(&mut r);
+    let most = sending.iter().max().copied().unwrap_or_default();
+    eprintln!("20 vector layers at 400 %: a picture {drawing:?}; the canvas's first {p_first:?}, held {p_held:?}");
     eprintln!(
-        "20 vector layers at 400 %: a layer's sharp picture {drawing:?}; first frame {p_first:?} -> {s_first:?}, \
-         held {p_held:?} -> {s_held:?} (with reading back)"
+        "sent over {} frames, the longest {most:?}; first sharp {s_first:?}, held {s_held:?} (with reading back)",
+        sending.len()
     );
     assert!(drawing < Duration::from_millis(250), "a layer's picture {drawing:?}");
-    assert!(s_first < p_first.max(Duration::from_millis(100)) * 3, "first frame {s_first:?}");
-    assert!(s_held < p_held.max(Duration::from_millis(20)) * 2, "held frame {s_held:?}");
+    for t in [most, s_first, s_held] {
+        assert!(t < Duration::from_millis(20), "a frame took {t:?}");
+    }
 }

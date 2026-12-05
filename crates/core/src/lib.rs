@@ -975,8 +975,13 @@ impl MemoryFacts {
         MemoryFacts { total: editor::memory_total(), available: editor::memory_available(), app: None }
     }
 
-    /// The budget of the pictures unpacked (see `editor::ahead::pictures_budget`).
+    /// The budget of the pictures unpacked (see `editor::ahead::pictures_budget`), within what is
+    /// free (see [`MemoryFacts::fitted`]).
     fn pictures_budget(&self) -> u64 {
+        self.fitted(self.whole_pictures_budget())
+    }
+
+    fn whole_pictures_budget(&self) -> u64 {
         editor::ahead::pictures_budget(self.total, self.available, self.app)
     }
 
@@ -986,24 +991,86 @@ impl MemoryFacts {
     }
 
     /// The most bytes the shown clip's symbol frames take on the GPU at once (see
-    /// `tooncraft_gpu::frames_budget_for`): half on a device short of memory.
+    /// `tooncraft_gpu::frames_budget_for`): half on a device short of memory; within what is free.
     fn gpu_frames_budget(&self) -> u64 {
+        self.fitted(self.whole_gpu_frames_budget())
+    }
+
+    fn whole_gpu_frames_budget(&self) -> u64 {
         let budget = tooncraft_gpu::frames_budget_for(self.gpu_total());
         if tooncraft_gpu::short_of_memory(self.gpu_total(), self.available) { budget / 2 } else { budget }
     }
 
-    /// The render thread's budgets on the GPU (see `tooncraft_gpu::budgets_for`).
+    /// The render thread's budgets on the GPU (see `tooncraft_gpu::budgets_for`), within what is
+    /// free.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) fn gpu_budgets(&self) -> tooncraft_gpu::Budgets {
+        let whole = self.whole_gpu_budgets();
+        let layers = self.fitted(whole.layers);
+        tooncraft_gpu::Budgets {
+            layers,
+            unshown: self.fitted(whole.unshown).min(layers / 4),
+            nested: self.fitted(whole.nested),
+            composite: self.fitted(whole.composite),
+        }
+    }
+
+    fn whole_gpu_budgets(&self) -> tooncraft_gpu::Budgets {
         tooncraft_gpu::budgets_for(self.gpu_total(), self.available)
     }
 
     /// The most bytes of symbol frames drawn on the processor kept at once (see
-    /// `editor::symbols_ahead::processor_budget_for`).
+    /// `editor::symbols_ahead::processor_budget_for`), within what is free.
     fn processor_frames_budget(&self) -> u64 {
+        self.fitted(self.whole_processor_frames_budget())
+    }
+
+    fn whole_processor_frames_budget(&self) -> u64 {
         editor::symbols_ahead::processor_budget_for(self.gpu_total())
     }
+
+    /// All the budgets of what is kept to draw quicker, as made from the device's whole memory:
+    /// the GPU's layers, composite and symbol frames (laid and kept), the symbol frames drawn on
+    /// the processor and the pictures unpacked.
+    pub(crate) fn whole_budgets_sum(&self) -> u64 {
+        let gpu = self.whole_gpu_budgets();
+        [
+            gpu.layers,
+            gpu.composite,
+            gpu.nested,
+            self.whole_gpu_frames_budget(),
+            self.whole_processor_frames_budget(),
+            self.whole_pictures_budget(),
+        ]
+        .iter()
+        .fold(0u64, |sum, b| sum.saturating_add(*b))
+    }
+
+    /// The most all those budgets take together: [`FREE_SHARE`] of the memory free when the
+    /// system last said (none where it didn't say).
+    pub(crate) fn budgets_room(&self) -> Option<u64> {
+        self.available.map(|free| u64::try_from(u128::from(free) * FREE_SHARE.0 / FREE_SHARE.1).unwrap_or(free))
+    }
+
+    /// `budget` (one of [`MemoryFacts::whole_budgets_sum`]'s) cut, as all of them are alike, so
+    /// that together they take no more than [`MemoryFacts::budgets_room`]: a device with little
+    /// free memory (a phone or small tablet with other apps open) never has a big project's
+    /// pictures and textures take more than it has, and the system end the app.
+    fn fitted(&self, budget: u64) -> u64 {
+        let sum = self.whole_budgets_sum();
+        match self.budgets_room() {
+            Some(room) if sum > room && sum > 0 => {
+                u64::try_from(u128::from(budget) * u128::from(room) / u128::from(sum)).unwrap_or(budget)
+            }
+            _ => budget,
+        }
+    }
 }
+
+/// The share of the memory free that what is kept to draw quicker may take, all of it together
+/// (see [`MemoryFacts::fitted`]): the rest is the project's own, the interface's, the GPU driver's
+/// and the system's.
+pub(crate) const FREE_SHARE: (u128, u128) = (1, 2);
 
 /// An editor on `project`, its symbol frames on the GPU within the budget `memory` gives, those
 /// past it drawn on the processor within its own, ahead of need on a thread of their own (see
@@ -3483,6 +3550,8 @@ pub fn core_version() -> String {
 
 #[cfg(test)]
 mod frame_tests;
+#[cfg(test)]
+mod memory_fit_tests;
 #[cfg(test)]
 mod playback_tests;
 #[cfg(test)]

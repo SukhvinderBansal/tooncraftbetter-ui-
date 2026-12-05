@@ -423,3 +423,22 @@ fn the_session_grows_small_targets_once_the_screens_pixels_to_the_inch_are_told(
     s.set_viewport(720.0, 1604.0, 1.75, 0.0, 0.0, 0.0, 0.0);
     assert_eq!(s.touch_growth(), 1.0);
 }
+
+#[test]
+fn the_first_window_fits_the_screen() {
+    // room enough: as it is
+    assert_eq!(first_window(Some((2560.0, 1440.0))), FIRST_WINDOW);
+    assert_eq!(first_window(None), FIRST_WINDOW);
+    assert_eq!(first_window(Some((0.0, 0.0))), FIRST_WINDOW);
+    assert_eq!(first_window(Some((f32::NAN, 1080.0))), FIRST_WINDOW);
+    // a laptop's 1920 by 1080 at 125% (1536 by 864): in its proportions, 80% of the height, its
+    // title bar and the taskbar still on the screen
+    let (w, h) = first_window(Some((1536.0, 864.0)));
+    assert!(near(h, 864.0 * 0.8) && near(w / h, 1.6), "{w} by {h}");
+    assert!(w * 1.25 <= 1920.0 && (h + 40.0) * 1.25 <= 1080.0 - 48.0, "{w} by {h}");
+    // 1366 by 768 at 100%
+    let (w, h) = first_window(Some((1366.0, 768.0)));
+    assert!(w <= 1366.0 * 0.9 && h <= 768.0 * 0.8 + 1e-3, "{w} by {h}");
+    // never below the least room
+    assert_eq!(first_window(Some((800.0, 500.0))), (LEAST_ROOM_LONG, LEAST_ROOM_SHORT));
+}

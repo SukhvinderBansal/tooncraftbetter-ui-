@@ -535,10 +535,16 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         };
+        // (a window larger than the screen opens off its edges)
+        let room = event_loop.primary_monitor().map(|m| {
+            let (size, scale) = (m.size(), m.scale_factor());
+            ((f64::from(size.width) / scale) as f32, (f64::from(size.height) / scale) as f32)
+        });
+        let (width, height) = tooncraft_core::interface_size::first_window(room);
         let attributes = Window::default_attributes()
             .with_title("ToonCraft")
             .with_window_icon(window_icon())
-            .with_inner_size(LogicalSize::new(1440.0, 900.0))
+            .with_inner_size(LogicalSize::new(f64::from(width), f64::from(height)))
             .with_min_inner_size(LogicalSize::new(
                 tooncraft_core::interface_size::LEAST_ROOM_LONG,
                 tooncraft_core::interface_size::LEAST_ROOM_SHORT,

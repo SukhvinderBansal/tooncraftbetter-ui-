@@ -21,6 +21,20 @@ pub const DESIGN_LONG: f32 = 1133.0;
 pub const LEAST_ROOM_LONG: f32 = 640.0;
 pub const LEAST_ROOM_SHORT: f32 = 480.0;
 
+/// The desktop window's size as it first opens (logical pixels), where the screen has room for it.
+pub const FIRST_WINDOW: (f32, f32) = (1440.0, 900.0);
+
+/// The desktop window's size as it first opens (logical pixels) on a screen `screen` (its width and
+/// height, logical; none if unknown): [`FIRST_WINDOW`], made smaller in its proportions to leave
+/// room for the title bar, the taskbar and the window's frame (a window larger than the screen
+/// opens off its edges), never below the least room.
+pub fn first_window(screen: Option<(f32, f32)>) -> (f32, f32) {
+    let (width, height) = FIRST_WINDOW;
+    let Some((across, down)) = screen.filter(|&(w, h)| usable(w) && usable(h)) else { return FIRST_WINDOW };
+    let fit = (across * 0.9 / width).min(down * 0.8 / height).min(1.0);
+    ((width * fit).max(LEAST_ROOM_LONG), (height * fit).max(LEAST_ROOM_SHORT))
+}
+
 /// A finger's least target (dp): on a touch screen the factor never shrinks the bars' buttons
 /// ([`crate::chrome::BUTTON`], 50) below it, whatever the room.
 pub const LEAST_TOUCH_TARGET: f32 = 36.0;

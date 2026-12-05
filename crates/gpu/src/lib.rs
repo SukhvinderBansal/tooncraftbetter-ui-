@@ -62,11 +62,13 @@ pub use wgpu;
 
 mod effects;
 mod lost;
+mod sharp;
 mod smooth;
 pub use lost::{
     drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
     lost_device_call,
 };
+pub use sharp::{Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, plane_for};
 pub use smooth::Smoother;
 pub mod blur;
 pub mod stamps;
@@ -1651,6 +1653,8 @@ pub struct Renderer {
     grid_params: wgpu::Buffer,
     /// The background grid drawn round the canvas, if it shows.
     grid: Option<BackgroundGrid>,
+    /// Vector layers' pictures drawn at the view's scale (see [`Renderer::set_sharp`]).
+    sharp: Option<Arc<Sharp>>,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
@@ -1966,6 +1970,7 @@ impl Renderer {
             grid_bgl,
             grid_params,
             grid: None,
+            sharp: None,
             sampler,
             blank,
             canvas: None,
@@ -2089,6 +2094,13 @@ impl Renderer {
     /// Draws `frame` into `target` (`target_size` pixels) through `view`, over `surround` (the
     /// target's colour around the canvas, as the target encodes it). The commands are returned to
     /// be submitted before anything drawn over them.
+    /// Vector layers' pictures drawn at the view's scale: while the view is zoomed in past 100 %
+    /// and they hold what it shows, a frame with any of their layers (as they were drawn) is
+    /// composited at the screen's scale over the part in sight, those layers showing them.
+    pub fn set_sharp(&mut self, sharp: Option<Arc<Sharp>>) {
+        self.sharp = sharp;
+    }
+
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -2098,6 +2110,30 @@ impl Renderer {
         target_size: (u32, u32),
         view: ViewMap,
         surround: [f32; 4],
+    ) -> wgpu::CommandBuffer {
+        if let Some(sharp) = self.sharp.clone()
+            && let Some((plane, area)) = sharp::engage(&sharp, frame, view, target_size)
+        {
+            let planed = sharp::in_plane(frame, &sharp, plane);
+            let view = sharp::view_in(view, plane);
+            return self.render_in(device, queue, &planed, target, target_size, view, surround, Some(area));
+        }
+        self.render_in(device, queue, frame, target, target_size, view, surround, None)
+    }
+
+    /// As [`Renderer::render`], composited over `in_plane` (in a frame carried into a sharp plane:
+    /// its part in sight) when given.
+    #[allow(clippy::too_many_arguments)]
+    fn render_in(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &Frame<'_>,
+        target: &wgpu::TextureView,
+        target_size: (u32, u32),
+        view: ViewMap,
+        surround: [f32; 4],
+        in_plane: Option<Area>,
     ) -> wgpu::CommandBuffer {
         self.renders += 1;
         self.writes = 0;
@@ -2115,10 +2151,15 @@ impl Renderer {
         let shown: u64 = placements.values().map(Placement::bytes).sum();
         let in_turns = shown > self.budget;
         let max_side = composite_side(frame, device.limits().max_texture_dimension_2d, in_turns, self.composite_budget);
-        let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
-        let need = composite_area(frame, view, target_size, max_side);
-        let roomy = composite_area(frame, widened(view, target_size, AREA_ROOM), target_size, max_side);
-        let area = kept_area(self.canvas.as_ref().map(|c| (c.area, c.page)), need, roomy, page);
+        let (page, area) = match in_plane {
+            Some(area) => ((frame.canvas.0.max(1), frame.canvas.1.max(1)), area),
+            None => {
+                let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
+                let need = composite_area(frame, view, target_size, max_side);
+                let roomy = composite_area(frame, widened(view, target_size, AREA_ROOM), target_size, max_side);
+                (page, kept_area(self.canvas.as_ref().map(|c| (c.area, c.page)), need, roomy, page))
+            }
+        };
         // an infinite paper takes the place of the surround and the grid round the canvas
         let (surround, grid) = match frame.paper {
             Some([r, g, b]) if frame.paper_infinite => ([r, g, b, 1.0], false),

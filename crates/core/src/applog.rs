@@ -180,11 +180,26 @@ pub(crate) fn install(system: Option<Box<dyn log::Log>>) {
         }
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            log::error!("{}", panic_text(info));
+            let (level, text) = panic_told(info);
+            log::log!(level, "{text}");
             log::logger().flush();
-            before(info);
+            if level == log::Level::Error {
+                before(info);
+            }
         }));
     });
+}
+
+/// A panic as both apps' hooks write it to the log: a crash, at error level ([`panic_text`]);
+/// but wgpu's answer to a lost GPU device in a call ready for it
+/// ([`tooncraft_gpu::lost_device_call`]: caught, and the app goes on) a warning, which no run's
+/// end reads as a crash. The hook passes it on to the system's only at error level.
+pub fn panic_told(info: &std::panic::PanicHookInfo<'_>) -> (log::Level, String) {
+    if tooncraft_gpu::in_lost_device_call() {
+        let said = info.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+        return (log::Level::Warn, format!("the lost GPU device answered with a panic in wgpu, caught: {said}"));
+    }
+    (log::Level::Error, panic_text(info))
 }
 
 /// How many of a run's panics are written with the stack that led to them (after those, where
@@ -427,16 +442,33 @@ mod tests {
     }
 
     /// A panic's lines say where and what, the thread it was on and the stack that led there; the
-    /// run's end read from them says where and what.
+    /// run's end read from them says where and what. wgpu's panic on a lost GPU device, in a call
+    /// ready for it, is a warning instead, and the run's end no crash.
     #[test]
     fn a_panic_is_told_with_its_thread_and_stack() {
         static TOLD: Mutex<Option<String>> = Mutex::new(None);
+        static LOST: Mutex<Option<(log::Level, String)>> = Mutex::new(None);
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(|info| {
             if std::thread::current().name() == Some("panic test") {
                 *TOLD.lock() = Some(panic_text(info));
+            } else if std::thread::current().name() == Some("lost device test") {
+                *LOST.lock() = Some(panic_told(info));
             }
         }));
+        // a device lost in a wait on it, simulated: wgpu's panic, caught, and the thread goes on
+        let went_on = std::thread::Builder::new()
+            .name("lost device test".into())
+            .spawn(|| {
+                let waited = tooncraft_gpu::lost_device_call(|| -> u32 {
+                    std::panic::panic_any(
+                        "Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost",
+                    )
+                });
+                waited.is_none()
+            })
+            .unwrap()
+            .join();
         let joined = std::thread::Builder::new()
             .name("panic test".into())
             .spawn(|| {
@@ -448,6 +480,13 @@ mod tests {
             .unwrap()
             .join();
         std::panic::set_hook(before);
+        assert_eq!(went_on.ok(), Some(true), "the lost device's panic caught");
+        let (level, lost) = LOST.lock().take().unwrap();
+        assert_eq!(level, log::Level::Warn);
+        assert!(lost.starts_with("the lost GPU device answered with a panic in wgpu, caught: panicked at "), "{lost}");
+        assert!(lost.ends_with("Error in Device::poll: Validation Error Caused by: Parent device is lost"), "{lost}");
+        let log = format!("14:03:07.250 WARN tooncraft_core::applog: {lost}\n");
+        assert!(run_end(Some(&log)).starts_with("its log stops without the app closing"), "{}", run_end(Some(&log)));
         assert!(joined.is_err());
         let text = TOLD.lock().take().unwrap();
         assert!(text.starts_with("panic: panicked at "), "{text}");

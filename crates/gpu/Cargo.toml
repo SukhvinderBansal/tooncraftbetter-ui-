@@ -24,3 +24,7 @@ wgpu = { workspace = true, features = ["gles"] }
 # Metal on Apple's systems
 [target.'cfg(target_vendor = "apple")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
+
+# a window never shown, for the surface on a lost device test (tests/lost_surface.rs)
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }

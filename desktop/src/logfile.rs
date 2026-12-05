@@ -74,9 +74,13 @@ pub fn start(path: &Path) {
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!("{}", applog::panic_text(info));
+        // (wgpu's panic on a lost GPU device, caught, told as a warning: not a crash)
+        let (level, text) = applog::panic_told(info);
+        log::log!(level, "{text}");
         log::logger().flush();
-        before(info);
+        if level == log::Level::Error {
+            before(info);
+        }
     }));
 }
 

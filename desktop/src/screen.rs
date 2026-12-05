@@ -243,6 +243,14 @@ impl Screen {
             self.renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
         queue.submit(canvas.into_iter().chain(uploads).chain([encoder.finish()]));
+        // (lost as the frame was sent: its image let go of unpresented, as a lost device refuses a
+        // present and keeps the image held; the next frame makes a new device)
+        if self.gpu.watch.is_lost() {
+            drop(view);
+            tooncraft_core::gpu::let_go_of_image(frame, &self.gpu.watch);
+            self.window.request_redraw();
+            return;
+        }
         self.window.pre_present_notify();
         queue.present(frame);
         if !self.drew {

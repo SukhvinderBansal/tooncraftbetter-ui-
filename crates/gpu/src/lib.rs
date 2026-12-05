@@ -60,7 +60,12 @@ use tooncraft_engine::transform::{mapped_bounds, snapped};
 pub use wgpu;
 
 mod effects;
+mod lost;
 mod smooth;
+pub use lost::{
+    drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
+    lost_device_call,
+};
 pub use smooth::Smoother;
 pub mod blur;
 pub mod stamps;
@@ -145,6 +150,14 @@ impl Gpu {
     /// A device with no window (tests, exports).
     pub fn headless() -> Result<Gpu, String> {
         Gpu::create(wgpu::Instance::default(), None)
+    }
+
+    /// Loses the device as its driver's loss leaves it for wgpu, for tests of what follows: every
+    /// call on it refused, nothing it holds let go of, its watch told at once. (wgpu's destroy
+    /// alone isn't one: the next wait on the device lets go of all it holds.)
+    pub fn simulate_loss(&self) {
+        self.device.destroy();
+        self.watch.lost.store(true, Ordering::Release);
     }
 
     /// A device that can draw into `surface`, made from `instance`.
@@ -341,6 +354,19 @@ pub fn remake_after(failed: u32) -> std::time::Duration {
     }
     let ms = (500u64 << failed.saturating_sub(1).min(4)).min(5_000);
     std::time::Duration::from_millis(ms)
+}
+
+/// Losses in a row, each before its device drew a frame, after which the canvas's next device is
+/// made with OpenGL ES: a driver whose Vulkan loses every new device at its first frame otherwise
+/// leaves the canvas black for good.
+pub const LOSSES_BEFORE_GL: u32 = 3;
+
+/// After `unseen` device losses in a row with no frame drawn between: how long to wait before
+/// making the next device (the first at once, then as [`remake_after`]: a device lost at its first
+/// frame each time is made again less and less often, not over and over), and whether it is made
+/// with OpenGL ES ([`LOSSES_BEFORE_GL`]).
+pub fn remake_after_losses(unseen: u32) -> (std::time::Duration, bool) {
+    (remake_after(unseen.saturating_sub(1)), unseen >= LOSSES_BEFORE_GL)
 }
 
 /// The device in one line for the top of the log: the GPU, its driver and backend, and the limits
@@ -3044,31 +3070,42 @@ pub fn read_texture_in_bands(
     Ok((out, bands))
 }
 
-/// Waits for the GPU to finish submission `done`, [`WAIT_SLICE`] at a time, looking between slices
-/// whether the device was `lost`; gives up past `longest` or when it was. A device lost in the
-/// middle of a wait (which wgpu may answer with a panic) is an error, never a panic. How many
-/// slices it took.
+/// Waits for the GPU to finish submission `done`, [`WAIT_SLICE`] at a time, looking before each
+/// slice whether the device was `lost`; gives up past `longest` or when it was. A device lost in
+/// the middle of a wait (which wgpu answers with a panic) is an error, never a panic, and a device
+/// known lost is never waited on. How many slices it took.
 pub fn wait_for(
     device: &wgpu::Device,
     done: wgpu::SubmissionIndex,
     longest: std::time::Duration,
     lost: impl Fn() -> bool,
 ) -> Result<u32, String> {
+    wait_with(
+        || device.poll(wgpu::PollType::Wait { submission_index: Some(done.clone()), timeout: Some(WAIT_SLICE) }),
+        longest,
+        lost,
+    )
+}
+
+/// [`wait_for`] with `poll` the wait of one slice.
+fn wait_with(
+    mut poll: impl FnMut() -> Result<wgpu::PollStatus, wgpu::PollError>,
+    longest: std::time::Duration,
+    lost: impl Fn() -> bool,
+) -> Result<u32, String> {
     let started = std::time::Instant::now();
     let mut slices = 0;
     loop {
-        slices += 1;
-        let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.poll(wgpu::PollType::Wait { submission_index: Some(done.clone()), timeout: Some(WAIT_SLICE) })
-        }));
-        match poll {
-            Ok(Ok(_)) => return Ok(slices),
-            Ok(Err(wgpu::PollError::Timeout)) => {}
-            Ok(Err(e)) => return Err(e.to_string()),
-            Err(_) => return Err("the GPU device was lost while it was waited for".into()),
-        }
+        // (a lost device's wait panics in wgpu: never waited on once its loss is known)
         if lost() {
             return Err("the GPU device was lost".into());
+        }
+        slices += 1;
+        match lost_device_call(&mut poll) {
+            Some(Ok(_)) => return Ok(slices),
+            Some(Err(wgpu::PollError::Timeout)) => {}
+            Some(Err(e)) => return Err(e.to_string()),
+            None => return Err("the GPU device was lost while it was waited for".into()),
         }
         if started.elapsed() >= longest {
             return Err(format!("the GPU didn't finish within {} ms", longest.as_millis()));
@@ -3447,10 +3484,63 @@ mod tests {
     }
 
     #[test]
+    fn devices_lost_before_drawing_are_made_again_less_often_then_with_opengl() {
+        let after: Vec<(u128, bool)> = (1..=6).map(remake_after_losses).map(|(w, gl)| (w.as_millis(), gl)).collect();
+        assert_eq!(after, [(0, false), (500, false), (1000, true), (2000, true), (4000, true), (5000, true)]);
+        // a loss after a frame drawn (none unseen before it) is made again at once
+        assert_eq!(remake_after_losses(0), (std::time::Duration::ZERO, false));
+    }
+
+    #[test]
     fn a_lost_device_is_made_again_at_once_then_less_and_less_often() {
         let ms: Vec<u128> = (0..8).map(|n| remake_after(n).as_millis()).collect();
         assert_eq!(ms, [0, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
         assert_eq!(remake_after(u32::MAX).as_millis(), 5000);
+    }
+
+    /// A wait whose device is lost in the middle (wgpu panics, as a driver's loss makes it) is an
+    /// error, never a panic; a device known lost is never waited on; a finished wait says so.
+    #[test]
+    fn a_device_lost_in_a_wait_is_an_error_and_a_lost_one_never_waited_on() {
+        use std::cell::Cell;
+        let long = std::time::Duration::from_secs(10);
+        let lost = Cell::new(false);
+        let polls = Cell::new(0);
+        let poll = || -> Result<wgpu::PollStatus, wgpu::PollError> {
+            polls.set(polls.get() + 1);
+            if polls.get() < 3 {
+                return Err(wgpu::PollError::Timeout);
+            }
+            // (what a lost device's driver makes wgpu do in Device::poll)
+            lost.set(true);
+            std::panic::panic_any("Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost")
+        };
+        let waited = wait_with(poll, long, || lost.get());
+        assert_eq!(waited, Err("the GPU device was lost while it was waited for".to_owned()));
+        assert_eq!(polls.get(), 3);
+        assert!(!in_lost_device_call());
+        // lost now: an error at once, the device never polled again
+        let again = wait_with(
+            || {
+                polls.set(polls.get() + 1);
+                Ok(wgpu::PollStatus::WaitSucceeded)
+            },
+            long,
+            || lost.get(),
+        );
+        assert_eq!(again, Err("the GPU device was lost".to_owned()));
+        assert_eq!(polls.get(), 3);
+        // a wait that ends: how many slices it took
+        let ends = Cell::new(0);
+        let slices = wait_with(
+            || {
+                ends.set(ends.get() + 1);
+                if ends.get() < 2 { Err(wgpu::PollError::Timeout) } else { Ok(wgpu::PollStatus::WaitSucceeded) }
+            },
+            long,
+            || false,
+        );
+        assert_eq!(slices, Ok(2));
     }
 
     #[test]

@@ -96,6 +96,7 @@ import io.github.artcraftandroid.tooncraft.core.paperCell
 import io.github.artcraftandroid.tooncraft.core.RulerTap
 import io.github.artcraftandroid.tooncraft.core.markerInfoAnchor
 import io.github.artcraftandroid.tooncraft.core.markerLooks
+import io.github.artcraftandroid.tooncraft.core.markerStrip
 import io.github.artcraftandroid.tooncraft.core.loopBand
 import io.github.artcraftandroid.tooncraft.core.rulerHeight
 import io.github.artcraftandroid.tooncraft.core.labelGap
@@ -364,9 +365,10 @@ fun Timeline(
     val latestWindow by rememberUpdatedState(GridWindow(scroll, cellsWidth, bottomTop - rowsTop))
     val unit = LocalDensity.current.density
     val fontScale = LocalDensity.current.fontScale
-    // the markers' strip: their comments measured here, laid out by the core
+    // the markers' strip: their comments measured here, laid out by the core from what the timeline
+    // told of them (the session not asked: a scroll or a frame played never waits for it)
     val markerWidths = remember(tl.markers, fontScale) { markerTextWidths(measurer, tl.markers, unit, fontScale) }
-    val markerViews = remember(vm.version, scroll, markerWidths, cellsWidth) { s.markerStrip(frameWidth, scroll, cellsWidth, markerWidths) }
+    val markerViews = remember(tl.markers, frameWidth, scroll, markerWidths, cellsWidth) { markerStrip(tl.markers, markerWidths, frameWidth, scroll, cellsWidth) }
     val markerLooks = remember(Look.light) { markerLooks(Look.light) }
     val latestRulerH by rememberUpdatedState(rulerH)
     val latestWidths by rememberUpdatedState(markerWidths)

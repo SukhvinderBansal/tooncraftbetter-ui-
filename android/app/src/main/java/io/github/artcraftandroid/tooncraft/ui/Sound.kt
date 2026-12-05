@@ -34,6 +34,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.artcraftandroid.tooncraft.audio.SoundServices
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.Icon
@@ -55,11 +58,24 @@ import io.github.artcraftandroid.tooncraft.core.soundAddTitle
 @Composable
 fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float, addAlert: Boolean, onAlertClosed: () -> Unit) {
     val context = LocalContext.current
-    // the speaker, while the open scene has sound
+    // the speaker, while the open scene has sound; resting while the app is out of sight (told by
+    // the activity's lifecycle itself: nothing is composed then)
     val hasSound = remember(version) { s.hasSound() }
-    DisposableEffect(hasSound) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(hasSound, lifecycle) {
         val out = if (hasSound) runCatching { SoundServices.Output(s.soundOut()) }.getOrNull() else null
-        onDispose { out?.stop() }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> out?.rest(true)
+                Lifecycle.Event.ON_START -> out?.rest(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            out?.stop()
+        }
     }
     // the sound (or movie) copied where the core reads it, then taken in under the progress sheet
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

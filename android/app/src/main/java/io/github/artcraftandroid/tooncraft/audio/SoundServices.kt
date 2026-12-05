@@ -120,12 +120,11 @@ object SoundServices {
         }
     }
 
-    /** The speaker, fed from [out] on a thread of its own while it runs. */
+    /** The speaker, fed from [out] on a thread of its own while it runs (see [SpeakerFeed]). */
     class Output(private val out: SoundOut) {
-        @Volatile private var running = true
         private val rate = 44_100
         private val track: AudioTrack
-        private val thread: Thread
+        private val feed: SpeakerFeed
 
         init {
             val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
@@ -144,21 +143,19 @@ object SoundServices {
             // what is written now is heard a buffer later
             out.setOutput(rate.toUInt(), min / 4.0 / rate)
             track.play()
-            thread = Thread({
-                val frames = 512u
-                while (running) {
-                    val bytes = out.render(frames)
-                    track.write(bytes, 0, bytes.size)
-                }
-            }, "sound output").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
-            }
+            feed = SpeakerFeed(
+                render = { out.render(512u) },
+                write = { bytes -> track.write(bytes, 0, bytes.size) },
+                pause = { track.pause() },
+                play = { track.play() },
+            )
         }
 
+        /** The app out of sight ([on]): the speaker paused and nothing made for it; or back in front. */
+        fun rest(on: Boolean) = feed.rest(on)
+
         fun stop() {
-            running = false
-            thread.join(500)
+            feed.stop(500)
             track.stop()
             track.release()
         }

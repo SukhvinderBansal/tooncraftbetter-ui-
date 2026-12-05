@@ -261,11 +261,22 @@ impl Nested {
     }
 
     /// This frame with its effects worked on within `cap` pixels a side, as the processor works
-    /// on a picture larger than that (see `effects::render::smaller_work`): the box round what its
-    /// composite paints made that much smaller first, the effects run there and the result mixed
-    /// back. Another picture, under a number of its own.
-    pub fn made_smaller(self, cap: u32) -> Nested {
-        Nested { key: Nested::smaller_key(self.key, cap), smaller: Some(cap), ..self }
+    /// on a picture larger than that (see `effects::render::smaller_work` and `bent_work`): the box
+    /// round what its composite paints made that much smaller first (or, under a perspective or a
+    /// warp, drawn smaller by the bend), the effects run there and the result mixed back. Another
+    /// picture, under a number of its own. Under a bend its area reaches further, within `bound`:
+    /// twice as far as a pixel worked on that small covers, and two pixels more, past where the
+    /// bend carries what it paints (where the processor's picture, mixed back, may land).
+    pub fn made_smaller(self, cap: u32, bound: IRect) -> Nested {
+        let cap = cap.max(4);
+        let a = self.area;
+        let area = if a.is_empty() || !self.effects.iter().any(|k| bend_points(k).is_some()) {
+            a
+        } else {
+            let room = 2 * a.width().max(a.height()).div_ceil(cap - 2).min(1 << 20) as i32 + 2;
+            IRect::new(a.x0 - room, a.y0 - room, a.x1 + room, a.y1 + room).intersect(bound)
+        };
+        Nested { key: Nested::smaller_key(self.key, cap), smaller: Some(cap), area, ..self }
     }
 
     /// The number of the frame numbered `key` worked on within `cap` (see [`Nested::made_smaller`]).

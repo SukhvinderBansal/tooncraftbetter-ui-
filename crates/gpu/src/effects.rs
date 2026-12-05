@@ -176,8 +176,10 @@ pub(crate) struct EffectPasses {
     bounds: wgpu::RenderPipeline,
     pixelate: wgpu::RenderPipeline,
     adjust: wgpu::RenderPipeline,
-    /// A perspective's or a warp's triangles, each laid over those behind it.
+    /// A perspective's or a warp's triangles, each laid over those behind it: in place, and from
+    /// one working picture into another (see `run_within`).
     bend: wgpu::RenderPipeline,
+    bend_into: wgpu::RenderPipeline,
     /// The passes of a picture worked on at full size (see `run_full`).
     shrink: wgpu::RenderPipeline,
     pixelate_map: wgpu::RenderPipeline,
@@ -226,7 +228,8 @@ impl EffectPasses {
             bounds: make("effect box", "fs_box"),
             pixelate: make("pixelate", "fs_pixelate"),
             adjust: make("adjustments", "fs_adjust"),
-            bend: bend_pipeline(device, &layout, source),
+            bend: bend_pipeline(device, &layout, source, ("vs_bend", "fs_bend"), CANVAS_FORMAT),
+            bend_into: bend_pipeline(device, &layout, source, ("vs_bend_into", "fs_bend_into"), WORK_FORMAT),
             shrink: make_work("full shrink", "fs_shrink"),
             pixelate_map: make_work("full pixelate", "fs_pixelate_map"),
             adjust_work: make_work("full adjustments", "fs_adjust_work"),
@@ -281,13 +284,39 @@ impl EffectPasses {
     /// left, top, width and height; the rest cleared), with numbers `fx`.
     fn pass(
         &mut self,
+        ends: (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        views: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        fx: Fx,
+        area: [u32; 4],
+    ) {
+        self.pass_through(ends, encoder, pipeline, views, (fx, None), area);
+    }
+
+    /// As [`EffectPasses::pass`], with a bend's triangles' corners drawn where `corners` are
+    /// given (nothing where there are none).
+    fn pass_through(
+        &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         (src, bounds, dst): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
-        fx: Fx,
+        (fx, corners): (Fx, Option<&[BendVertex]>),
         area: [u32; 4],
     ) {
+        let corners = corners.map(|c| {
+            (!c.is_empty()).then(|| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("bend"),
+                    size: size_of_val(c) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&buffer, 0, bytemuck::cast_slice(c));
+                (buffer, c.len() as u32)
+            })
+        });
         queue.write_buffer(&self.params, self.next * PARAMS_STRIDE, bytemuck::bytes_of(&fx));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("effect"),
@@ -311,7 +340,14 @@ impl EffectPasses {
         rp.set_scissor_rect(x, y, w, h);
         rp.set_pipeline(pipeline);
         rp.set_bind_group(0, &group, &[(self.next * PARAMS_STRIDE) as u32]);
-        rp.draw(0..3, 0..1);
+        match &corners {
+            Some(Some((buffer, n))) => {
+                rp.set_vertex_buffer(0, buffer.slice(..));
+                rp.draw(0..*n, 0..1);
+            }
+            Some(None) => {}
+            None => rp.draw(0..3, 0..1),
+        }
         self.next += 1;
     }
 
@@ -487,11 +523,13 @@ impl EffectPasses {
         at
     }
 
-    /// Runs `effects` (pixelates and adjustments) over a symbol frame's composite in `texture`
-    /// (`view` its view) as the processor runs them over a picture within `cap` pixels a side (see
-    /// [`render::smaller_work`]): the box round what it paints read back, and when that is larger
-    /// than `cap` allows, made smaller to the processor's sizes, the effects run there and the
-    /// result mixed back in its place; else run in place (see [`EffectPasses::run`]).
+    /// Runs `effects` over a symbol frame's composite in `texture` (`view` its view) as the
+    /// processor runs them over a picture within `cap` pixels a side (see [`render::smaller_work`]
+    /// and, under a perspective or a warp, [`render::bent_work`]): the box round what it paints
+    /// read back, and when that is larger than `cap` allows (or the bend carries it past), made
+    /// smaller to the processor's sizes, the effects run there (the bend drawn from that picture
+    /// into another, that much smaller again where the processor draws it so) and the result mixed
+    /// back in its place; else run in place (see [`EffectPasses::run`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_within(
         &mut self,
@@ -507,15 +545,27 @@ impl EffectPasses {
             return Ok(());
         };
         let painted = IRect::new(x0, y0, x1, y1);
-        let Some(work) = render::smaller_work(painted, cap, IRect::from_size(size.0, size.1)) else {
+        let limit = IRect::from_size(size.0, size.1);
+        let bends = effects.iter().any(|k| matches!(k, EffectKind::Perspective(_) | EffectKind::Warp(_)));
+        let planned = if bends {
+            render::bent_work(painted, effects, cap, limit).map(|b| {
+                let (first, size, scale, placed) = (b.first, b.size, b.scale, b.placed);
+                (render::SmallerWork { painted, first, size, scale, placed }, Some(b))
+            })
+        } else {
+            render::smaller_work(painted, cap, limit).map(|w| (w, None))
+        };
+        let Some((work, bent)) = planned else {
             self.run(device, queue, encoder, (texture, view), effects, renders);
             return Ok(());
         };
         self.used = renders;
         self.room(device, effects.len() as u64 + 3);
         let (first, (w, h)) = (work.first, work.size);
+        let (bw, bh) = bent.as_ref().map_or((0, 0), |b| b.bent);
         for slot in &mut self.work {
-            *slot = Some(at_least(device, slot.take(), "effect work", (first.0.max(w), first.1.max(h)), WORK_FORMAT));
+            let room = (first.0.max(w).max(bw), first.1.max(h).max(bh));
+            *slot = Some(at_least(device, slot.take(), "effect work", room, WORK_FORMAT));
         }
         let [Some(a), Some(b)] = self.work.each_ref().map(|t| t.as_ref().map(|t| t.view.clone())) else {
             return Err("no textures to work in".into());
@@ -542,8 +592,22 @@ impl EffectPasses {
             at = 1;
         }
         at = self.worked_on(ends, encoder, effects, ((w, h), work.scale), (&views, at));
+        // the bend drawn from that picture into the other, as the processor draws it
+        let (scale, (ox, oy), (w, h)) = match &bent {
+            Some(b) => {
+                let (src, dst) = (views.get(at % 2).unwrap_or(&corners), views.get((at + 1) % 2).unwrap_or(&corners));
+                let fx = Fx { a: [w as f32, h as f32, 0.0, 0.0], size: [b.bent.0 as f32, b.bent.1 as f32, 0.0, 0.0] };
+                let tris = bend_vertices(b.tris.clone());
+                let pipeline = self.bend_into.clone();
+                let area = [0, 0, b.bent.0, b.bent.1];
+                self.pass_through(ends, encoder, &pipeline, (src, &corners, dst), (fx, Some(&tris)), area);
+                at += 1;
+                (b.bent_scale, (b.origin.x, b.origin.y), b.bent)
+            }
+            None => (work.scale, (x0 as f32, y0 as f32), (w, h)),
+        };
         let placed = work.placed;
-        let back = Fx { a: [work.scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, x0 as f32, y0 as f32] };
+        let back = Fx { a: [scale, w as f32, h as f32, 0.0], size: [0.0, 0.0, ox, oy] };
         let pipeline = self.mix_back.clone();
         let area = [placed.x0 as u32, placed.y0 as u32, placed.width(), placed.height()];
         self.pass(ends, encoder, &pipeline, (views.get(at % 2).unwrap_or(&corners), &corners, view), back, area);
@@ -697,7 +761,13 @@ impl EffectPasses {
 
 /// The pipeline laying a bend's triangles (see [`BendVertex`]) into a frame's picture, each over
 /// those laid before it.
-fn bend_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: &str) -> wgpu::RenderPipeline {
+fn bend_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: &str,
+    (vs, fs): (&str, &str),
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("bend"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -712,7 +782,7 @@ fn bend_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: 
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_bend"),
+            entry_point: Some(vs),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<BendVertex>() as u64,
@@ -725,10 +795,10 @@ fn bend_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, source: 
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_bend"),
+            entry_point: Some(fs),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format: CANVAS_FORMAT,
+                format,
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],

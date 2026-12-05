@@ -129,6 +129,13 @@ fn composite(gpu: &Gpu, p: &Project, on_gpu: bool) -> (Vec<u8>, usize) {
 
 /// As [`composite`], the effects worked on within `cap` pixels a side.
 fn composite_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usize) {
+    let (shown, carried, _) = composite_timed(gpu, p, on_gpu, cap);
+    (shown, carried)
+}
+
+/// As [`composite_at`], with how long the render took (from the renderer made to the canvas read
+/// back).
+fn composite_timed(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usize, std::time::Duration) {
     let mut p = p.clone();
     let mut pictures = SymbolPictures::of(&p.file).with_gpu(on_gpu);
     p.show_symbols(0, None, 1, &mut pictures);
@@ -168,9 +175,11 @@ fn composite_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usi
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let started = std::time::Instant::now();
     let commands = r.render(&gpu.device, &gpu.queue, &frame, &view, (w, h), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0.0; 4]);
     gpu.queue.submit([commands]);
     let shown = r.read_canvas(gpu).unwrap();
+    let took = started.elapsed();
     if on_gpu {
         // nothing of the frames carrying effects was made on the processor
         for l in d.layers.iter().filter(|l| fx.nested(l.id).is_some()) {
@@ -178,7 +187,7 @@ fn composite_at(gpu: &Gpu, p: &Project, on_gpu: bool, cap: u32) -> (Vec<u8>, usi
             assert!(l.pixels.is_undrawn(), "its frame was drawn on the processor");
         }
     }
-    (shown, carried)
+    (shown, carried, took)
 }
 
 /// The largest difference of any channel between `a` and `b`, and how many channels differ.
@@ -189,9 +198,14 @@ fn differences(a: &[u8], b: &[u8]) -> (u8, usize) {
 /// A scene showing a symbol (one picture, as it is: its composite is the picture's own bytes)
 /// under `effects`.
 fn one_picture_under(effects: impl Fn(&mut Project) -> Vec<Effect>) -> Project {
-    let mut p = Project::new("fx", 300, 220, 24);
-    let picture = pixel_layer(&mut p, painted(300, 220, 7));
-    let clip = symbol(&mut p, (300, 220), vec![picture]);
+    one_picture_sized((300, 220), effects)
+}
+
+/// As [`one_picture_under`], the scene, the symbol and its picture `w` × `h`.
+fn one_picture_sized((w, h): (u32, u32), effects: impl Fn(&mut Project) -> Vec<Effect>) -> Project {
+    let mut p = Project::new("fx", w, h, 24);
+    let picture = pixel_layer(&mut p, painted(w, h, 7));
+    let clip = symbol(&mut p, (w, h), vec![picture]);
     let mut shown = p.new_symbol_layer("Shown", clip, Vec2::ZERO);
     shown.effects = effects(&mut p);
     p.scenes[0].layers[0].drawings[0].layers = vec![shown];
@@ -259,6 +273,62 @@ fn effects_on_a_symbol_larger_than_the_working_size_stay_on_the_gpu() {
             assert!(differing * 10 <= want.len(), "{name}: {differing} channels differ");
         }
     }
+}
+
+/// At a lower quality, a perspective or a warp on a symbol layer stays carried with its frame where
+/// the bend carries what the frame paints past the working size (with the two pixels its chain
+/// keeps free): the GPU makes the painted part smaller as the processor does (or leaves it as it
+/// is where it fits), draws the bend from there into a picture as much smaller again as the
+/// processor draws it, and mixes the result back. The canvas shows the processor's picture, each
+/// channel within a level but along the bent picture's rim.
+#[test]
+fn a_perspective_and_a_warp_past_the_working_size_stay_on_the_gpu() {
+    let Some(gpu) = gpu() else { return };
+    type Chain = fn(&mut Project) -> Vec<Effect>;
+    const LEANING: [(f32, f32); 4] = [(0.05, 0.1), (-0.1, 0.02), (0.08, -0.06), (-0.03, -0.12)];
+    const SPREAD: [(f32, f32); 4] = [(-0.1, -0.08), (0.12, 0.05), (-0.05, 0.1), (0.07, 0.09)];
+    let chains: [(&str, Chain); 4] = [
+        ("perspective", |p| vec![perspective(p, LEANING)]),
+        ("perspective past the box", |p| vec![perspective(p, SPREAD)]),
+        ("warp", |p| vec![warp(p, 0.08, false)]),
+        ("pixelate then warp", |p| vec![pixelate(p, 9, (0.5, 0.5)), warp(p, 0.08, false)]),
+    ];
+    // made smaller first; and as it is, drawn smaller by the bend alone
+    let b = painted(300, 220, 7).content_bounds();
+    for cap in [160, b.width().max(b.height()) + 4] {
+        let plain = composite_at(&gpu, &one_picture_under(|_| Vec::new()), false, cap).0;
+        for (name, chain) in chains {
+            let name = format!("{name} within {cap}");
+            let p = one_picture_under(chain);
+            let (want, none) = composite_at(&gpu, &p, false, cap);
+            let (got, carried) = composite_at(&gpu, &p, true, cap);
+            assert_eq!((none, carried), (0, 1), "{name}");
+            assert_ne!(want, plain, "{name}: the effects change the picture");
+            let (_, differing, far) = compared(&name, &got, &want);
+            assert!(far <= 40, "{name}: {far} channels differ by more than a level");
+            assert!(differing * 20 <= want.len(), "{name}: {differing} channels differ");
+        }
+    }
+}
+
+/// A perspective on a symbol larger than the working size of the Medium quality, carried at
+/// Medium (worked on smaller) and at High (where it fits): Medium takes no longer than High, with
+/// a quarter and 10 ms to spare (the box round what is painted is read back first).
+#[test]
+fn a_perspective_past_the_working_size_is_no_slower_than_within_it() {
+    let Some(gpu) = gpu() else { return };
+    let p = one_picture_sized((1500, 1100), |p| {
+        vec![perspective(p, [(0.05, 0.1), (-0.1, 0.02), (0.08, -0.06), (0.0, 0.0)])]
+    });
+    let timed = |cap: u32| {
+        let runs: Vec<_> = (0..3).map(|_| composite_timed(&gpu, &p, true, cap)).collect();
+        assert!(runs.iter().all(|r| r.1 == 1), "carried within {cap}");
+        runs.iter().map(|r| r.2.as_secs_f64() * 1000.0).fold(f64::INFINITY, f64::min)
+    };
+    let (medium, high) = (timed(render::cap(1)), timed(render::cap(2)));
+    let bound = high * 1.25 + 10.0;
+    eprintln!("a perspective over 1500 x 1100: Medium {medium:.1} ms, High {high:.1} ms (bound {bound:.1} ms)");
+    assert!(medium <= bound, "Medium {medium:.1} ms, High {high:.1} ms");
 }
 
 /// A perspective or a warp on a symbol layer is carried with its frame and drawn on the GPU through

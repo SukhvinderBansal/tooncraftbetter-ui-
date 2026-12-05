@@ -3073,10 +3073,11 @@ mod tests {
         // hidden: nothing carried
         fx.set_aside();
         assert!(fx.nested(id).is_none() && fx.get(id).is_none());
-        // a working size the frame (a tile's box) doesn't fit: made on the processor
+        // a working size the frame (a tile's box) doesn't fit: carried still, worked on within it
         let mut small = EffectCache::default();
         small.update(&gpu.scenes[0], 1, 64, &p.file);
-        assert!(small.nested(id).is_none() && small.get(id).is_some_and(|r| !r.is_undrawn()));
+        assert_eq!(small.nested(id).and_then(|n| n.smaller), Some(64));
+        assert!(small.get(id).is_some_and(|r| r.is_undrawn()));
         // an effect the GPU doesn't run among them: made on the processor
         let mut blurred = gpu.clone();
         let mut blur = crate::effects::Effect::new(blurred.new_id(), crate::effects::GAUSSIAN_BLUR);
@@ -3118,8 +3119,7 @@ mod tests {
         let mut fx = EffectCache::default();
         fx.update(&among.scenes[0], 1, cap, &p.file);
         assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
-        // a pixelate after the perspective works over the box it drew into; and a perspective
-        // carrying the picture past the working size is drawn smaller there: the processor's
+        // a pixelate after the perspective works over the box it drew into: the processor's
         let mut after = bent.clone();
         let mut cells = crate::effects::Effect::new(after.new_id(), crate::effects::PIXELATE);
         cells.kind = crate::effects::EffectKind::Pixelate { cell_size: 4, pivot: Vec2::new(0.5, 0.5) };
@@ -3127,9 +3127,17 @@ mod tests {
         let mut fx = EffectCache::default();
         fx.update(&after.scenes[0], 1, cap, &p.file);
         assert!(fx.nested(id).is_none() && fx.get(id).is_some_and(|r| !r.is_undrawn()));
-        let mut tight = EffectCache::default();
-        tight.update(&bent.scenes[0], 1, a.width().max(a.height()) + 4, &p.file);
-        assert!(tight.nested(id).is_none() && tight.get(id).is_some_and(|r| !r.is_undrawn()));
+        // a perspective carrying the picture past the working size: carried too, drawn smaller
+        // there as the processor draws it, the frame reaching a little further (where the
+        // picture mixed back may land) within its canvas
+        let (mut tight, within) = (EffectCache::default(), a.width().max(a.height()) + 4);
+        tight.update(&bent.scenes[0], 1, within, &p.file);
+        let smaller = tight.nested(id).cloned().unwrap();
+        assert_eq!((smaller.smaller, smaller.effects.clone()), (Some(within), vec![leaning.kind.clone()]));
+        assert_eq!(smaller.area.intersect(carried.area), carried.area);
+        assert_eq!(smaller.area.intersect(all), smaller.area);
+        assert_ne!(smaller.key, carried.key);
+        assert!(tight.get(id).unwrap().is_undrawn());
     }
 
     /// Frames drawn ahead taken in within their budget (half the processor's): past it those

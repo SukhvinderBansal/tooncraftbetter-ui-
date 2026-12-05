@@ -209,10 +209,40 @@ fn fs_bend(i: Bent) -> @location(0) vec4<f32> {
     let size = painted.zw - painted.xy;
     let shows = vec3<f32>((i.at.xy - painted.xy) / size, 1.0);
     let taken = vec2<f32>(dot(i.across, shows), dot(i.down, shows)) * size - vec2<f32>(0.5);
+    let v = mixed(taken, vec2<i32>(painted.xy), vec2<i32>(painted.zw) - vec2<i32>(1, 1));
+    if (v.a <= 0.0) {
+        discard;
+    }
+    return to_bytes(v);
+}
+
+// a bend's triangles drawn from a working picture a.xy big into another size.xy big, their
+// corners and maps in those pictures' pixels (see `fs_bend`); left as they come out
+@vertex
+fn vs_bend_into(c: BendCorner) -> Bent {
+    var o: Bent;
+    o.across = c.across;
+    o.down = c.down;
+    o.at = vec4<f32>(c.to.x / fx.size.x * 2.0 - 1.0, 1.0 - c.to.y / fx.size.y * 2.0, 0.0, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_bend_into(i: Bent) -> @location(0) vec4<f32> {
+    let shows = vec3<f32>(i.at.xy, 1.0);
+    let taken = vec2<f32>(dot(i.across, shows), dot(i.down, shows)) - vec2<f32>(0.5);
+    let v = mixed(taken, vec2<i32>(0, 0), vec2<i32>(fx.a.xy) - vec2<i32>(1, 1));
+    if (v.a <= 0.0) {
+        discard;
+    }
+    return v;
+}
+
+// the picture at `taken` (pixels, less a half), mixed from the four pixels round there within
+// `lo` to `hi` (past them, the edge pixels)
+fn mixed(taken: vec2<f32>, lo: vec2<i32>, hi: vec2<i32>) -> vec4<f32> {
     let whole = floor(taken);
     let t = taken - whole;
-    let lo = vec2<i32>(painted.xy);
-    let hi = vec2<i32>(painted.zw) - vec2<i32>(1, 1);
     let q0 = clamp(lo + vec2<i32>(whole), lo, hi);
     let q1 = clamp(lo + vec2<i32>(whole) + vec2<i32>(1, 1), lo, hi);
     let a = textureLoad(src, q0, 0);
@@ -221,11 +251,7 @@ fn fs_bend(i: Bent) -> @location(0) vec4<f32> {
     let d = textureLoad(src, q1, 0);
     let top = a + (b - a) * t.x;
     let bottom = c + (d - c) * t.x;
-    let v = top + (bottom - top) * t.y;
-    if (v.a <= 0.0) {
-        discard;
-    }
-    return to_bytes(v);
+    return top + (bottom - top) * t.y;
 }
 
 // A group's picture worked on at full size (drawn that large in bytes): its sums are kept as

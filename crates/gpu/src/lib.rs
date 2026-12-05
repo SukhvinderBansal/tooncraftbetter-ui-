@@ -87,7 +87,7 @@ pub const LAYER_BUDGET: u64 = 1 << 30;
 pub const UNSHOWN_BUDGET: u64 = 256 << 20;
 
 /// The least and the most of [`layer_budget_for`].
-pub const LAYER_BUDGET_LEAST: u64 = 512 << 20;
+pub const LAYER_BUDGET_LEAST: u64 = 256 << 20;
 pub const LAYER_BUDGET_MOST: u64 = 2 << 30;
 
 /// The most bytes of layer textures kept on a device of `total` bytes of memory (its GPU shares
@@ -119,7 +119,68 @@ pub fn nested_budget_for(total: Option<u64>) -> u64 {
 /// The most bytes the composite (with its smaller copies), the groups' scratch textures, the copy
 /// under a blend mode and the picture kept under the item changing take together: the composite
 /// reaches no further past the page than they fit (the page always whole, as the device allows).
+/// The most of [`composite_budget_for`], and the budget where the device's memory isn't known.
 pub const COMPOSITE_BUDGET: u64 = 768 << 20;
+
+/// The least of [`composite_budget_for`], and the least a device short of memory halves it to.
+pub const COMPOSITE_BUDGET_LEAST: u64 = 128 << 20;
+
+/// The composite's budget (see [`COMPOSITE_BUDGET`]) on a device of `total` bytes of memory (its
+/// GPU shares it): a twelfth of it, between [`COMPOSITE_BUDGET_LEAST`] and [`COMPOSITE_BUDGET`].
+pub fn composite_budget_for(total: Option<u64>) -> u64 {
+    total.map_or(COMPOSITE_BUDGET, |t| (t / 12).clamp(COMPOSITE_BUDGET_LEAST, COMPOSITE_BUDGET))
+}
+
+/// Free memory under which a device counts as short of it (or a sixth of its memory, if more):
+/// see [`budgets_for`].
+pub const SHORT_OF_MEMORY: u64 = 512 << 20;
+
+/// Whether a device of `total` bytes of memory with `available` free is short of it (see
+/// [`SHORT_OF_MEMORY`]); never where what is free isn't known.
+pub fn short_of_memory(total: Option<u64>, available: Option<u64>) -> bool {
+    let line = total.map_or(SHORT_OF_MEMORY, |t| (t / 6).max(SHORT_OF_MEMORY));
+    available.is_some_and(|free| free < line)
+}
+
+/// The least a device short of memory halves the layer budget to.
+pub const LAYER_BUDGET_SHORT_LEAST: u64 = 128 << 20;
+
+/// The renderer's budgets (see [`Renderer::set_budgets`]), bytes of GPU memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budgets {
+    /// The layers' textures a frame lays at once ([`layer_budget_for`]).
+    pub layers: u64,
+    /// All the layers' textures, those of pictures the last frame didn't show among them, while
+    /// they take less ([`UNSHOWN_BUDGET`] at most).
+    pub unshown: u64,
+    /// The symbol frames' composites kept beyond those a render lays ([`nested_budget_for`]).
+    pub nested: u64,
+    /// The composite's own textures ([`composite_budget_for`]).
+    pub composite: u64,
+}
+
+/// The renderer's budgets on a device of `total` bytes of memory with `available` free (each as
+/// far as the system says): the layers' textures a sixth of it, those kept unshown a quarter of
+/// that, the composite a twelfth (see each). A device short of memory ([`short_of_memory`]) keeps
+/// nothing only to draw quicker, and its layers and composite get half.
+pub fn budgets_for(total: Option<u64>, available: Option<u64>) -> Budgets {
+    let layers = layer_budget_for(total);
+    let budgets = Budgets {
+        layers,
+        unshown: UNSHOWN_BUDGET.min(layers / 4),
+        nested: nested_budget_for(total),
+        composite: composite_budget_for(total),
+    };
+    if !short_of_memory(total, available) {
+        return budgets;
+    }
+    Budgets {
+        layers: (layers / 2).max(LAYER_BUDGET_SHORT_LEAST).min(layers),
+        unshown: 0,
+        nested: 0,
+        composite: (budgets.composite / 2).max(COMPOSITE_BUDGET_LEAST).min(budgets.composite),
+    }
+}
 
 /// A layer's texture covers its painted tiles and this many more each way (within its picture),
 /// so that a picture growing a little keeps its texture.
@@ -150,6 +211,14 @@ impl Gpu {
     /// A device with no window (tests, exports).
     pub fn headless() -> Result<Gpu, String> {
         Gpu::create(wgpu::Instance::default(), None)
+    }
+
+    /// A device with no window on `backends` alone (tests: OpenGL ES alone, as a device without
+    /// Vulkan has it).
+    pub fn headless_on(backends: wgpu::Backends) -> Result<Gpu, String> {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        Gpu::create(wgpu::Instance::new(desc), None)
     }
 
     /// Loses the device as its driver's loss leaves it for wgpu, for tests of what follows: every
@@ -899,6 +968,13 @@ pub struct TextureBytes {
     pub nested: u64,
 }
 
+impl TextureBytes {
+    /// All of them.
+    pub fn total(&self) -> u64 {
+        self.layers + self.composite + self.nested
+    }
+}
+
 /// A texture the size of the canvas's, to lay a group or its mask in, or a copy of a target under a
 /// blend mode.
 struct Scratch {
@@ -1175,16 +1251,16 @@ fn items_blend(items: &[FrameItem<'_>]) -> bool {
     })
 }
 
-/// The longest side the composite may take within [`COMPOSITE_BUDGET`]: it and its smaller copies
+/// The longest side the composite may take within `budget` (see [`COMPOSITE_BUDGET`]): it and its smaller copies
 /// (a third more), two scratch textures a level of groups, the copy under a blend mode and (laid in
 /// turns) the picture under the item changing are each its size. Never less than the page, never
 /// more than `device_max`.
-fn composite_side(frame: &Frame<'_>, device_max: u32, in_turns: bool) -> u32 {
+fn composite_side(frame: &Frame<'_>, device_max: u32, in_turns: bool, budget: u64) -> u32 {
     let textures = 4.0 / 3.0
         + 2.0 * items_depth(&frame.layers) as f64
         + f64::from(u8::from(items_blend(&frame.layers)))
         + f64::from(u8::from(in_turns));
-    let side = (COMPOSITE_BUDGET as f64 / 4.0 / textures).sqrt() as u32;
+    let side = (budget as f64 / 4.0 / textures).sqrt() as u32;
     side.max(frame.canvas.0).max(frame.canvas.1).min(device_max).max(1)
 }
 
@@ -1367,6 +1443,10 @@ pub struct Renderer {
     /// The most bytes of symbol frames' composites kept beyond those still to be laid (see
     /// [`NESTED_BUDGET`]).
     nested_budget: u64,
+    /// The most bytes all the layers' textures take while some are of pictures the last render
+    /// didn't draw (see [`UNSHOWN_BUDGET`]), and the composite's own (see [`COMPOSITE_BUDGET`]).
+    unshown_budget: u64,
+    composite_budget: u64,
     /// The picture of the items under the one changing (laid in turns), and the items' numbers
     /// as last composited.
     below: Option<Below>,
@@ -1658,6 +1738,8 @@ impl Renderer {
             peak: 0,
             nested_peak: 0,
             nested_budget: NESTED_BUDGET,
+            unshown_budget: UNSHOWN_BUDGET,
+            composite_budget: COMPOSITE_BUDGET,
             below: None,
             last_sigs: Vec::new(),
             turns: 0,
@@ -1685,9 +1767,36 @@ impl Renderer {
         self.nested_budget = bytes;
     }
 
+    /// Its budgets from now on (see [`budgets_for`]): past them the next render lets go of what
+    /// it can.
+    pub fn set_budgets(&mut self, b: Budgets) {
+        self.set_layer_budget(b.layers);
+        self.nested_budget = b.nested;
+        self.unshown_budget = b.unshown;
+        self.composite_budget = b.composite.max(1);
+    }
+
     /// The most bytes of layer textures it keeps.
     pub fn layer_budget(&self) -> u64 {
         self.budget
+    }
+
+    /// Lets go of all it keeps only to draw quicker (the system short of memory): the textures of
+    /// pictures and symbol frames the last render didn't draw, the passes' and effects' shared
+    /// textures and the picture kept under the item changing. The composite on the canvas stays;
+    /// the next render that lays it again makes what it needs anew. The bytes let go of.
+    pub fn trim(&mut self) -> u64 {
+        let before = self.texture_bytes().total();
+        let renders = self.renders;
+        self.layers.retain(|_, t| t.used >= renders);
+        self.nested.retain(|_, t| t.used >= renders);
+        self.pass = PassTextures::default();
+        self.nested_pass = PassTextures::default();
+        self.effects.let_go();
+        // (laid in turns, the next change lays them all again, the picture under it made anew)
+        self.below = None;
+        self.last_sigs.clear();
+        before.saturating_sub(self.texture_bytes().total())
     }
 
     /// The bytes of GPU memory its textures take now.
@@ -1751,7 +1860,7 @@ impl Renderer {
             leaves.iter().map(|l| (l.id, self.placement(l.id, l.pixels))).collect();
         let shown: u64 = placements.values().map(Placement::bytes).sum();
         let in_turns = shown > self.budget;
-        let max_side = composite_side(frame, device.limits().max_texture_dimension_2d, in_turns);
+        let max_side = composite_side(frame, device.limits().max_texture_dimension_2d, in_turns, self.composite_budget);
         let page = (frame.canvas.0.clamp(1, max_side), frame.canvas.1.clamp(1, max_side));
         let need = composite_area(frame, view, target_size, max_side);
         let roomy = composite_area(frame, widened(view, target_size, AREA_ROOM), target_size, max_side);
@@ -2272,7 +2381,7 @@ impl Renderer {
     /// render's).
     fn evict(&mut self, keep: &HashSet<u64>) {
         let mut total: u64 = self.layers.values().map(|t| t.placement.bytes()).sum();
-        while total > UNSHOWN_BUDGET.min(self.budget) {
+        while total > self.unshown_budget.min(self.budget) {
             let oldest = self.layers.iter().filter(|(_, t)| t.used < self.renders).min_by_key(|(_, t)| t.used);
             let Some((&id, t)) = oldest else { break };
             total -= t.placement.bytes();
@@ -3416,7 +3525,42 @@ mod tests {
         assert_eq!(layer_budget_for(None), LAYER_BUDGET);
         assert_eq!(layer_budget_for(Some(12 * gb)), LAYER_BUDGET_MOST);
         assert_eq!(layer_budget_for(Some(6 * gb)), gb);
-        assert_eq!(layer_budget_for(Some(2 * gb)), LAYER_BUDGET_LEAST);
+        assert_eq!(layer_budget_for(Some(gb)), LAYER_BUDGET_LEAST);
+    }
+
+    /// The budgets on the 2765 MB tablet whose GPU device was lost at 343 MB free with 620 MB of
+    /// GPU memory taken (the composite 323 MB of it): a twelfth of its memory for the composite
+    /// in place of 768 MB, and short of memory half that and of the layers', nothing kept unshown.
+    #[test]
+    fn a_small_device_s_budgets_are_shares_of_its_memory_and_halve_when_it_is_short() {
+        let mb = 1u64 << 20;
+        let total = Some(2765 * mb);
+        let roomy = budgets_for(total, Some(1152 * mb));
+        assert_eq!(roomy.layers / mb, 460);
+        assert_eq!(roomy.unshown / mb, 115);
+        assert_eq!(roomy.nested / mb, 57);
+        assert_eq!(roomy.composite / mb, 230);
+        assert!(!short_of_memory(total, Some(1152 * mb)));
+        assert!(short_of_memory(total, Some(343 * mb)));
+        let short = budgets_for(total, Some(343 * mb));
+        assert_eq!(
+            short,
+            Budgets { layers: roomy.layers / 2, unshown: 0, nested: 0, composite: COMPOSITE_BUDGET_LEAST }
+        );
+        assert_eq!(short.layers / mb, 230);
+        // all of them together: 1337 MB before, at most 750 MB now and 360 MB short of memory
+        let sum = |b: Budgets| (b.layers + b.nested + b.composite) / mb;
+        assert_eq!(512 + 57 + 768, 1337);
+        assert!(sum(roomy) <= 750, "{}", sum(roomy));
+        assert!(sum(short) <= 360, "{}", sum(short));
+        // a large device or one whose memory isn't known keeps the budgets as they were; what is
+        // free unknown is never short
+        assert_eq!(budgets_for(None, None).composite, COMPOSITE_BUDGET);
+        assert_eq!(budgets_for(Some(16 << 30), Some(8 << 30)).composite, COMPOSITE_BUDGET);
+        assert!(!short_of_memory(total, None));
+        // short, the halves never under their least (nor over the budgets they halve)
+        let tiny = budgets_for(Some(512 * mb), Some(64 * mb));
+        assert_eq!((tiny.layers, tiny.composite), (LAYER_BUDGET_LEAST / 2, COMPOSITE_BUDGET_LEAST));
     }
 
     #[test]
@@ -3473,14 +3617,14 @@ mod tests {
         let ink = Raster::new(4096, 4096);
         let f = frame((4096, 4096), &[(&ink, UNMOVED)]);
         // the composite, its smaller copies and the kept picture: 768 MB / 4 / (4/3 + 1), squared
-        let side = composite_side(&f, 16384, true);
+        let side = composite_side(&f, 16384, true, COMPOSITE_BUDGET);
         assert_eq!(side, ((COMPOSITE_BUDGET as f64 / 4.0 / (4.0 / 3.0 + 1.0)).sqrt()) as u32);
         assert!(side > 4096 && side < 12288, "{side}");
         // a small page reaches no further than the device allows; a page bigger than the budget is whole
         let small = frame((512, 512), &[(&ink, UNMOVED)]);
-        assert_eq!(composite_side(&small, 4096, false), 4096);
+        assert_eq!(composite_side(&small, 4096, false, COMPOSITE_BUDGET), 4096);
         let huge = Frame { canvas: (16384, 16384), ..frame((4096, 4096), &[(&ink, UNMOVED)]) };
-        assert_eq!(composite_side(&huge, 16384, true), 16384);
+        assert_eq!(composite_side(&huge, 16384, true, COMPOSITE_BUDGET), 16384);
     }
 
     #[test]

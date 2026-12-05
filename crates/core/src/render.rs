@@ -7,7 +7,11 @@
 //! and then less and less often while that fails ([`tooncraft_gpu::remake_after`]); devices lost
 //! again and again before their first frame are made less and less often too, and after a few
 //! with OpenGL ES ([`tooncraft_gpu::remake_after_losses`]). Nothing of the project is lost with
-//! it: the pictures live on the CPU and the new renderer sends them all again.
+//! it: the pictures live on the CPU and the new renderer sends them all again. A device that can't
+//! be made one way is made the other (see `canvas_trouble`); when neither works, the user is told.
+//!
+//! The renderer keeps within budgets made from the device's memory and what is free of it, and
+//! lets go of what it keeps only to draw quicker each time the system says it is short of memory.
 //!
 //! The thread draws only while its turn at the window is the current one (see `render_turns`): a
 //! window let go of while a slow frame is made is drawn into no more, and the thread ends as soon
@@ -57,6 +61,9 @@ enum Ended {
     Stopped,
     /// The device was lost (after it drew a frame or not): make another.
     Lost { drew: bool },
+    /// The device can't draw (see `canvas_trouble::never_draws`), for this reason: the other way
+    /// is tried, as when none could be made.
+    Unusable(String),
 }
 
 pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
@@ -67,13 +74,14 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     let mut unseen = 0u32;
     let mut gl = false;
     loop {
-        let device = match Device::make(&window, turn, gl) {
-            Ok(d) => d,
+        let device = match crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, turn, gl)) {
+            Ok((d, with_gl)) => {
+                gl = with_gl;
+                d
+            }
             Err(e) => {
-                if gl {
-                    log::warn!("no GPU device with OpenGL ES ({e}): the GPU's other ways tried again");
-                    gl = false;
-                }
+                // (told to the user after a few tries in a row: see canvas_trouble)
+                shared.state.lock().canvas_watch.failed();
                 failed += 1;
                 let wait = tooncraft_gpu::remake_after(failed);
                 // (the first tries, then about once a minute)
@@ -109,6 +117,25 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
         tooncraft_gpu::let_go_of_device_and_surface(gpu, surface);
         match ended {
             Ended::Stopped => break,
+            Ended::Unusable(why) => {
+                {
+                    let mut st = shared.state.lock();
+                    st.canvas_watch.failed();
+                    // the next device's first frame draws whatever shows
+                    st.drawn = 0;
+                }
+                failed += 1;
+                let wait = tooncraft_gpu::remake_after(failed);
+                log::error!(
+                    "the GPU device made {} draws nothing ({why}): made the other way next, in {} ms",
+                    if gl { "with OpenGL ES" } else { "the usual way" },
+                    wait.as_millis()
+                );
+                gl = !gl;
+                if stopped_within(&shared, wait, turn) {
+                    break;
+                }
+            }
             Ended::Lost { drew } => {
                 losses += 1;
                 unseen = if drew { 0 } else { unseen + 1 };
@@ -151,17 +178,25 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut reconfigure = true;
     let mut drew = false;
+    // the system's word that it is short of memory, as last acted on
+    let mut trims = shared.state.lock().gpu_trims;
+    // tries at the first frame the window's surface refused (see canvas_trouble::never_draws)
+    let mut refused = 0u32;
     loop {
         if gpu.watch.is_lost() {
             return Ended::Lost { drew };
         }
-        let (size, total) = {
+        if crate::canvas_trouble::never_draws(drew, refused, 0) {
+            return Ended::Unusable(format!("its surface refused {refused} times before a first frame"));
+        }
+        let (size, budgets, trim) = {
             let mut st = shared.state.lock();
             // (pointer moves waiting to be taken in: a frame takes them)
             while !turn_over(&st, turn)
                 && !st.reconfigure
                 && !reconfigure
                 && st.drawn == st.editor.revision()
+                && st.gpu_trims == trims
                 && !crate::moves_waiting(shared)
             {
                 // pictures being unpacked: drawn again as they come (a clear one in each's place
@@ -199,7 +234,8 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
                 return Ended::Stopped;
             }
             reconfigure |= std::mem::replace(&mut st.reconfigure, false);
-            (st.window_size, st.memory.gpu_total())
+            let trim = std::mem::replace(&mut trims, st.gpu_trims) != st.gpu_trims;
+            (st.window_size, st.memory.gpu_budgets(), trim)
         };
         if gpu.watch.is_lost() {
             return Ended::Lost { drew };
@@ -215,13 +251,22 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             }
         }
         let (Some(c), Some(r)) = (config.as_ref(), renderer.as_mut()) else {
+            refused += 1;
             std::thread::sleep(Duration::from_millis(16));
             continue;
         };
-        // the GPU shares the device's memory: its pictures' textures and its symbol frames'
-        // composites within shares of it (as the device's memory is told now)
-        r.set_layer_budget(tooncraft_gpu::layer_budget_for(total));
-        r.set_nested_budget(tooncraft_gpu::nested_budget_for(total));
+        // the GPU shares the device's memory: its pictures' textures, its symbol frames' composites
+        // and the composite's own within shares of it (as the device's memory and what is free of
+        // it are told now); short of memory, what it keeps only to draw quicker let go of
+        r.set_budgets(budgets);
+        if trim {
+            let freed = r.trim();
+            log::warn!(
+                "the system is short of memory: {} MB of the GPU's textures let go of, {} MB kept",
+                freed >> 20,
+                r.texture_bytes().total() >> 20
+            );
+        }
         let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) => f,
             wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
@@ -235,11 +280,13 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
                 let said = crate::applog::surface_said(&got);
                 crate::applog::surface_trouble(&format!("{said} at {}\u{d7}{}: set up again", c.width, c.height));
                 reconfigure = true;
+                refused += 1;
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
             got @ wgpu::CurrentSurfaceTexture::Timeout => {
                 crate::applog::surface_trouble(&format!("{}: tried again", crate::applog::surface_said(&got)));
+                refused += 1;
                 std::thread::sleep(Duration::from_millis(4));
                 continue;
             }
@@ -264,8 +311,10 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             continue;
         };
         let started = Instant::now();
+        let errors = gpu.watch.errors();
         let commands = crate::paint(&gathered, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
         gpu.queue.submit([commands]);
+        let errors = gpu.watch.errors().saturating_sub(errors);
         // (lost as the frame was sent: its image let go of, never presented, which a lost device
         // refuses keeping the image held; the loop's top makes another device)
         if gpu.watch.is_lost() {
@@ -283,7 +332,11 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
         shared.frame_took(&gathered, started.elapsed());
         shared.gpu_memory_look(r, &gpu.device);
         if !drew {
+            if crate::canvas_trouble::never_draws(drew, refused, errors) {
+                return Ended::Unusable(format!("{errors} error(s) as its first frame was made"));
+            }
             drew = true;
+            shared.state.lock().canvas_watch.made();
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
         }
     }

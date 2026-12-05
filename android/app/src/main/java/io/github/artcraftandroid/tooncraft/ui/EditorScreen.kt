@@ -209,7 +209,7 @@ fun EditorScreen(vm: CanvasViewModel) {
     var helpOpen by remember { mutableStateOf(false) }
 
     // what shows open, told to the log (the core tells what changed); nothing once the editor goes
-    LaunchedEffect(popover, layersOpen, propertiesOpen, helpOpen, vm.settingsTab, vm.exporting, vm.clipLibrary, vm.helpPage, vm.helpAsking, vm.saveTrouble, fullscreen) {
+    LaunchedEffect(popover, layersOpen, propertiesOpen, helpOpen, vm.settingsTab, vm.exporting, vm.clipLibrary, vm.helpPage, vm.helpAsking, vm.saveTrouble, vm.canvasTrouble, fullscreen) {
         s.interfaceShown(listOfNotNull(
             popover?.name,
             "layers panel".takeIf { layersOpen },
@@ -221,12 +221,14 @@ fun EditorScreen(vm: CanvasViewModel) {
             vm.helpPage?.let { "help page $it" },
             "review question".takeIf { vm.helpAsking },
             "save trouble alert".takeIf { vm.saveTrouble != null },
+            "canvas trouble alert".takeIf { vm.canvasTrouble != null },
             "full screen".takeIf { fullscreen },
         ))
     }
     DisposableEffect(s) { onDispose { s.interfaceShown(emptyList()) } }
     LaunchedEffect(version) {
         s.takeNotice()?.let { notice = it to ((notice?.second ?: 0) + 1) }
+        vm.lookForCanvasTrouble()
     }
 
     // a Liquify stroke goes on while the pen rests, and the canvas glides after a two-finger
@@ -539,6 +541,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         HelpPages(vm, w, h)
         // a save that failed, told once
         vm.saveTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.saveTrouble = null } }
+        // no GPU device for the canvas, either way, told once
+        vm.canvasTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.canvasTrouble = null } }
         // Share Log (the Help card's) couldn't make the log ready
         vm.logTrouble?.let { m -> Alert(w, h, "Share Log", m, listOf("OK" to false)) { vm.logTrouble = null } }
         // the quick guide, the first time the editor comes on (and its others when due)

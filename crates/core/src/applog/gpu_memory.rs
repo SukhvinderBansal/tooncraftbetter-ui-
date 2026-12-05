@@ -22,6 +22,8 @@ pub(crate) struct GpuMemory {
     pub(crate) budget: u64,
     /// The composite with its smaller copies and scratch textures.
     pub(crate) composite: u64,
+    /// The symbol frames' composites kept, their passes' textures and the effects'.
+    pub(crate) nested: u64,
     /// All the memory the GPU's allocator has given out and set aside, where it tells.
     pub(crate) allocated: Option<u64>,
     pub(crate) reserved: Option<u64>,
@@ -36,6 +38,7 @@ impl GpuMemory {
             layers: bytes.layers,
             budget: renderer.layer_budget(),
             composite: bytes.composite,
+            nested: bytes.nested,
             allocated: report.as_ref().map(|r| r.total_allocated_bytes),
             reserved: report.as_ref().map(|r| r.total_reserved_bytes),
         }
@@ -43,19 +46,20 @@ impl GpuMemory {
 
     /// What it comes to: all the allocator gave out where it tells, else the textures counted.
     fn total(&self) -> u64 {
-        self.allocated.unwrap_or(self.layers.saturating_add(self.composite))
+        self.allocated.unwrap_or(self.layers.saturating_add(self.composite).saturating_add(self.nested))
     }
 }
 
 /// The line telling `m`: `GPU memory: the layers' textures 412 MB of their 1024 MB budget, the
-/// composite 64 MB; 530 MB taken of 768 MB set aside`.
+/// composite 64 MB, the symbol frames' and effects' 20 MB; 530 MB taken of 768 MB set aside`.
 pub(crate) fn gpu_memory_line(m: &GpuMemory) -> String {
     let mb = |b: u64| b >> 20;
     let mut line = format!(
-        "the layers' textures {} MB of their {} MB budget, the composite {} MB",
+        "the layers' textures {} MB of their {} MB budget, the composite {} MB, the symbol frames' and effects' {} MB",
         mb(m.layers),
         mb(m.budget),
-        mb(m.composite)
+        mb(m.composite),
+        mb(m.nested)
     );
     match (m.allocated, m.reserved) {
         (Some(a), Some(r)) => line.push_str(&format!("; {} MB taken of {} MB set aside", mb(a), mb(r))),
@@ -99,6 +103,7 @@ mod tests {
             layers: layers_mb << 20,
             budget: 1024 << 20,
             composite: 64 << 20,
+            nested: 20 << 20,
             allocated: allocated_mb.map(|a| a << 20),
             reserved: allocated_mb.map(|a| (a + 238) << 20),
         }
@@ -127,11 +132,13 @@ mod tests {
         assert_eq!(lines.len(), 20, "{lines:#?}");
         assert_eq!(
             lines[0],
-            "the layers' textures 100 MB of their 1024 MB budget, the composite 64 MB; 200 MB taken of 438 MB set aside"
+            "the layers' textures 100 MB of their 1024 MB budget, the composite 64 MB, the symbol frames' and effects' \
+             20 MB; 200 MB taken of 438 MB set aside"
         );
         assert_eq!(
             gpu_memory_line(&held(5, None)),
-            "the layers' textures 5 MB of their 1024 MB budget, the composite 64 MB; the GPU tells nothing more"
+            "the layers' textures 5 MB of their 1024 MB budget, the composite 64 MB, the symbol frames' and effects' 20 MB; \
+             the GPU tells nothing more"
         );
     }
 }

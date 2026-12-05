@@ -166,7 +166,7 @@ pub use fonts_api::{
     sample_font, system_font_folders, typeface_label, typeface_looks,
 };
 pub use gesture_api::pipette_looks;
-pub use grid_api::{GridLooks, fit_picture, grid_looks};
+pub use grid_api::{GridLooks, drawing_cell_strip, fit_picture, grid_looks};
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{
     EasingAction, EasingLooks, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_looks,

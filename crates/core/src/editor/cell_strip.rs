@@ -84,15 +84,23 @@ pub fn strip(clip: &Clip, g: usize, frame_width: f32) -> Vec<StripPicture> {
 }
 
 /// The pictures along the cell of drawing `id` on row `row` of `clip`, its frames `frame_width`
-/// wide. An empty drawing keeps the first place alone: the paper still shows under its first
-/// frame, with nothing on it.
+/// wide (see [`drawing_strip_of`]).
 pub fn drawing_strip(clip: &Clip, row: usize, id: Id, frame_width: f32) -> Vec<StripPicture> {
     let Some(d) = clip.layers.get(row).and_then(|r| r.drawings.get(r.drawing_index(id)?)) else { return Vec::new() };
-    let shown = if d.is_clear() { 1 } else { usize::MAX };
-    places(d.length, frame_width, true)
+    drawing_strip_of(d.length, frame_width, d.is_clear(), tooncraft_engine::thumbnail::held_from(d))
+}
+
+/// The pictures along the cell of a drawing `length` frames long, its frames `frame_width` wide,
+/// from what the timeline tells of it (see [`crate::CellInfo`]): whether it is `clear` and the
+/// frame its pictures hold from (`held_from`, its last key). An empty drawing keeps the first place
+/// alone: the paper still shows under its first frame, with nothing on it. Nothing of the session
+/// is asked, so the timeline lays its cells without waiting for it.
+pub fn drawing_strip_of(length: u32, frame_width: f32, clear: bool, held_from: u32) -> Vec<StripPicture> {
+    let shown = if clear { 1 } else { usize::MAX };
+    places(length, frame_width, true)
         .into_iter()
         .take(shown)
-        .map(|(x, width, k)| StripPicture { x, width, frame: tooncraft_engine::thumbnail::picture_frame(d, k) })
+        .map(|(x, width, k)| StripPicture { x, width, frame: k.min(held_from) })
         .collect()
 }
 

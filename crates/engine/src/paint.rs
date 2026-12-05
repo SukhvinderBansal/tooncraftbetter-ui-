@@ -69,6 +69,8 @@ pub(crate) struct Look {
     grain_blend: BlendMode,
     /// A grain over the whole stroke bites this deep.
     depth: f32,
+    /// The brush's spacing (a share of its size), which sets how many stamps a wet mix lays a pass.
+    spacing: f32,
 }
 
 impl Look {
@@ -92,7 +94,13 @@ impl Look {
             contrast: b.grain_contrast.clamp(-1.0, 1.0),
             grain_blend: b.grain_blend_mode,
             depth: b.grain_depth.clamp(0.0, 1.0),
+            spacing: b.spacing,
         }
+    }
+
+    /// The brush's spacing, a share of its size.
+    pub(crate) fn spacing(&self) -> f32 {
+        self.spacing
     }
 
     /// The same look laying `tips` (a brush engine's pictures), each stamp the one it names (its

@@ -258,9 +258,10 @@ mod tests {
     /// The smudge at its greatest size (507 px, a stamp every pixel along the stroke) scrubbed fast
     /// over stripes keeps up as the eraser does: caught up within 100 ms of the mouse stopping (or
     /// four of its slowest moves, as a move can take longer than a frame), and no one move takes
-    /// 800 ms (laid stamp by stamp over each stamp's whole area, one move took 45 s and the drawing
-    /// caught up 5 s after the mouse stopped; now a move takes about 520 ms at most and the drawing
-    /// catches up in 400 to 900 ms, on the PC in a debug build).
+    /// 400 ms (laid stamp by stamp over each stamp's whole area, one move took 45 s and the drawing
+    /// caught up 5 s after the mouse stopped; all at once but mixed stamp by stamp, a move took
+    /// about 520 ms; mixed once a run of stamps, about 260 ms at most, and the drawing catches up
+    /// in about 300 ms, on the PC in a debug build).
     #[test]
     fn a_big_smudge_scrubbed_fast_catches_up_with_the_mouse() {
         let r = scrub(Tool::Smudge, None, Some(MOVE_BUDGET));
@@ -273,7 +274,7 @@ mod tests {
         assert!(r.changed, "it smudged");
         let bound = Duration::from_millis(100).max(r.slowest * 4);
         assert!(r.caught < bound, "{:?} against {bound:?}", r.caught);
-        assert!(r.slowest < Duration::from_millis(800), "{:?}", r.slowest);
+        assert!(r.slowest < Duration::from_millis(400), "{:?}", r.slowest);
     }
 
     /// The same without the budget, to compare (`cargo test -p tooncraft-core --lib -- --ignored

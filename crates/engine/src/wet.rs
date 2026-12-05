@@ -4,9 +4,12 @@
 //! the picture under that stamp is taken up into what the patch held, as far as the stamp isn't wet
 //! (a wet brush's pick-up laid over what it held, a smudge's mixed with it), and the result is
 //! pulled toward the brush's own colour by the stamp's attack. A stroke's first stamps take the
-//! picture up as it is. Then each stamp mixes the patch into the layer as far as its shape, its
-//! opacity and the strength say, the patch going from the old one to the renewed one along the
-//! stamps (slowly at first). All in linear light on premultiplied values, so transparency is
+//! picture up as it is. Then the stamps are laid in passes of a run of them (how many from how far
+//! apart they are and the brush's spacing, see [`passes`]): a pass's stamps cover the layer
+//! together, as far as their shapes, opacity and the strength say, and the pass mixes the patch
+//! into it once, in the colour the latest of them reaching a pixel gives it; the patch goes from
+//! the old one to the renewed one along the stamps (slowly at first). A pass of one stamp is that
+//! stamp mixed in on its own. All in linear light on premultiplied values, so transparency is
 //! carried as well as colour and nothing is made out of nothing; on a layer whose transparency is
 //! locked only the colours move.
 
@@ -196,8 +199,8 @@ impl WetMix {
     }
 
     /// Lays the stamps one pen sample gave on `target` (the second brush's left out): renews the
-    /// patch at the last of them, then mixes it into the picture under each at `strength` (0..1).
-    /// Returns the pixels changed.
+    /// patch at the last of them, then mixes it into the picture under them at `strength` (0..1),
+    /// a pass of a run of them at a time. Returns the pixels changed.
     pub(crate) fn lay(
         &mut self,
         target: &mut Raster,
@@ -211,10 +214,24 @@ impl WetMix {
         let Some(last) = dabs.last() else { return IRect::EMPTY };
         let after = self.renew(target, look, last);
         let before = self.patch.take().unwrap_or_else(|| after.clone());
-        let changed = lay_all(target, look, &dabs, (&before, &after), strength, keep_alpha);
+        let steps = dabs.iter().zip(dabs.iter().skip(1)).map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).sum::<f32>();
+        let apart = steps / dabs.len().saturating_sub(1).max(1) as f32;
+        let passes = passes(dabs.len(), apart, look.spacing());
+        let changed = lay_all(target, look, &dabs, (&before, &after), strength, keep_alpha, passes);
         self.patch = Some(after);
         changed
     }
+}
+
+/// How many passes the wet mix lays `marks` stamps in, `apart` pixels apart on average, for a brush
+/// spaced `spacing` (a share of its size): max(1, ⌊max(apart × spacing, 1) × marks ÷
+/// max(apart ÷ 2, 10)⌋), never more than the stamps. Stamps a pixel apart go ten a pass; spread
+/// out, fewer, down to one.
+fn passes(marks: usize, apart: f32, spacing: f32) -> usize {
+    let apart = if apart.is_finite() { apart.max(0.0) } else { 0.0 };
+    let spacing = if spacing.is_finite() { spacing.max(0.0) } else { 0.0 };
+    let p = (apart * spacing).max(1.0) * marks as f32 / (apart / 2.0).max(10.0);
+    (p as usize).clamp(1, marks.max(1))
 }
 
 /// A stamp ready to be laid: how far its patch has gone from the old one to the new, how strongly
@@ -227,6 +244,8 @@ struct Ready<'a> {
     cell: Option<Arc<ShapeCell>>,
     k0: f32,
     t: f32,
+    /// The pass it is laid in.
+    pass: usize,
     /// How far from its middle along its own axes (in its square's units, −1 … 1) its shape can
     /// lay anything: a little past the square, for a round's soft rim; and how far as the length
     /// of (u, v) (see [`Look::round_reach`]).
@@ -238,12 +257,15 @@ struct Ready<'a> {
 /// (earlier stamps, the picture) can no longer change its stored value.
 const COVERED: f32 = 1e-4;
 
-/// Lays `dabs` in order, the patch going from `before` to `after` along them (slowly at first),
-/// each mixing it into `target` as far as its shape, its opacity and `strength` say. Worked out
-/// pixel by pixel, all the stamps at once: each pixel is read and stored once, its stamps taken
-/// from the last back, stopping once those after hide what is under them (a stamp a pixel apart
-/// on a big brush covers what the ones before laid); tiles shared among threads. The same pixels
-/// as laying stamp after stamp. Returns the pixels changed.
+/// Lays `dabs` in order in `passes` runs of them (as even as they divide), the patch going from
+/// `before` to `after` along them (slowly at first): a run's stamps cover the picture together
+/// (each laid over those before it), as far as their shapes, their opacity and `strength` say, and
+/// the run mixes the patch into `target` once, in the colour its latest stamp reaching a pixel
+/// gives it there. Worked out pixel by pixel, all the stamps at once: each pixel is read and stored
+/// once, its stamps taken from the last back, stopping once those after hide what is under them (a
+/// stamp a pixel apart on a big brush covers what the ones before laid); tiles shared among
+/// threads. With a run a stamp, the same pixels as laying stamp after stamp. Returns the pixels
+/// changed.
 fn lay_all(
     target: &mut Raster,
     look: &Look,
@@ -251,8 +273,11 @@ fn lay_all(
     (before, after): (&Patch, &Patch),
     strength: f32,
     keep_alpha: bool,
+    passes: usize,
 ) -> IRect {
-    let n = dabs.len() as f32;
+    let count = dabs.len();
+    let passes = passes.clamp(1, count.max(1));
+    let n = count as f32;
     let bounds = target.bounds();
     let strength = strength.clamp(0.0, 1.0);
     let stamps: Vec<Ready> = dabs
@@ -278,7 +303,8 @@ fn lay_all(
             let r = dab.radius.max(1e-4);
             let t = ((i + 1) as f32 / n).powi(3);
             let (support, round) = ((r + 2.0) / r, look.round_reach(dab.radius));
-            Some(Ready { dab, area, cos, sin, cell: look.cell(dab), k0, t, support, round })
+            let pass = i * passes / count;
+            Some(Ready { dab, area, cos, sin, cell: look.cell(dab), k0, t, pass, support, round })
         })
         .collect();
     let reach = stamps.iter().fold(IRect::EMPTY, |u, s| u.union(s.area));
@@ -331,6 +357,73 @@ struct TileJob {
 
 /// A tile's new pixels and those laid, or none (see [`lay_tile`]).
 type TileLaid = Option<(Box<[u8]>, IRect)>;
+
+/// A row of a tile being laid (see [`lay_tile`]), pixel by pixel: what the passes mixed in so far
+/// lay (premultiplied, each pass's part weighed by what the passes after it leave showing), what
+/// they leave showing of what is under them, and whether any laid anything; and for the pass being
+/// laid, what its stamps leave uncovered and its colour once one of them has reached the pixel.
+struct Row {
+    laid_in: Vec<[f32; 4]>,
+    showing: Vec<f32>,
+    hit: Vec<bool>,
+    own: Vec<f32>,
+    colour: Vec<Option<[f32; 4]>>,
+    /// The first and last pixels the pass being laid has reached (none: the first past the last).
+    reached: (usize, usize),
+}
+
+impl Row {
+    fn new(side: usize) -> Row {
+        Row {
+            laid_in: vec![[0.0; 4]; side],
+            showing: vec![1.0; side],
+            hit: vec![false; side],
+            own: vec![1.0; side],
+            colour: vec![None; side],
+            reached: (usize::MAX, 0),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.laid_in.fill([0.0; 4]);
+        self.showing.fill(1.0);
+        self.hit.fill(false);
+        self.own.fill(1.0);
+        self.colour.fill(None);
+        self.reached = (usize::MAX, 0);
+    }
+
+    /// The pass being laid mixed in once: each pixel its stamps reached goes to its colour as far
+    /// as they cover it together (a locked transparency lays the colour over the pixel made
+    /// opaque, so the colour's own alpha decides how much it hides). Returns how many pixels it
+    /// left hidden, that were not before.
+    fn mix_pass(&mut self, keep_alpha: bool) -> usize {
+        let (from, to) = std::mem::replace(&mut self.reached, (usize::MAX, 0));
+        let mut hidden = 0;
+        for j in from..=to {
+            let (Some(add), Some(shows), Some(h), Some(own), Some(colour)) = (
+                self.laid_in.get_mut(j),
+                self.showing.get_mut(j),
+                self.hit.get_mut(j),
+                self.own.get_mut(j),
+                self.colour.get_mut(j),
+            ) else {
+                continue;
+            };
+            let Some(c) = colour.take() else { continue };
+            let k = 1.0 - std::mem::replace(own, 1.0);
+            let keep = if keep_alpha { 1.0 - k * c[3] } else { 1.0 - k };
+            *add = sum(*add, scaled(c, k * *shows));
+            let open = *shows >= COVERED;
+            *shows *= keep;
+            *h = true;
+            if open && *shows < COVERED {
+                hidden += 1;
+            }
+        }
+        hidden
+    }
+}
 
 /// Whether `s` can lay anything in `rect`: its area meets it, and the round it lays within (as
 /// far as its long side reaches) comes near enough.
@@ -406,33 +499,37 @@ fn lay_tile(
         .filter_map(|&i| stamps.get(i as usize))
         .fold(IRect::EMPTY, |u, s| u.union(s.area))
         .intersect(IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32));
-    // a row's pixels: what the stamps lay (premultiplied, each stamp's part weighed by what the
-    // stamps after leave showing), what they leave showing of what is under them, and whether any
-    // laid anything
-    let mut laid_in = vec![[0.0f32; 4]; side];
-    let mut showing = vec![1.0f32; side];
-    let mut hit = vec![false; side];
+    let mut row = Row::new(side);
     let mut laid = IRect::EMPTY;
     for y in rows.y0..rows.y1 {
-        laid_in.fill([0.0; 4]);
-        showing.fill(1.0);
-        hit.fill(false);
+        row.clear();
         let (mut left, mut right) = (i32::MAX, i32::MIN);
         let mut open = side;
         let py = y as f32 + 0.5;
+        let mut pass = None;
         for s in job.here.iter().rev().filter_map(|&i| stamps.get(i as usize)) {
             if y < s.area.y0 || y >= s.area.y1 {
                 continue;
+            }
+            if pass != Some(s.pass) {
+                // (the pass after this one mixed in: what it hides needs nothing from before it)
+                open = open.saturating_sub(row.mix_pass(keep_alpha));
+                if open == 0 {
+                    break;
+                }
+                pass = Some(s.pass);
             }
             let (x0, x1) = span(s, y, s.area.x0.max(ox), s.area.x1.min(ox + TILE as i32));
             let dab = s.dab;
             let dy = py - dab.y;
             for x in x0..x1 {
                 let j = (x - ox) as usize;
-                let (Some(shows), Some(add), Some(h)) = (showing.get_mut(j), laid_in.get_mut(j), hit.get_mut(j)) else {
+                let (Some(&shows), Some(own), Some(colour)) =
+                    (row.showing.get(j), row.own.get_mut(j), row.colour.get_mut(j))
+                else {
                     continue;
                 };
-                if *shows < COVERED {
+                if shows * *own < COVERED {
                     continue;
                 }
                 let fx = x as f32 + 0.5;
@@ -452,34 +549,29 @@ fn lay_tile(
                 if k <= 0.0 {
                     continue;
                 }
-                let colour = if s.t >= 1.0 { after.at(u, v) } else { mix(before.at(u, v), after.at(u, v), s.t) };
-                // the stamp mixes its colour in by k; a locked transparency lays it over the
-                // pixel made opaque, so the colour's own alpha decides how much it hides
-                let keep = if keep_alpha { 1.0 - k * colour[3] } else { 1.0 - k };
-                *add = sum(*add, scaled(colour, k * *shows));
-                *shows *= keep;
-                *h = true;
+                // (the pass's colour here is its latest stamp's: the first met going back)
+                if colour.is_none() {
+                    *colour = Some(if s.t >= 1.0 { after.at(u, v) } else { mix(before.at(u, v), after.at(u, v), s.t) });
+                    row.reached = (row.reached.0.min(j), row.reached.1.max(j));
+                }
+                *own *= 1.0 - k;
                 left = left.min(x);
                 right = right.max(x);
-                if *shows < COVERED {
-                    open -= 1;
-                }
-            }
-            if open == 0 {
-                break;
             }
         }
+        row.mix_pass(keep_alpha);
         if left > right {
             continue;
         }
-        let row = (y - oy) as usize * side;
+        let start = (y - oy) as usize * side;
         for x in left..=right {
             let j = (x - ox) as usize;
-            if !hit.get(j).copied().unwrap_or(false) {
+            if !row.hit.get(j).copied().unwrap_or(false) {
                 continue;
             }
-            let (add, shows) = (laid_in.get(j).copied().unwrap_or([0.0; 4]), showing.get(j).copied().unwrap_or(1.0));
-            let at = (row + j) * 4;
+            let (add, shows) =
+                (row.laid_in.get(j).copied().unwrap_or([0.0; 4]), row.showing.get(j).copied().unwrap_or(1.0));
+            let at = (start + j) * 4;
             let Some(out) = px.get_mut(at..at + 4).and_then(|p| <&mut [u8; 4]>::try_from(p).ok()) else {
                 continue;
             };
@@ -632,8 +724,8 @@ mod tests {
 
     /// A big brush's stamps a pixel apart laid all at once, each pixel read and stored once and its
     /// stamps taken from the last back until those hide the rest, come out as laid stamp after
-    /// stamp (within a level), for a round and a drawn shape,
-    /// full and half strength, with transparency locked or not; and in less time.
+    /// stamp (within a level), for a round and a drawn shape, full and half strength, with
+    /// transparency locked or not; and in less time, and ten a pass in less again.
     #[test]
     fn stamps_laid_together_come_out_as_laid_one_by_one() {
         // stripes of red, blue and see-through green, and a clear corner
@@ -651,7 +743,8 @@ mod tests {
         }
         let mut drawn = BrushSettings::new_brush();
         drawn.shape = crate::brush::textures::FIRM_ROUND.to_string();
-        let (mut slow, mut quick) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let (mut slow, mut quick, mut in_runs) =
+            (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
         for brush in [BrushSettings::new_brush(), drawn] {
             let look = Look::of(&brush);
             for (flow, keep_alpha) in [(1.0, false), (0.5, false), (1.0, true), (0.5, true)] {
@@ -671,13 +764,16 @@ mod tests {
                 let refs: Vec<&Dab> = dabs.iter().collect();
                 let after = mix.renew(&layer, &look, &dabs[119]);
                 let before = mix.patch.clone().unwrap();
-                let mut each = layer.clone();
+                let (mut each, mut tens) = (layer.clone(), layer.clone());
                 let at = std::time::Instant::now();
                 lay_each(&mut each, &look, &dabs, (&before, &after), keep_alpha);
                 slow += at.elapsed();
                 let at = std::time::Instant::now();
-                let changed = lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, keep_alpha);
+                let changed = lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, keep_alpha, refs.len());
                 quick += at.elapsed();
+                let at = std::time::Instant::now();
+                lay_all(&mut tens, &look, &refs, (&before, &after), 1.0, keep_alpha, passes(refs.len(), 1.0, 0.0));
+                in_runs += at.elapsed();
                 assert!(!changed.is_empty());
                 let (a, b) = (layer.read_rect(layer.bounds()), each.read_rect(each.bounds()));
                 let worst = a.iter().zip(&b).map(|(p, q)| p.abs_diff(*q)).max().unwrap_or(0);
@@ -695,12 +791,15 @@ mod tests {
             }
         }
         println!(
-            "stamp after stamp {:.1} ms, all at once {:.1} ms",
+            "stamp after stamp {:.1} ms, all at once {:.1} ms, ten a pass {:.1} ms",
             slow.as_secs_f64() * 1e3,
-            quick.as_secs_f64() * 1e3
+            quick.as_secs_f64() * 1e3,
+            in_runs.as_secs_f64() * 1e3
         );
         // (about a third of the time here, on a 45 px brush; far less on the greatest)
         assert!(quick * 2 < slow, "{quick:?} vs {slow:?}");
+        // and ten a pass (mixed once a pass), less again: about two fifths on the greatest brush
+        assert!(in_runs < quick, "{in_runs:?} vs {quick:?}");
     }
 
     /// The smudge's greatest stamps (507 px, a picture of a round, a stamp a pixel apart) over
@@ -727,13 +826,69 @@ mod tests {
             let after = mix.renew(&layer, &look, &dabs[count - 1]);
             let renewed = at.elapsed();
             let before = mix.patch.clone().unwrap();
+            let mut each = layer.clone();
             let at = std::time::Instant::now();
-            lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, false);
+            lay_all(&mut each, &look, &refs, (&before, &after), 1.0, false, count);
+            let one_a_pass = at.elapsed();
+            let at = std::time::Instant::now();
+            lay_all(&mut layer, &look, &refs, (&before, &after), 1.0, false, passes(count, 1.0, 0.0));
             println!(
-                "{count} stamps: patch renewed in {:.1} ms, laid in {:.1} ms",
+                "{count} stamps: patch renewed in {:.1} ms, laid in {:.1} ms ({:.1} ms a stamp a pass)",
                 renewed.as_secs_f64() * 1e3,
-                at.elapsed().as_secs_f64() * 1e3
+                at.elapsed().as_secs_f64() * 1e3,
+                one_a_pass.as_secs_f64() * 1e3
             );
+        }
+    }
+
+    #[test]
+    fn stamps_go_ten_a_pass_close_together_and_fewer_spread_out() {
+        // a pixel apart (no spacing): ten a pass, a short run all in one
+        assert_eq!(passes(1200, 1.0, 0.0), 120);
+        assert_eq!(passes(25, 1.0, 0.0), 2);
+        assert_eq!(passes(5, 1.0, 0.0), 1);
+        assert_eq!(passes(1, 0.0, 0.0), 1);
+        // spread out: max(30 × 0.1, 1) × 100 / max(15, 10) = 20 passes, five a pass
+        assert_eq!(passes(100, 30.0, 0.1), 20);
+        // far apart, with wide spacing: a stamp a pass, never fewer stamps than passes
+        assert_eq!(passes(12, 20.0, 1.0), 12);
+        assert_eq!(passes(100, 40.0, 0.5), 100);
+        // nothing that isn't a number makes more
+        assert_eq!(passes(0, 1.0, 0.0), 1);
+        assert_eq!(passes(40, f32::NAN, f32::INFINITY), 4);
+    }
+
+    /// A small smudge spaced wide (a stamp a pass) lays as stamp after stamp; the same stamps a
+    /// pixel apart go a run at a time, mixed once a run, and come out close to it but not the same.
+    #[test]
+    fn a_smudge_with_a_stamp_a_pass_lays_as_stamp_after_stamp() {
+        let mut base = Raster::new(300, 60);
+        for y in 0..60u32 {
+            for x in 0..300u32 {
+                let p = if (x / 7 + y / 11) % 2 == 0 { [230, 20, 20, 255] } else { [20, 20, 230, 255] };
+                base.paste(x as i32, y as i32, 1, 1, &p);
+            }
+        }
+        for (spacing, step, worst_at_most) in [(1.0, 20.0, 1u8), (0.0, 1.0, 255)] {
+            let mut brush = BrushSettings::new_brush();
+            brush.spacing = spacing;
+            let look = Look::of(&brush);
+            let mut mix = WetMix::smudge();
+            let mut layer = base.clone();
+            mix.lay(&mut layer, &look, &[Dab { wet: 0.8, ..Dab::round(20.0, 30.0, 10.0) }], 1.0, false);
+            let dabs: Vec<Dab> =
+                (1..=12).map(|i| Dab { wet: 0.8, ..Dab::round(20.0 + i as f32 * step, 30.0, 10.0) }).collect();
+            let after = mix.renew(&layer, &look, &dabs[11]);
+            let before = mix.patch.clone().unwrap();
+            let mut each = layer.clone();
+            lay_each(&mut each, &look, &dabs, (&before, &after), false);
+            assert!(!mix.lay(&mut layer, &look, &dabs, 1.0, false).is_empty());
+            let (a, b) = (layer.read_rect(layer.bounds()), each.read_rect(each.bounds()));
+            let worst = a.iter().zip(&b).map(|(p, q)| p.abs_diff(*q)).max().unwrap_or(0);
+            assert!(worst <= worst_at_most, "spacing {spacing}: off by {worst}");
+            if spacing == 0.0 {
+                assert!(worst > 1, "a run of stamps mixed once is not stamp after stamp");
+            }
         }
     }
 

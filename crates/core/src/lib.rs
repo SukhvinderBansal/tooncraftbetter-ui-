@@ -3403,8 +3403,10 @@ impl Session {
         self.detach_window();
         #[cfg(target_os = "android")]
         {
-            let native =
-                window::take(window).ok_or_else(|| SessionError::Window { reason: format!("no window {window}") })?;
+            let Some(native) = window::take(window) else {
+                log::error!("the canvas's window {window} wasn't there to draw in");
+                return Err(SessionError::Window { reason: format!("no window {window}") });
+            };
             let turn = self.with(|st| {
                 st.window_size = (width.max(1), height.max(1));
                 st.render_turn += 1;
@@ -3421,7 +3423,10 @@ impl Session {
                     let _ended = tell_ended;
                     render::run(shared, native, turn);
                 })
-                .map_err(|e| SessionError::Window { reason: e.to_string() })?;
+                .map_err(|e| {
+                    log::error!("the canvas's render thread couldn't start: {e}");
+                    SessionError::Window { reason: e.to_string() }
+                })?;
             *self.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(render_turns::RenderThread { handle, ended });
             // the pen's moves wait for the canvas's frames to take them in from now on
             self.shared.frames_take_moves.store(true, std::sync::atomic::Ordering::Release);

@@ -98,7 +98,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        let ended = draw_until_lost(&shared, &device, turn);
+        let ended = draw_until_lost(&shared, &device, turn, gl);
         // (exports smooth on this device only while the canvas draws on it; a newer thread's own
         // device stays)
         {
@@ -172,8 +172,13 @@ fn stopped_within(shared: &Shared, wait: Duration, turn: u64) -> bool {
     true
 }
 
-fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
+fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> Ended {
     let Device { gpu, surface } = device;
+    // what made the device and how long its first frame takes, for the log: a canvas reported
+    // black says whether any frame reached the screen, and on what
+    let info = gpu.adapter.get_info();
+    let made = Instant::now();
+    let mut told_no_frame = false;
     let mut renderer: Option<Renderer> = None;
     let mut config: Option<wgpu::SurfaceConfiguration> = None;
     let mut reconfigure = true;
@@ -185,6 +190,15 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
     loop {
         if gpu.watch.is_lost() {
             return Ended::Lost { drew };
+        }
+        if !drew && !told_no_frame && made.elapsed() >= crate::canvas_trouble::NO_FRAME_TOLD_AFTER {
+            told_no_frame = true;
+            let errors = gpu.watch.errors();
+            let backend = format!("{:?}", info.backend);
+            log::warn!(
+                "{}",
+                crate::canvas_trouble::no_frame_line(&backend, &info.name, gl, made.elapsed(), refused, errors)
+            );
         }
         if crate::canvas_trouble::never_draws(drew, refused, 0) {
             return Ended::Unusable(format!("its surface refused {refused} times before a first frame"));
@@ -338,6 +352,18 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             drew = true;
             shared.state.lock().canvas_watch.made();
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
+            let (backend, format) = (format!("{:?}", info.backend), format!("{:?}", c.format));
+            log::info!(
+                "{}",
+                crate::canvas_trouble::first_frame_line(
+                    &backend,
+                    &info.name,
+                    gl,
+                    (c.width, c.height),
+                    &format,
+                    made.elapsed()
+                )
+            );
         }
     }
 }

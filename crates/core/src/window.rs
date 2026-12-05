@@ -34,7 +34,10 @@ pub extern "system" fn Java_io_github_artcraftandroid_tooncraft_canvas_NativeWin
     }
     // SAFETY: the JVM calls this with its own valid `env`, and the Kotlin declaration only takes an
     // `android.view.Surface`.
-    let Some(window) = (unsafe { NativeWindow::from_surface(env, surface) }) else { return 0 };
+    let Some(window) = (unsafe { NativeWindow::from_surface(env, surface) }) else {
+        log::error!("the canvas's surface gave no native window: the canvas can't be drawn in it");
+        return 0;
+    };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).push((id, window));
     jlong::try_from(id).unwrap_or(0)

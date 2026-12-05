@@ -49,6 +49,57 @@ pub(crate) fn never_draws(drew: bool, refused: u32, errors: u64) -> bool {
     !drew && (refused >= FIRST_FRAME_TRIES || errors > 0)
 }
 
+/// How long a device may go without its first frame shown before the log says so (once).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const NO_FRAME_TOLD_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How a device was made, in the log's words: `gl`, with OpenGL ES alone.
+fn made_way(gl: bool) -> &'static str {
+    if gl { "with OpenGL ES alone" } else { "the usual way" }
+}
+
+/// The log's line for a device's first frame shown on the screen: the device's `backend` and GPU
+/// `name`, how it was made (`gl`), the frame's `size` and `format`, and how long after the device
+/// it came. A canvas reported black whose log has this line was drawn (the driver drew nothing
+/// to see); one without it never reached the screen.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn first_frame_line(
+    backend: &str,
+    name: &str,
+    gl: bool,
+    size: (u32, u32),
+    format: &str,
+    took: std::time::Duration,
+) -> String {
+    format!(
+        "the canvas's first frame shown: drawn on {backend} ({name}), made {}, {}\u{d7}{} in {format}, {} ms after its \
+         device",
+        made_way(gl),
+        size.0,
+        size.1,
+        took.as_millis()
+    )
+}
+
+/// The log's line for a device that has shown no frame [`NO_FRAME_TOLD_AFTER`] after it was made:
+/// what it is, how long it waited, and how often its surface refused and its GPU erred meanwhile.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn no_frame_line(
+    backend: &str,
+    name: &str,
+    gl: bool,
+    waited: std::time::Duration,
+    refused: u32,
+    errors: u64,
+) -> String {
+    format!(
+        "the canvas has shown no frame {} ms after its device on {backend} ({name}) was made {}: its surface refused \
+         {refused} time(s), {errors} GPU error(s)",
+        waited.as_millis(),
+        made_way(gl)
+    )
+}
+
 /// Whether a device can be made for the canvas, and whether its failing has been told.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CanvasWatch {
@@ -155,5 +206,30 @@ mod tests {
         assert!(never_draws(false, FIRST_FRAME_TRIES, 0));
         assert!(never_draws(false, 0, 1));
         assert!(!never_draws(true, FIRST_FRAME_TRIES, 3));
+    }
+
+    /// A canvas reported black: the log says what its device is, how it was made, and whether a
+    /// frame of it ever reached the screen.
+    #[test]
+    fn the_log_says_what_draws_the_canvas_and_whether_a_frame_was_shown() {
+        let shown = first_frame_line(
+            "Gl",
+            "PowerVR Rogue GE8320",
+            false,
+            (1024, 516),
+            "Rgba8Unorm",
+            std::time::Duration::from_millis(212),
+        );
+        assert_eq!(
+            shown,
+            "the canvas's first frame shown: drawn on Gl (PowerVR Rogue GE8320), made the usual way, 1024\u{d7}516 in \
+             Rgba8Unorm, 212 ms after its device"
+        );
+        let none = no_frame_line("Vulkan", "PowerVR Rogue GE8320", true, NO_FRAME_TOLD_AFTER, 7, 2);
+        assert_eq!(
+            none,
+            "the canvas has shown no frame 5000 ms after its device on Vulkan (PowerVR Rogue GE8320) was made with \
+             OpenGL ES alone: its surface refused 7 time(s), 2 GPU error(s)"
+        );
     }
 }

@@ -43,6 +43,7 @@
 //! frame laid out, shifted by part of a pixel), adds their bytes into whole-number sums and reads
 //! back the sums' nearest whole share: the processor's average of its drawings, within a level.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
@@ -1033,6 +1034,46 @@ fn moved_part(held: IRect, from: Area, to: Area) -> Option<(wgpu::Origin3d, wgpu
     ))
 }
 
+/// A composite's bindings kept for the next one: a slot showing the same two textures, through
+/// the same parameters and over the same backdrop, takes the binding it had (a frame of hundreds
+/// of pictures made as many anew at every step of a drag).
+#[derive(Default)]
+struct KeptBinds {
+    /// What all of them were made with besides their textures: the parameters and the backdrop.
+    with: Option<(wgpu::Buffer, wgpu::TextureView)>,
+    /// By its two textures, a binding and whether the composite being made took it.
+    by: HashMap<(wgpu::TextureView, wgpu::TextureView), (wgpu::BindGroup, bool)>,
+}
+
+impl KeptBinds {
+    /// A composite's bindings begin: those kept stay while `params` and `backdrop` are what they
+    /// were made with, none of them taken yet.
+    fn begin(&mut self, params: &wgpu::Buffer, backdrop: &wgpu::TextureView) {
+        if self.with.as_ref().is_none_or(|(p, b)| p != params || b != backdrop) {
+            self.by.clear();
+            self.with = Some((params.clone(), backdrop.clone()));
+        }
+        self.by.values_mut().for_each(|(_, taken)| *taken = false);
+    }
+
+    /// The binding of `view` and `mask`: the one kept, else `make`'s.
+    fn take(
+        &mut self,
+        view: &wgpu::TextureView,
+        mask: &wgpu::TextureView,
+        make: impl FnOnce() -> wgpu::BindGroup,
+    ) -> wgpu::BindGroup {
+        let (group, taken) = self.by.entry((view.clone(), mask.clone())).or_insert_with(|| (make(), true));
+        *taken = true;
+        group.clone()
+    }
+
+    /// The composite's bindings are made: those it didn't take go, with the textures they hold.
+    fn end(&mut self) {
+        self.by.retain(|_, (_, taken)| *taken);
+    }
+}
+
 /// The bytes of GPU memory a renderer's textures take (see [`Renderer::texture_bytes`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextureBytes {
@@ -1388,7 +1429,7 @@ fn composite_side(frame: &Frame<'_>, device_max: u32, in_turns: bool, budget: u6
     side.max(frame.canvas.0).max(frame.canvas.1).min(device_max).max(1)
 }
 
-/// One of a frame's items into `h`: its pictures' ids and tiles' versions, opacities, tints,
+/// One of a frame's items into `h`: its pictures' ids and stamps, opacities, tints,
 /// places and modes, and how they are laid.
 fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
     match item {
@@ -1403,17 +1444,9 @@ fn hash_item(item: &FrameItem<'_>, h: &mut impl Hasher) {
         Layered::One(l) => {
             1u8.hash(h);
             l.id.hash(h);
-            let (cols, rows) = l.pixels.grid();
-            (l.pixels.width(), l.pixels.height()).hash(h);
-            for ty in 0..rows {
-                for tx in 0..cols {
-                    l.pixels.tile_version(tx, ty).hash(h);
-                }
-            }
-            // (and those past the canvas)
-            for (at, t) in l.pixels.beyond_tiles().iter().flat_map(|b| b.iter()) {
-                (at, t.version).hash(h);
-            }
+            // (a picture's stamp changes with every change of its tiles, those past the canvas
+            // too: it stands for all of their versions)
+            (l.pixels.width(), l.pixels.height(), l.pixels.stamp()).hash(h);
             l.opacity.to_bits().hash(h);
             l.tint.map(|t| t.map(f32::to_bits)).hash(h);
             l.transform.map(f32::to_bits).hash(h);
@@ -1564,6 +1597,11 @@ pub struct Renderer {
     writes: usize,
     /// The pixels the last render's composite laid (each draw's part of its target added).
     laid: AtomicU64,
+    /// The bindings made for composites' slots since the last render began (see
+    /// [`Renderer::binds_made`]).
+    bound: AtomicU64,
+    /// The last composite's bindings, for the next one (see [`KeptBinds`]).
+    kept_binds: KeptBinds,
     /// The most bytes of layer textures kept (see [`LAYER_BUDGET`]), and the most they reached
     /// since last asked.
     budget: u64,
@@ -1865,6 +1903,8 @@ impl Renderer {
             strip: Vec::new(),
             writes: 0,
             laid: AtomicU64::new(0),
+            bound: AtomicU64::new(0),
+            kept_binds: KeptBinds::default(),
             budget: LAYER_BUDGET,
             peak: 0,
             nested_peak: 0,
@@ -1927,6 +1967,7 @@ impl Renderer {
         // (laid in turns, the next change lays them all again, the picture under it made anew)
         self.below = None;
         self.last_sigs.clear();
+        self.kept_binds = KeptBinds::default();
         before.saturating_sub(self.texture_bytes().total())
     }
 
@@ -1981,6 +2022,7 @@ impl Renderer {
         self.renders += 1;
         self.writes = 0;
         self.laid.store(0, Ordering::Relaxed);
+        self.bound.store(0, Ordering::Relaxed);
         self.turns = 0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
         // the symbol frames' composites first (those that can't be made show their pictures)
@@ -2021,6 +2063,8 @@ impl Renderer {
         }
         let corners: HashMap<u64, [f32; 2]> = placements.iter().map(|(id, p)| (*id, p.origin_px())).collect();
         if in_turns {
+            // (its turns let go of textures as they go: no binding of them is kept)
+            self.kept_binds = KeptBinds::default();
             // more shown than the budget: what the frame doesn't show goes, and it is laid in turns
             let selection = frame.selection.map(|s| s.id);
             self.layers.retain(|id, _| placements.contains_key(id) || Some(*id) == selection);
@@ -2282,7 +2326,7 @@ impl Renderer {
             let mut refused = false;
             if let Some(tex) = self.nested.get(&n.key) {
                 let pass = &self.nested_pass;
-                let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass);
+                let binds = self.binds_for(device, &planned, count, paper, &self.nested_params, pass, None);
                 match full {
                     None => {
                         let target = Target::whole(&tex.texture, &tex.view);
@@ -2538,6 +2582,12 @@ impl Renderer {
         self.laid.load(Ordering::Relaxed)
     }
 
+    /// How many bindings the last render made for its composites' slots: none for a slot of the
+    /// canvas's composite showing the textures it showed in the one before.
+    pub fn binds_made(&self) -> u64 {
+        self.bound.load(Ordering::Relaxed)
+    }
+
     /// Lets go of the least recently drawn layer textures past [`UNSHOWN_BUDGET`] (never this
     /// render's).
     fn evict(&mut self, keep: &HashSet<u64>) {
@@ -2609,9 +2659,14 @@ impl Renderer {
         paper: Option<usize>,
         params: &wgpu::Buffer,
         pass: &PassTextures,
+        kept: Option<&RefCell<KeptBinds>>,
     ) -> Binds {
         let backdrop = pass.backdrop.as_ref().map_or(&self.blank, |b| &b.view);
-        let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
+        if let Some(mut kept) = kept.and_then(|k| k.try_borrow_mut().ok()) {
+            kept.begin(params, backdrop);
+        }
+        let make = |view: &wgpu::TextureView, mask: &wgpu::TextureView| {
+            self.bound.fetch_add(1, Ordering::Relaxed);
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("layer"),
                 layout: &self.layer_bgl,
@@ -2630,11 +2685,18 @@ impl Renderer {
                 ],
             })
         };
+        let bind = |view: &wgpu::TextureView, mask: &wgpu::TextureView| match kept.map(RefCell::try_borrow_mut) {
+            Some(Ok(mut kept)) => kept.take(view, mask, || make(view, mask)),
+            _ => make(view, mask),
+        };
         let mut binds = Binds { slots: (0..count).map(|_| None).collect(), opaque: HashMap::new() };
         if let Some(b) = paper.and_then(|slot| binds.slots.get_mut(slot)) {
             *b = Some(bind(&self.blank, &self.blank));
         }
         self.bind_all(items, &mut binds, &bind, pass);
+        if let Some(mut kept) = kept.and_then(|k| k.try_borrow_mut().ok()) {
+            kept.end();
+        }
         binds
     }
 
@@ -2766,6 +2828,7 @@ impl Renderer {
                 (i == 0 && frame.paper.is_some()).then_some(0),
                 &self.layer_params,
                 &self.pass,
+                None,
             );
             self.draw_list(&mut encoder, turn, &binds, target, i == 0, (i == 0).then_some(0), &self.pass);
             self.turns += 1;
@@ -2833,7 +2896,10 @@ impl Renderer {
         };
         let (planned, count) = self.prepare(device, queue, frame, area, size, corners);
         let paper = frame.paper.is_some().then_some(0);
-        let binds = self.binds_for(device, &planned, count, paper, &self.layer_params, &self.pass);
+        // (each slot showing what it showed in the composite before takes the binding it had)
+        let kept_binds = RefCell::new(std::mem::take(&mut self.kept_binds));
+        let binds = self.binds_for(device, &planned, count, paper, &self.layer_params, &self.pass, Some(&kept_binds));
+        self.kept_binds = kept_binds.into_inner();
         let sigs = if keep_below { signatures(frame) } else { Vec::new() };
         let n = planned.len().min(sigs.len());
         let paper_sig = paper_signature(frame);

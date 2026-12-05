@@ -1056,3 +1056,68 @@ fn the_picture_kept_under_a_layer_dragged_over_the_page_s_edge_stays_while_the_a
     }
     assert!(areas >= 60, "the composite's area changed at {areas} steps");
 }
+
+/// A composite's slots take the bindings the composite before made for the same textures: a layer
+/// moving over others makes none again, a picture more makes its own alone, and every frame is the
+/// one a renderer binding all of it makes.
+#[test]
+fn a_composite_takes_the_bindings_of_the_one_before_for_what_it_showed() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (256, 256);
+    let block = |x0, y0, x1, y1, px| {
+        let mut r = Raster::new(w, h);
+        fill(&mut r, x0, y0, x1, y1, px);
+        r
+    };
+    let back = block(0, 0, w, h, [200, 30, 30, 255]);
+    let (a, b) = (block(20, 20, 120, 90, [30, 200, 30, 160]), block(60, 40, 200, 200, [30, 30, 200, 120]));
+    let dot = block(100, 100, 140, 130, [250, 250, 20, 255]);
+    let more = block(10, 150, 60, 220, [10, 10, 10, 90]);
+    fn one(id: u64, pixels: &Raster, transform: [f32; 6]) -> Layered<FrameLayer<'_>> {
+        Layered::One(placed(id, pixels, transform))
+    }
+    let frame = |k: usize| {
+        let mut layers = vec![
+            one(1, &back, IDENTITY),
+            Layered::Group {
+                items: vec![one(2, &a, IDENTITY), one(3, &b, IDENTITY)],
+                opacity: 0.7,
+                blend: BlendMode::Normal,
+                tint: None,
+            },
+            one(4, &dot, [1.0, 0.0, 0.0, 1.0, 3.5 * k as f32, 1.5 * k as f32]),
+        ];
+        if k >= 5 {
+            layers.push(one(5, &more, IDENTITY));
+        }
+        Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers,
+            selection: None,
+            revision: k as u64 + 1,
+        }
+    };
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, f: &Frame<'_>| {
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.binds_made())
+    };
+    let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    for k in 0..8 {
+        let f = frame(k);
+        let (px, made) = draw(&mut kept, &f);
+        let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f);
+        assert!(px == whole, "step {k}: the composite differs from one binding all of it");
+        // the paper, the back, the group and its two, the dot (and then the picture more)
+        assert_eq!(all, if k >= 5 { 7 } else { 6 }, "step {k}: bindings made for all of it");
+        let anew = match k {
+            0 => 6,
+            5 => 1,
+            _ => 0,
+        };
+        assert_eq!(made, anew, "step {k}: bindings made");
+    }
+}

@@ -114,6 +114,8 @@ struct Costs {
     writes: usize,
     /// The pixels the composite's draws laid, in canvases.
     laid: f64,
+    /// The bindings a frame's composite made (the most of any frame).
+    binds: u64,
     /// Drawing a frame where nothing moved (the view drawn again alone).
     still: Duration,
 }
@@ -143,6 +145,7 @@ fn drag(s: &Session, gpu: Option<&Gpu>) -> Costs {
             c.draw += t.elapsed();
             c.writes += r.writes();
             c.laid += r.laid_pixels() as f64 / f64::from(W * H);
+            c.binds = c.binds.max(r.binds_made());
         }
     };
     // the first frame: every picture made and sent
@@ -179,6 +182,7 @@ fn drag(s: &Session, gpu: Option<&Gpu>) -> Costs {
         encode: c.encode / n,
         writes: c.writes / FRAMES,
         laid: c.laid / FRAMES as f64,
+        binds: c.binds,
         still: still.draw / n,
     }
 }
@@ -191,7 +195,7 @@ fn measured(sets: u32, gpu: Option<&Gpu>) -> Costs {
     println!(
         "dragging an SVG of {} shapes over three painted 1920×1080 rows, per frame: {:.2} ms (the move {:.2}, the \
          gizmo {:.2}, gathering {:.2}, sending and drawing {:.2} of which {:.2} making the \
-         commands; {} texture writes; {:.1} canvases of pixels laid); a still frame drawn in {:.2} ms",
+         commands; {} texture writes, {} bindings made; {:.1} canvases of pixels laid); a still frame drawn in {:.2} ms",
         sets * 3,
         c.total().as_secs_f64() * 1e3,
         c.input.as_secs_f64() * 1e3,
@@ -200,6 +204,7 @@ fn measured(sets: u32, gpu: Option<&Gpu>) -> Costs {
         c.draw.as_secs_f64() * 1e3,
         c.encode.as_secs_f64() * 1e3,
         c.writes,
+        c.binds,
         c.laid,
         c.still.as_secs_f64() * 1e3,
     );
@@ -225,4 +230,9 @@ fn dragging_an_svg_keeps_each_frame_quick() {
     assert!(small.laid < 2.0, "{small:?}");
     assert!(large.laid < 8.0, "{large:?}");
     assert!(large.total() < Duration::from_millis(40), "{large:?}");
+    // the processor's side of a frame: no picture's tiles gone through again for where it is
+    // painted or whether it changed, no binding made again. Before, on the PC that measured it: 240
+    // shapes took 4.3 ms a frame making the commands, a binding made for each shape.
+    assert_eq!(large.binds, 0, "{large:?}");
+    assert!(large.encode < Duration::from_micros(3000), "{large:?}");
 }

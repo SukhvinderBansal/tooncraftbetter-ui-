@@ -557,6 +557,10 @@ pub struct Raster {
     /// timeline asks it of every drawing on each frame played, and a tile is looked at pixel by
     /// pixel).
     clear: Arc<OnceLock<bool>>,
+    /// The tiles ever painted as one rectangle (see [`Raster::content_tile_bounds`]), once looked
+    /// for: shared by copies until one changes (a frame drawn asks it of every picture several
+    /// times, and every tile is looked at for it).
+    tile_reach: Arc<OnceLock<IRect>>,
     /// Its tiles past the canvas (none while it is still packed: its packed picture holds them).
     beyond: Option<Beyond>,
     /// Whether pixels past the canvas's edge may lie in its own last tiles (those the edge cuts
@@ -618,6 +622,7 @@ impl Raster {
             packed: None,
             stamp: 0,
             clear: Arc::new(OnceLock::from(true)),
+            tile_reach: Arc::new(OnceLock::new()),
             beyond: None,
             past_edge: false,
         }
@@ -717,12 +722,14 @@ impl Raster {
         if let Some(p) = self.packed.take() {
             (self.tiles, self.beyond) = Packed::unpacked(&p);
             self.past_edge |= p.reaches_past;
+            self.tile_reach = Arc::new(OnceLock::new());
         }
     }
 
     /// Pixels may have landed past the canvas's edge in its last tiles.
     pub(crate) fn mark_past_edge(&mut self) {
         self.past_edge = true;
+        self.tile_reach = Arc::new(OnceLock::new());
     }
 
     /// Its tiles past the canvas (unpacked now when it was still packed and reaches past it).
@@ -834,6 +841,11 @@ impl Raster {
 
     /// The tiles ever painted, past the canvas too, as one rectangle (within [`Raster::reach`]).
     pub fn content_tile_bounds(&self) -> IRect {
+        *self.tile_reach.get_or_init(|| self.find_content_tile_bounds())
+    }
+
+    /// [`Raster::content_tile_bounds`], looking at every tile.
+    fn find_content_tile_bounds(&self) -> IRect {
         if !self.has_beyond() {
             return self.tile_bounds();
         }
@@ -1043,11 +1055,14 @@ impl Raster {
         }
     }
 
-    /// Its pixels are changing: whether it is clear is to be looked at again (by it alone, if
-    /// copies shared the answer so far).
+    /// Its pixels are changing: whether it is clear and which tiles are painted are to be looked
+    /// at again (by it alone, if copies shared the answers so far).
     fn changing(&mut self) {
         if self.clear.get().is_some() || Arc::strong_count(&self.clear) > 1 {
             self.clear = Arc::new(OnceLock::new());
+        }
+        if self.tile_reach.get().is_some() || Arc::strong_count(&self.tile_reach) > 1 {
+            self.tile_reach = Arc::new(OnceLock::new());
         }
     }
 
@@ -1165,6 +1180,7 @@ impl Raster {
     pub fn drop_clear_tiles(&mut self) {
         if self.tiles().iter().flatten().any(|t| t.is_clear()) {
             self.own();
+            self.tile_reach = Arc::new(OnceLock::new());
             for slot in Arc::make_mut(&mut self.tiles).iter_mut() {
                 if slot.as_ref().is_some_and(|t| t.is_clear()) {
                     *slot = None;
@@ -1173,6 +1189,7 @@ impl Raster {
         }
         if self.beyond_tiles().is_some_and(|b| b.values().any(|t| t.is_clear())) {
             self.own();
+            self.tile_reach = Arc::new(OnceLock::new());
             if let Some(b) = self.beyond.as_mut() {
                 Arc::make_mut(b).retain(|_, t| !t.is_clear());
             }
@@ -1521,6 +1538,27 @@ mod tests {
         assert!(b.tile_version(1, 1) > v);
         assert_eq!(a.tile_version(0, 0), 0);
         assert!(a.tile_mut(2, 0).is_none());
+    }
+
+    #[test]
+    fn the_painted_tiles_rectangle_is_looked_for_once_and_again_after_a_change() {
+        let mut a = Raster::new(256, 256);
+        assert!(a.content_tile_bounds().is_empty());
+        a.paste(70, 70, 1, 1, &[9, 9, 9, 255]);
+        let first = a.content_tile_bounds();
+        assert_eq!(first, IRect::new(64, 64, 128, 128));
+        // a copy shares the answer until either changes
+        let mut b = a.clone();
+        assert!(Arc::ptr_eq(&a.tile_reach, &b.tile_reach) && b.tile_reach.get() == Some(&first));
+        b.paste(200, 10, 1, 1, &[9, 9, 9, 255]);
+        assert_eq!(b.content_tile_bounds(), IRect::new(64, 0, 256, 128));
+        assert_eq!(a.content_tile_bounds(), first);
+        b.set_tile(3, 0, None);
+        assert_eq!(b.content_tile_bounds(), first);
+        // pixels past the canvas widen it
+        b.paste_past_canvas(-10, 70, 1, 1, &[9, 9, 9, 255]);
+        let wide = b.content_tile_bounds();
+        assert!(wide.x0 < 0 && wide.x1 == 128, "{wide:?}");
     }
 
     #[test]

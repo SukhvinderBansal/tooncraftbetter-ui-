@@ -678,6 +678,98 @@ pub fn smaller_work(painted: IRect, cap: u32, limit: IRect) -> Option<SmallerWor
     })
 }
 
+/// The sizes and triangles a picture's painted part goes through in [`apply`] under a chain the
+/// GPU runs that ends in a perspective or a warp (pixelates before it), when the processor makes it
+/// smaller (to the working size, by the two pixels the chain keeps free, or as the bend draws it
+/// within them), for the GPU to do the processor's sums over the same pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BentWork {
+    /// The box round what is painted, in the picture's pixels: the picture worked on.
+    pub painted: IRect,
+    /// Its size made smaller to the working size (as it is when no longer than that).
+    pub first: (u32, u32),
+    /// The size the pixelates and the bend work on (made that little smaller again where a
+    /// pixelate leaves the two pixels free), and its pixels per picture pixel.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// The bend's triangles: from that picture's pixels to the bent picture's (its top left
+    /// corner at 0, 0).
+    pub tris: Vec<super::bend::Tri>,
+    /// The bent picture's size, where its top left corner lies in the picture's pixels, and its
+    /// pixels per picture pixel.
+    pub bent: (u32, u32),
+    pub origin: Vec2,
+    pub bent_scale: f32,
+    /// The picture's pixels the result is mixed back to (within `limit`).
+    pub placed: IRect,
+}
+
+/// What [`apply`] does with the painted box `painted` of a picture under `effects` (pixelates,
+/// then a perspective or a warp), its result kept within `limit`, as sizes and triangles: none
+/// where it works on the picture as it is (no smaller, the bend drawn at its own size), on an
+/// empty box, or under any other chain.
+pub fn bent_work(painted: IRect, effects: &[EffectKind], cap: u32, limit: IRect) -> Option<BentWork> {
+    let (last, before) = effects.split_last()?;
+    let bends = matches!(last, EffectKind::Perspective(_) | EffectKind::Warp(_));
+    if painted.is_empty() || !bends || !before.iter().all(|k| matches!(k, EffectKind::Pixelate { .. })) {
+        return None;
+    }
+    let cap = cap.max(4) as usize;
+    let (w, h) = (painted.width() as usize, painted.height() as usize);
+    // as [`Work::shrink`] makes it smaller: each side rounded, the scale the width's
+    let shrunk = |(w, h): (usize, usize), f: f32, scale: f32| {
+        let (w2, h2) = (((w as f32 * f).round() as usize).max(1), ((h as f32 * f).round() as usize).max(1));
+        ((w2, h2), scale * (w2 as f32 / w.max(1) as f32))
+    };
+    let (mut at, mut scale) = ((w, h), 1.0f32);
+    if w.max(h) > cap {
+        (at, scale) = shrunk(at, cap as f32 / w.max(h) as f32, scale);
+    }
+    let first = at;
+    // the first pixelate's fit (nothing grows before the bend)
+    if !before.is_empty() && at.0.max(at.1) > cap - 2 {
+        (at, scale) = shrunk(at, (cap - 2) as f32 / at.0.max(at.1) as f32, scale);
+    }
+    // the bend's fit, as [`run_all_keeping`] works it out
+    let origin = Vec2::new(painted.x0 as f32, painted.y0 as f32);
+    let (l, t, r, b) = growth(last, (scale, origin), [1.0, 0.0, 0.0, 1.0], at);
+    let grown = (at.0 + l + r).max(at.1 + t + b);
+    let fit = if grown > cap - 2 { (cap - 2) as f32 / grown as f32 } else { 1.0 };
+    if at == (w, h) && fit >= 1.0 {
+        return None;
+    }
+    let (mut tris, rect, _, fit) = bend_plan(last, at, (scale, origin), fit)?;
+    let bent_scale = scale * fit;
+    if bent_scale.is_nan() || bent_scale <= 0.0 {
+        return None;
+    }
+    // as [`redrawn`] draws it and [`run_all_keeping`] moves its corner
+    let [rx0, ry0, rx1, ry1] = rect;
+    let bent = (((rx1 - rx0) as usize).max(1), ((ry1 - ry0) as usize).max(1));
+    let corner = Vec2::new(rx0, ry0);
+    for t in &mut tris {
+        t.to = t.to.map(|p| p - corner);
+    }
+    let origin = origin - Vec2::new(-rx0, -ry0) * (1.0 / bent_scale);
+    // as [`place`] brings it back
+    let x0 = origin.x.floor().max(limit.x0 as f32) as i32;
+    let y0 = origin.y.floor().max(limit.y0 as f32) as i32;
+    let x1 = (origin.x + bent.0 as f32 / bent_scale).ceil().min(limit.x1 as f32) as i32;
+    let y1 = (origin.y + bent.1 as f32 / bent_scale).ceil().min(limit.y1 as f32) as i32;
+    let size = |(w, h): (usize, usize)| (w as u32, h as u32);
+    (x1 > x0 && y1 > y0).then_some(BentWork {
+        painted,
+        first: size(first),
+        size: size(at),
+        scale,
+        tris,
+        bent: size(bent),
+        origin,
+        bent_scale,
+        placed: IRect::new(x0, y0, x1, y1),
+    })
+}
+
 /// Runs `effects` on the shapes `art` (in a layer `width` × `height`), drawn at the quality's full
 /// size (see [`full_size_scale`]) rather than at the layer's pixels, the result brought back to them.
 /// None when there is nothing to draw differently.
@@ -980,14 +1072,31 @@ fn redrawn(work: &mut Work, tris: &[super::bend::Tri], rect: [f32; 4], clamp: bo
 /// box: the whole of it; the mesh's points in the layer's pixels), drawn `fit` times as large (below
 /// 1 when it would pass the quality's size); how far its corner moved.
 fn bend_pass(kind: &EffectKind, work: &mut Work, fit: f32) -> Vec2 {
-    let (w, h) = (work.img.w as f32, work.img.h as f32);
-    let (scale, origin) = (work.scale, work.origin);
+    let Some((tris, rect, clamp, fit)) = bend_plan(kind, (work.img.w, work.img.h), (work.scale, work.origin), fit)
+    else {
+        return Vec2::ZERO;
+    };
+    let shift = redrawn(work, &tris, rect, clamp);
+    work.scale *= fit;
+    shift
+}
+
+/// What [`bend_pass`] draws a working picture `w` × `h` (at `scale`, lying at `origin`) through:
+/// its triangles, the rectangle (working pixels, whole) it draws onto, whether its edge pixels
+/// repeat past it, and the fit it is drawn at; none where it draws nothing.
+fn bend_plan(
+    kind: &EffectKind,
+    (iw, ih): (usize, usize),
+    (scale, origin): (f32, Vec2),
+    fit: f32,
+) -> Option<(Vec<super::bend::Tri>, [f32; 4], bool, f32)> {
+    let (w, h) = (iw as f32, ih as f32);
     let mut tris = match kind {
         EffectKind::Warp(warp) => super::bend::warp_tris(warp, [0.0, 0.0, w, h]),
         EffectKind::Perspective(p) => super::bend::perspective_tris(p, [0.0, 0.0, w, h]),
         EffectKind::Mesh(m) => {
             if !m.draws() {
-                return Vec2::ZERO;
+                return None;
             }
             let to_work = |p: Vec2| (p - origin) * scale;
             let shown = m.shown_points();
@@ -1004,7 +1113,7 @@ fn bend_pass(kind: &EffectKind, work: &mut Work, fit: f32) -> Vec2 {
                 })
                 .collect()
         }
-        _ => return Vec2::ZERO,
+        _ => return None,
     };
     let fit = if fit.is_finite() && fit > 0.0 { fit.min(1.0) } else { 1.0 };
     for t in &mut tris {
@@ -1012,17 +1121,14 @@ fn bend_pass(kind: &EffectKind, work: &mut Work, fit: f32) -> Vec2 {
     }
     let rect = match kind {
         EffectKind::Mesh(m) => mesh_rect(m, scale * fit, origin),
-        EffectKind::Warp(warp) => Some(warp_rect(warp, (work.img.w, work.img.h)).map(|v| v * fit)),
-        EffectKind::Perspective(p) => Some(perspective_rect(p, (work.img.w, work.img.h)).map(|v| v * fit)),
+        EffectKind::Warp(warp) => Some(warp_rect(warp, (iw, ih)).map(|v| v * fit)),
+        EffectKind::Perspective(p) => Some(perspective_rect(p, (iw, ih)).map(|v| v * fit)),
         _ => None,
-    };
-    let Some(rect) = rect else { return Vec2::ZERO };
+    }?;
     let rect = [rect[0].floor(), rect[1].floor(), rect[2].ceil(), rect[3].ceil()];
     // the warp and the perspective repeat their edge pixels past their box; the mesh doesn't
     let clamp = !matches!(kind, EffectKind::Mesh(_));
-    let shift = redrawn(work, &tris, rect, clamp);
-    work.scale *= fit;
-    shift
+    Some((tris, rect, clamp, fit))
 }
 
 /// Runs one effect that works on the picture where it is (made `fit` times as large first); how far

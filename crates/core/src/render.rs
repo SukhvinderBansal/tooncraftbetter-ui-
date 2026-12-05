@@ -4,9 +4,10 @@
 //!
 //! A GPU device its driver loses (a driver reset, the GPU out of memory) draws nothing more: the
 //! thread then lets go of it and of the surface and makes both again on the same window, at once
-//! and then less and less often while that fails ([`tooncraft_gpu::remake_after`]). Nothing of
-//! the project is lost with it: the pictures live on the CPU and the new renderer sends them all
-//! again.
+//! and then less and less often while that fails ([`tooncraft_gpu::remake_after`]); devices lost
+//! again and again before their first frame are made less and less often too, and after a few
+//! with OpenGL ES ([`tooncraft_gpu::remake_after_losses`]). Nothing of the project is lost with
+//! it: the pictures live on the CPU and the new renderer sends them all again.
 //!
 //! The thread draws only while its turn at the window is the current one (see `render_turns`): a
 //! window let go of while a slow frame is made is drawn into no more, and the thread ends as soon
@@ -28,11 +29,18 @@ struct Device {
 }
 
 impl Device {
-    /// A new instance, surface and device on `window`, for the render thread of `turn`.
-    fn make(window: &NativeWindow, turn: u64) -> Result<Device, String> {
+    /// A new instance, surface and device on `window`, for the render thread of `turn`; with
+    /// OpenGL ES only when `gl`.
+    fn make(window: &NativeWindow, turn: u64, gl: bool) -> Result<Device, String> {
         // (the GPU start record says how far it got: a driver that takes the app down leaves it)
         crate::applog::gpu_start(crate::applog::GpuStart::Trying, None);
-        let instance = wgpu::Instance::default();
+        let instance = if gl {
+            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            desc.backends = wgpu::Backends::GL;
+            wgpu::Instance::new(desc)
+        } else {
+            wgpu::Instance::default()
+        };
         let surface =
             crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
         let gpu = Gpu::for_surface(instance, &surface)?;
@@ -47,17 +55,25 @@ impl Device {
 enum Ended {
     /// The thread was told to stop.
     Stopped,
-    /// The device was lost: make another.
-    Lost,
+    /// The device was lost (after it drew a frame or not): make another.
+    Lost { drew: bool },
 }
 
 pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     let mut failed = 0u32;
     let mut losses = 0u32;
+    // losses in a row before their devices drew a frame, and whether devices are made with OpenGL
+    // ES after too many (see tooncraft_gpu::remake_after_losses)
+    let mut unseen = 0u32;
+    let mut gl = false;
     loop {
-        let device = match Device::make(&window, turn) {
+        let device = match Device::make(&window, turn, gl) {
             Ok(d) => d,
             Err(e) => {
+                if gl {
+                    log::warn!("no GPU device with OpenGL ES ({e}): the GPU's other ways tried again");
+                    gl = false;
+                }
                 failed += 1;
                 let wait = tooncraft_gpu::remake_after(failed);
                 // (the first tries, then about once a minute)
@@ -86,16 +102,29 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
         // (the effects' blurs let go of the device with the canvas, unless a newer thread's took
         // them)
         crate::effects_gpu::gpu_work_off(turn);
-        // the surface goes before the device it was configured on
+        // the queue, then the surface, then the device it was configured on (on a lost device the
+        // queue's work in flight holds the window's last image until the queue goes; a panic
+        // letting go of the surface is caught, its swapchain let go of all the same)
         let Device { gpu, surface } = device;
-        drop(surface);
-        drop(gpu);
+        tooncraft_gpu::let_go_of_device_and_surface(gpu, surface);
         match ended {
             Ended::Stopped => break,
-            Ended::Lost => {
+            Ended::Lost { drew } => {
                 losses += 1;
+                unseen = if drew { 0 } else { unseen + 1 };
+                let (wait, with_gl) = tooncraft_gpu::remake_after_losses(unseen);
+                if with_gl && !gl {
+                    log::warn!(
+                        "the GPU device was lost {unseen} times in a row before it drew a frame: the canvas drawn \
+                         with OpenGL ES from now on"
+                    );
+                    gl = true;
+                }
                 // the new device's first frame draws whatever shows
                 shared.state.lock().drawn = 0;
+                if !wait.is_zero() && stopped_within(&shared, wait, turn) {
+                    break;
+                }
             }
         }
     }
@@ -124,7 +153,7 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
     let mut drew = false;
     loop {
         if gpu.watch.is_lost() {
-            return Ended::Lost;
+            return Ended::Lost { drew };
         }
         let (size, total) = {
             let mut st = shared.state.lock();
@@ -173,7 +202,7 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             (st.window_size, st.memory.gpu_total())
         };
         if gpu.watch.is_lost() {
-            return Ended::Lost;
+            return Ended::Lost { drew };
         }
         if reconfigure || config.is_none() {
             // refused (the GPU busy), the next frame tries again
@@ -231,12 +260,19 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             // the window resized or let go of, or the device lost, while the frame was made:
             // nothing drawn into its image (the loop's top sets up again, stops or makes another)
             drop(view);
-            let_go(gpu, frame);
+            tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
             continue;
         };
         let started = Instant::now();
         let commands = crate::paint(&gathered, r, &gpu.device, &gpu.queue, &view, (c.width, c.height));
         gpu.queue.submit([commands]);
+        // (lost as the frame was sent: its image let go of, never presented, which a lost device
+        // refuses keeping the image held; the loop's top makes another device)
+        if gpu.watch.is_lost() {
+            drop(view);
+            tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
+            continue;
+        }
         // exports smooth their frames on this device while it lasts
         if shared.export_gpu.lock().is_none() {
             let watch = Some(gpu.watch.clone());
@@ -250,18 +286,6 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64) -> Ended {
             drew = true;
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
         }
-    }
-}
-
-/// Lets go of the window's image `frame` without drawing into it. On a lost device it is presented:
-/// wgpu's discard then refuses and keeps the image held, and letting go of the surface after
-/// panics ("a SwapchainAcquireSemaphore still in use"); presenting lets go of it whatever the
-/// device's state, and nothing a lost device draws shows anyway.
-fn let_go(gpu: &Gpu, frame: wgpu::SurfaceTexture) {
-    if gpu.watch.is_lost() {
-        gpu.queue.present(frame);
-    } else {
-        drop(frame);
     }
 }
 

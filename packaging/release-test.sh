@@ -103,7 +103,9 @@ expect_notes() {
 about() {
   local full
   full="$(git -C "$repo" rev-parse "$1^{commit}")"
-  echo "These are in-development builds between releases, to test fixes and features that might be implemented for major releases; feedback is welcome. Nightly builds are (not stable). Source: [${full:0:7}]($U/commit/$full)"
+  echo "These are in-development builds between releases, to test fixes and features that might be implemented for major releases; feedback is welcome. Source: [${full:0:7}]($U/commit/$full)"
+  echo
+  echo "Nightly builds are (not stable)."
 }
 notes v1.0.0-nightly.20261205.1
 expect_notes "after a release" "$(about v1.0.0-nightly.20261205.1)" "" "A full list of changes from the previous release (v1.0.0) is available through the [Git commit log between the releases]($U/compare/v1.0.0...v1.0.0-nightly.20261205.1)."

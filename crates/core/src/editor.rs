@@ -1064,6 +1064,53 @@ pub(crate) fn open_clip_of(project: &Project, scene: usize, symbol: Option<Id>) 
     }
 }
 
+/// Moves the end of drawing `i` of `row` by `frames` (see [`Editor::retime_to`]).
+fn retime_end_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool) {
+    let Some((length, end)) = row.drawings.get(i).map(|d| (d.length, d.end())) else { return };
+    let next = row.drawings.get(i + 1).map(|n| n.start);
+    let mut change = i64::from(frames).max(1 - i64::from(length));
+    if change > 0 {
+        if let (false, Some(next)) = (magnet, next) {
+            change = change.min(i64::from(next) - i64::from(end) - 1).max(0);
+        }
+        row.extend(i, change as u32);
+    } else if change < 0 {
+        // the later drawings come back with it when the next one touched it
+        let pulls = magnet && next == Some(end + 1);
+        for (k, d) in row.drawings.iter_mut().enumerate().skip(i) {
+            if k == i {
+                d.length = (i64::from(length) + change) as u32;
+            } else if pulls {
+                d.start = (i64::from(d.start) + change) as u32;
+            }
+        }
+    }
+}
+
+/// Moves the start of drawing `i` of `row` by `frames`, its end staying put (see
+/// [`Editor::retime_to`]); gives the new start.
+fn retime_start_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool) -> Option<u32> {
+    let (start, end) = row.drawings.get(i).map(|d| (d.start, d.end()))?;
+    let before = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map(|p| (p.start, p.end()));
+    let floor = match before {
+        Some((s, _)) if magnet => s + 1,
+        Some((_, e)) => e + 1,
+        None => 1,
+    };
+    let new = (i64::from(start) + i64::from(frames)).clamp(i64::from(floor.min(start)), i64::from(end)) as u32;
+    if let (Some((s, e)), true) = (before, magnet)
+        && (e >= new || e + 1 == start)
+        && let Some(p) = row.drawings.get_mut(i - 1)
+    {
+        // the drawing before gives up the frames taken or follows the start it touched
+        p.length = new - s;
+    }
+    let d = row.drawings.get_mut(i)?;
+    d.start = new;
+    d.length = end - new + 1;
+    Some(new)
+}
+
 /// Rows duplicated in `clip` (`(original, copy)` in `pairs`) linked into its transform hierarchy:
 /// each copy at the end of the list of its original's parent, or of that parent's copy when it was
 /// duplicated too (a copy of a row that followed nothing stays out).
@@ -4118,10 +4165,16 @@ impl Editor {
         true
     }
 
-    /// The grip has been dragged `frames` frames from where it was (negative to the left): the
-    /// end grip lengthens or shortens each drawing (pushing the next ones along when it reaches
-    /// them, leaving a gap when it shrinks); the start grip moves each start, the end staying put,
-    /// never past the drawing before it.
+    /// The grip has been dragged `frames` frames from where it was (negative to the left), each
+    /// drawing keeping at least one frame.
+    ///
+    /// - The end grip lengthens or shortens each drawing. With the magnet on, a longer one pushes
+    ///   the later drawings along as far as it runs into them, and a shorter one that the next
+    ///   drawing touched pulls every later drawing back with it. With the magnet off it only
+    ///   grows into free frames and leaves a gap when it shrinks.
+    /// - The start grip moves each start, the end staying put. With the magnet on, the drawing
+    ///   before follows a start it touched and gives up frames (keeping one) to a start moved
+    ///   into it; with the magnet off a start never passes it and leaves a gap.
     pub fn retime_to(&mut self, frames: i32) {
         let Some(r) = self.retime.as_mut() else { return };
         if r.frames == frames {
@@ -4135,7 +4188,7 @@ impl Editor {
             self.changed();
             return;
         }
-        let scene = self.scene;
+        let (scene, magnet) = (self.scene, self.magnetic);
         let Some(clip) = open_clip(&mut self.project, scene, self.entered.last().map(|e| e.clip)) else { return };
         let mut held_start = None;
         for row in &mut clip.layers {
@@ -4150,23 +4203,13 @@ impl Editor {
                 // the last first, so each push carries those after it whole
                 mine.reverse();
                 for i in mine {
-                    let Some(length) = row.drawings.get(i).map(|d| d.length) else { continue };
-                    let new = (i64::from(length) + i64::from(frames)).max(1) as u32;
-                    if new > length {
-                        row.extend(i, new - length);
-                    } else if let Some(d) = row.drawings.get_mut(i) {
-                        d.length = new;
-                    }
+                    retime_end_of(row, i, frames, magnet);
                 }
             } else {
                 for i in mine {
-                    let floor = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map_or(1, |p| p.end() + 1);
-                    let Some(d) = row.drawings.get_mut(i) else { continue };
-                    let end = d.end();
-                    let start = (i64::from(d.start) + i64::from(frames)).clamp(i64::from(floor), i64::from(end)) as u32;
-                    d.start = start;
-                    d.length = end - start + 1;
-                    if r.drawings.first() == Some(&d.id) {
+                    if let Some(start) = retime_start_of(row, i, frames, magnet)
+                        && row.drawings.get(i).map(|d| d.id) == r.drawings.first().copied()
+                    {
                         held_start = Some(start);
                     }
                 }
@@ -6843,26 +6886,76 @@ mod tests {
         e.undo();
         assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1)]);
         e.redo();
-        // the start grip: never into the previous drawing, the end staying put
+        // the start grip: the drawing before keeps a frame, the end staying put
         e.go_to_frame(2);
         assert!(e.retime_begin(false));
         e.retime_to(-3);
         assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 1)]);
+        // the drawing before follows the start it touched (the magnet is on)
         e.retime_to(1);
-        assert_eq!((spans(&e), e.frame()), (vec![(1, 1), (3, 2), (5, 1)], 3));
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 2), (3, 2), (5, 1)], 3));
         e.retime_end();
-        // shrinking leaves a gap; nothing dragged makes no step
+        // shrinking pulls the touching drawings after back; nothing dragged makes no step
         e.go_to_frame(3);
         e.retime_begin(true);
         e.retime_to(-5);
-        assert_eq!(spans(&e), vec![(1, 1), (3, 1), (5, 1)]);
+        assert_eq!(spans(&e), vec![(1, 2), (3, 1), (4, 1)]);
         e.retime_end();
         e.retime_begin(true);
         e.retime_end();
         e.undo();
-        assert_eq!(spans(&e), vec![(1, 1), (3, 2), (5, 1)]);
+        assert_eq!(spans(&e), vec![(1, 2), (3, 2), (5, 1)]);
         e.go_to_frame(20);
         assert!(!e.retime_begin(true));
+    }
+
+    #[test]
+    fn with_the_magnet_retimed_drawings_stay_together_and_without_it_keep_their_gaps() {
+        let mut e = editor();
+        for _ in 0..3 {
+            e.add_drawing();
+        }
+        // the drawings on frames 2 and 3 selected, both two frames longer, then shorter again
+        e.go_to_frame(2);
+        let third = e.clip().map(|c| c.layers[e.selected_layer()].drawings[2].id).unwrap();
+        e.secondary_drawings.push(third);
+        assert!(e.retime_begin(true));
+        e.retime_to(2);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 3), (8, 1)]);
+        assert!(e.retime_begin(true));
+        e.retime_to(-2);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1), (4, 1)]);
+        // the start grip takes frames from the drawing before, which keeps one
+        e.go_to_frame(3);
+        e.secondary_drawings.clear();
+        assert!(e.retime_begin(false));
+        e.retime_to(-4);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (3, 1), (4, 1)]);
+        e.go_to_frame(2);
+        e.secondary_drawings.push(third);
+        assert!(e.retime_begin(true));
+        e.retime_to(2);
+        e.retime_end();
+        // without the magnet: gaps when shorter, only free frames when longer, starts never
+        // into the drawing before
+        e.set_magnetic(false);
+        assert!(e.retime_begin(true));
+        e.retime_to(-2);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 1), (5, 1), (8, 1)]);
+        assert!(e.retime_begin(true));
+        e.retime_to(5);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 3), (8, 1)]);
+        assert!(e.retime_begin(false));
+        e.retime_to(-3);
+        assert_eq!(spans(&e), vec![(1, 1), (2, 3), (5, 3), (8, 1)]);
+        e.retime_to(1);
+        e.retime_end();
+        assert_eq!(spans(&e), vec![(1, 1), (3, 2), (6, 2), (8, 1)]);
     }
 
     #[test]

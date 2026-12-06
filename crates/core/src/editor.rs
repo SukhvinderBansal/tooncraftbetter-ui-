@@ -4419,16 +4419,32 @@ impl Editor {
         self.quick_delete_rows = rows;
     }
 
-    /// Lengthens the drawing on the current frame of each selected row by a frame. One undo step.
+    /// Lengthens the drawing on the current frame of each selected row by a frame (the later ones
+    /// pushed along when the next frame is taken). On an empty frame the drawing before stretches
+    /// to it; with none before, a new drawing fills the row from its first frame to it. One undo
+    /// step.
     pub fn extend_drawing(&mut self) -> bool {
         self.step(Step::DrawingExtended, |e| {
             let (rows, frame) = (e.drawing_rows(), e.frame);
-            let Some(clip) = e.clip_mut() else { return false };
             let mut done = false;
             for k in rows {
-                let Some(row) = clip.layers.get_mut(k) else { continue };
-                let Some(i) = row.drawing_at(frame) else { continue };
-                row.extend(i, 1);
+                let fresh = e
+                    .clip()
+                    .and_then(|c| c.layers.get(k))
+                    .is_some_and(|r| r.drawing_at(frame).is_none() && r.drawing_before(frame).is_none())
+                    .then(|| e.project.new_drawing(1, frame));
+                let Some(row) = e.clip_mut().and_then(|c| c.layers.get_mut(k)) else { continue };
+                if let Some(i) = row.drawing_at(frame) {
+                    row.extend(i, 1);
+                } else if let Some((i, end)) =
+                    row.drawing_before(frame).and_then(|i| row.drawings.get(i).map(|d| (i, d.end())))
+                {
+                    row.extend(i, frame - end);
+                } else if let Some(d) = fresh {
+                    row.insert(d);
+                } else {
+                    continue;
+                }
                 done = true;
             }
             done
@@ -6243,6 +6259,32 @@ mod tests {
         assert!(e.split_drawing());
         assert_eq!(spans(&e), vec![(1, 1), (2, 9)]);
         assert_eq!((1..=10).map(|f| seen(&e, f)).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn extend_on_a_later_empty_frame_stretches_the_drawing_before_to_it() {
+        let mut e = editor();
+        e.add_drawing();
+        // on a drawing: a frame longer, the next one pushed along
+        e.go_to_frame(1);
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e), vec![(1, 2), (3, 1)]);
+        // on an empty frame further on: the drawing before reaches it, in one step
+        e.go_to_frame(8);
+        assert!(e.extend_drawing());
+        assert_eq!((spans(&e), e.frame()), (vec![(1, 2), (3, 6)], 8));
+        assert!(e.undo());
+        assert_eq!(spans(&e), vec![(1, 2), (3, 1)]);
+        // with no drawing before the frame, a new one fills the row up to it
+        e.add_layer();
+        e.go_to_frame(1);
+        assert!(e.delete_drawing());
+        assert!(spans(&e).is_empty());
+        e.go_to_frame(4);
+        assert!(e.extend_drawing());
+        assert_eq!(spans(&e), vec![(1, 4)]);
+        assert!(e.undo());
+        assert!(spans(&e).is_empty());
     }
 
     #[test]

@@ -56,6 +56,11 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 rustix = { version = "1", default-features = false, features = ["std", "event"] }
 
+# OpenGL, the last backend the window tries where Vulkan and Direct3D 12 can't start (old or broken
+# drivers)
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+wgpu = { workspace = true, features = ["gles"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { workspace = true, features = ["metal"] }
 

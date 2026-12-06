@@ -5,7 +5,7 @@
 //! log's folder keeps the stage the latest start got to, with the build and the GPU's driver it
 //! was kept by: a new build or driver starts from the first again.
 
-use tooncraft_gpu::wgpu::{Backend, DeviceType};
+use tooncraft_gpu::wgpu::{Backend, Backends, DeviceType};
 
 /// Intel's PCI vendor number, as its GPUs give it.
 pub const INTEL: u32 = 0x8086;
@@ -50,6 +50,12 @@ pub fn backend_order(system: System, gpu: Option<(u32, DeviceType)>) -> Vec<Back
         System::Linux => vec![Backend::Vulkan, Backend::Gl],
         System::Mac => vec![Backend::Metal],
     }
+}
+
+/// Of `order`, the backends this build can make (`built`, those wgpu was built with): a start never
+/// tries one that isn't there.
+pub fn only_built(order: Vec<Backend>, built: Backends) -> Vec<Backend> {
+    order.into_iter().filter(|&b| built.contains(Backends::from(b))).collect()
 }
 
 /// The GPU the window draws with, of `gpus` (vendor and type, as listed): the first discrete one,
@@ -193,6 +199,16 @@ mod tests {
         assert_eq!(backend_order(System::WindowsArm, None), [Backend::Dx12, Backend::Vulkan, Backend::Gl]);
         assert_eq!(backend_order(System::Linux, intel), [Backend::Vulkan, Backend::Gl]);
         assert_eq!(backend_order(System::Mac, None), [Backend::Metal]);
+    }
+
+    #[test]
+    fn a_backend_the_build_lacks_is_left_out_of_the_order() {
+        let order = backend_order(System::Windows, None);
+        assert_eq!(only_built(order.clone(), Backends::VULKAN | Backends::DX12), [Backend::Vulkan, Backend::Dx12]);
+        let intel = backend_order(System::Windows, Some((INTEL, DeviceType::IntegratedGpu)));
+        assert_eq!(only_built(intel, Backends::DX12 | Backends::GL), [Backend::Dx12, Backend::Gl]);
+        assert_eq!(only_built(order.clone(), Backends::all()), order);
+        assert!(only_built(order, Backends::empty()).is_empty());
     }
 
     #[test]

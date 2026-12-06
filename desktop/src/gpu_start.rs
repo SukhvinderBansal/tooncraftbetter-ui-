@@ -53,7 +53,7 @@ pub fn plan() -> &'static Plan {
         let kinds: Vec<_> = gpus.iter().map(|g| (g.vendor, g.device_type)).collect();
         let picked = desktop_start::picked_gpu(&kinds);
         let gpu = gpus.iter().find(|g| Some((g.vendor, g.device_type)) == picked);
-        let order = desktop_start::backend_order(system, picked);
+        let order = order_for(system, picked);
         if let Some(g) = gpu {
             log::info!(
                 "the GPU to draw with is {} (vendor {:#06x}, driver {}): the backends in the order {order:?}",
@@ -66,6 +66,11 @@ pub fn plan() -> &'static Plan {
         let key = desktop_start::record_key(env!("TOONCRAFT_VERSION"), &this_build(), driver);
         Plan { order, key }
     })
+}
+
+/// The backends to try on `system` drawing with `picked`, of those this build has.
+fn order_for(system: System, picked: Option<(u32, wgpu::DeviceType)>) -> Vec<Backend> {
+    desktop_start::only_built(desktop_start::backend_order(system, picked), wgpu::Instance::enabled_backend_features())
 }
 
 /// This app file, as a number of its own (its size and when it was written): a nightly keeps the
@@ -284,6 +289,23 @@ mod tests {
         assert_eq!(line(&["a \"b\"", "C:\\dir\\"]), "\"a \\\"b\\\"\" \"C:\\dir\\\\\"");
         assert_eq!(line(&["x\\\\\"y"]), "\"x\\\\\\\\\\\"y\"");
         assert_eq!(command_line(&[]), [0]);
+    }
+
+    /// The order lists only backends this build can make; on Windows and Linux OpenGL is one of
+    /// them (the try left where Vulkan and Direct3D 12 can't start).
+    #[test]
+    fn the_order_lists_only_backends_this_build_can_make() {
+        use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu};
+        let built = wgpu::Instance::enabled_backend_features();
+        let gpus = [None, Some((0x10de, DiscreteGpu)), Some((desktop_start::INTEL, IntegratedGpu))];
+        for picked in gpus {
+            let order = order_for(System::this(), picked);
+            assert!(!order.is_empty(), "{picked:?}");
+            assert!(order.iter().all(|&b| built.contains(wgpu::Backends::from(b))), "{order:?} of {built:?}");
+            if System::this() != System::Mac {
+                assert!(order.contains(&Backend::Gl), "{order:?}");
+            }
+        }
     }
 
     #[test]

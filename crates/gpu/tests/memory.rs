@@ -210,7 +210,7 @@ fn thirty_layers(side: u32, budget: u64) {
 
 /// Vulkan off (OpenGL ES alone, as on a device without Vulkan, where the canvas falls back to it):
 /// a device is made and draws the canvas as the usual way's does, within a level. Skipped where
-/// there is no OpenGL: wgpu is built with it for Android alone (run on a device).
+/// there is no OpenGL: wgpu is built with it for Android and the Windows and Linux desktop app.
 #[test]
 fn with_vulkan_off_opengl_es_draws_the_canvas_the_same() {
     let Some(gpu) = gpu() else { return };

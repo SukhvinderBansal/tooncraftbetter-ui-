@@ -37,6 +37,42 @@ pub(crate) fn make_either<T>(
     }
 }
 
+/// The one GPU backend a window's instance is made with: Vulkan the usual way, OpenGL ES when
+/// `gl`; never both. A window takes one producer of pictures at a time, and a surface made on an
+/// instance with both backends makes Vulkan's on the window as well, which connects the window at
+/// once. Where the device then comes from OpenGL ES (a phone whose Vulkan GPU isn't offered), its
+/// own surface is refused on that window every time it is set up (`EGL_BAD_ALLOC`), and the canvas
+/// stays black.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn way_backends(gl: bool) -> tooncraft_gpu::wgpu::Backends {
+    if gl { tooncraft_gpu::wgpu::Backends::GL } else { tooncraft_gpu::wgpu::Backends::VULKAN }
+}
+
+/// Times in a row an OpenGL ES device's window surface is refused as it is set up, before its
+/// first frame, after which its frames are copied into the window (see [`copies_frames`]): about
+/// half a second, well before the device counts as one that can't draw.
+pub(crate) const COPIED_AFTER: u32 = 30;
+const _: () = assert!(COPIED_AFTER < FIRST_FRAME_TRIES);
+
+/// Whether a device draws its frames off the screen and copies each into the window's own buffer,
+/// in the place of a surface on the window: one made with OpenGL ES (`gl_device`) that hasn't
+/// `drew` a frame and whose surface was refused `unset` times in a row as it was set up (a driver
+/// that makes no window surface). Never the usual way's: its surface holds the window, and the
+/// device is made with OpenGL ES next.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn copies_frames(gl_device: bool, drew: bool, unset: u32) -> bool {
+    gl_device && !drew && unset >= COPIED_AFTER
+}
+
+/// The log's line, once a window, when its frames are copied from then on.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn copied_line(name: &str, unset: u32) -> String {
+    format!(
+        "the window's surface was refused {unset} times in a row on OpenGL ES ({name}): the canvas is drawn off the \
+         screen and each frame copied into the window from now on (slower)"
+    )
+}
+
 /// Tries at a device's first frame that the window's surface refused (not set up, or no image
 /// given) after which the device counts as one that can't draw (a second or two).
 pub(crate) const FIRST_FRAME_TRIES: u32 = 100;
@@ -161,6 +197,95 @@ impl CanvasWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tooncraft_gpu::wgpu;
+
+    /// A window as Android has them, in a model: one producer connected at a time, a second
+    /// refused (what EGL answers with `EGL_BAD_ALLOC`).
+    #[derive(Default)]
+    struct Window {
+        connected: std::cell::Cell<bool>,
+    }
+
+    /// A producer connected to a [`Window`] until it is dropped.
+    struct Connected<'a>(&'a Window);
+
+    impl Window {
+        fn connect(&self) -> Result<Connected<'_>, String> {
+            if self.connected.replace(true) {
+                return Err("the window is connected already".to_owned());
+            }
+            Ok(Connected(self))
+        }
+    }
+
+    impl Drop for Connected<'_> {
+        fn drop(&mut self) {
+            self.0.connected.set(false);
+        }
+    }
+
+    /// A device made on `window` from an instance with `backends`, in the model: a surface for
+    /// each backend (Vulkan's connects the window as it is made), then the device on Vulkan when
+    /// it has a GPU to offer (`vulkan_gpu`), else on OpenGL ES, whose surface connects the window
+    /// as it is set up. What stays connected with the device.
+    fn made_on(window: &Window, backends: wgpu::Backends, vulkan_gpu: bool) -> Result<Vec<Connected<'_>>, String> {
+        let mut held = Vec::new();
+        if backends.contains(wgpu::Backends::VULKAN) {
+            held.push(window.connect()?);
+            if vulkan_gpu {
+                return Ok(held);
+            }
+        }
+        if backends.contains(wgpu::Backends::GL) {
+            held.push(window.connect().map_err(|e| format!("OpenGL ES's surface refused: {e}"))?);
+            return Ok(held);
+        }
+        Err("no GPU".to_owned())
+    }
+
+    /// The black canvas of the PowerVR Rogue GE8300 and GE8320 phones: an instance with both
+    /// backends made Vulkan's surface on the window, the device came from OpenGL ES (no Vulkan GPU
+    /// offered), and OpenGL ES's own surface was refused every time. One backend alone each way
+    /// leaves the window to the one that draws.
+    #[test]
+    fn a_window_is_taken_by_one_backend_alone_each_way() {
+        for gl in [false, true] {
+            assert_eq!(way_backends(gl).bits().count_ones(), 1, "one backend alone (OpenGL ES: {gl})");
+        }
+        assert!(way_backends(false).intersection(way_backends(true)).is_empty());
+        assert_eq!(way_backends(true), wgpu::Backends::GL);
+        let window = Window::default();
+        // as it was: both backends, and no Vulkan GPU to use
+        let both = made_on(&window, wgpu::Backends::all(), false);
+        assert!(both.is_err_and(|e| e.contains("OpenGL ES's surface refused")));
+        // one each way: the usual way finds no GPU and lets go of the window, OpenGL ES takes it
+        let made = make_either(false, |gl| made_on(&window, way_backends(gl), false));
+        assert!(made.is_ok_and(|(held, gl)| gl && held.len() == 1));
+        // OpenGL ES first (as the run after), the same
+        let made = make_either(true, |gl| made_on(&window, way_backends(gl), false));
+        assert!(made.is_ok_and(|(held, gl)| gl && held.len() == 1));
+        // and a Vulkan GPU that can be used keeps the window alone
+        let made = make_either(false, |gl| made_on(&window, way_backends(gl), true));
+        assert!(made.is_ok_and(|(held, gl)| !gl && held.len() == 1));
+        assert!(!window.connected.get(), "every device let go of the window");
+    }
+
+    /// A driver that makes no window surface for OpenGL ES at all: after enough refusals in a row
+    /// the frames are copied into the window. Not the usual way's device (OpenGL ES comes next),
+    /// nor one that has drawn.
+    #[test]
+    fn frames_are_copied_once_opengl_ess_surface_is_refused_often_enough() {
+        assert!(!copies_frames(true, false, 0));
+        assert!(!copies_frames(true, false, COPIED_AFTER - 1));
+        assert!(copies_frames(true, false, COPIED_AFTER));
+        assert!(!copies_frames(false, false, COPIED_AFTER * 10));
+        assert!(!copies_frames(true, true, COPIED_AFTER * 10));
+        // (before the device counts as one that can't draw)
+        assert!(!never_draws(false, COPIED_AFTER, 0));
+        let line = copied_line("PowerVR Rogue GE8300", COPIED_AFTER);
+        assert!(line.contains("refused 30 times") && line.contains("PowerVR Rogue GE8300"), "{line}");
+        assert!(line.contains("copied into the window"), "{line}");
+    }
 
     /// The PowerVR Rogue GE8xxx's Vulkan driver crashed the app soon after a project opened, its
     /// canvas black, on each phone seen with one (the 32-bit library on Android 13 and 14): its

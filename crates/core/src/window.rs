@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use jni_sys::{JNIEnv, jclass, jlong, jobject};
+use ndk::hardware_buffer_format::HardwareBufferFormat;
 use ndk::native_window::NativeWindow;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, RawWindowHandle};
 use tooncraft_gpu::wgpu;
@@ -67,4 +68,31 @@ pub(crate) fn create_surface(
     // SAFETY: the handle is a live ANativeWindow, and the render thread, which owns both, drops
     // the surface before the window.
     unsafe { instance.create_surface_unsafe(target) }.map_err(|e| e.to_string())
+}
+
+/// Shows a frame drawn off the screen on `window`: its `pixels` (`size` pixels of 4 bytes: red,
+/// green, blue and one unused; rows without padding) copied into the window's own next buffer,
+/// which is then shown. For a window that takes no surface of the GPU's (see
+/// `canvas_trouble::copies_frames`); no surface may be set up on it meanwhile, nor after.
+pub(crate) fn show_copied(window: &NativeWindow, pixels: &[u8], size: (u32, u32)) -> Result<(), String> {
+    let (Ok(width), Ok(height)) = (i32::try_from(size.0), i32::try_from(size.1)) else {
+        return Err(format!("a frame of {}\u{d7}{} is larger than a window's buffer", size.0, size.1));
+    };
+    // (each frame: a surface tried on the window meanwhile sets its own)
+    window
+        .set_buffers_geometry(width, height, Some(HardwareBufferFormat::R8G8B8X8_UNORM))
+        .map_err(|e| format!("the window's buffers took no {width}\u{d7}{height} of 4 bytes a pixel: {e}"))?;
+    let mut buffer = window.lock(None).map_err(|e| format!("the window gave no buffer to copy into: {e}"))?;
+    let (stride, shape, format) = (buffer.stride(), (buffer.width(), buffer.height()), buffer.format());
+    let copied = match buffer.bytes() {
+        Some(bytes) if format.bytes_per_pixel() == Some(4) => {
+            tooncraft_gpu::copy_rows(pixels, size, bytes, stride, shape);
+            Ok(())
+        }
+        _ => Err(format!("the window's buffer is in {format:?}, not 4 bytes a pixel")),
+    };
+    // (the buffer goes back to the window either way; ndk panics when the window refuses it, as
+    // one let go of meanwhile does: caught, an error like the others)
+    let shown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(buffer)));
+    copied.and_then(|()| shown.map_err(|_| "the window took the buffer back with an error".to_owned()))
 }

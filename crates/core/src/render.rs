@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ndk::native_window::NativeWindow;
-use tooncraft_gpu::{Gpu, Renderer, wgpu};
+use tooncraft_gpu::{CopiedFrames, Gpu, Renderer, wgpu};
 
 use crate::Shared;
 use crate::render_turns::turn_over;
@@ -33,18 +33,16 @@ struct Device {
 }
 
 impl Device {
-    /// A new instance, surface and device on `window`, for the render thread of `turn`; with
-    /// OpenGL ES only when `gl`.
+    /// A new instance, surface and device on `window`, for the render thread of `turn`: with
+    /// OpenGL ES alone when `gl`, else with Vulkan alone.
     fn make(window: &NativeWindow, turn: u64, gl: bool) -> Result<Device, String> {
         // (the GPU start record says how far it got: a driver that takes the app down leaves it)
         crate::applog::gpu_start(crate::applog::GpuStart::Trying, None);
-        let instance = if gl {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = wgpu::Backends::GL;
-            wgpu::Instance::new(desc)
-        } else {
-            wgpu::Instance::default()
-        };
+        // (one backend alone: an instance with both makes Vulkan's surface on the window too, which
+        // takes the window from OpenGL ES's own; see canvas_trouble::way_backends)
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = crate::canvas_trouble::way_backends(gl);
+        let instance = wgpu::Instance::new(desc);
         let surface =
             crate::window::create_surface(&instance, window).map_err(|e| format!("the window's surface: {e}"))?;
         // (a GPU whose usual way crashes in its driver isn't tried that way: the device is made
@@ -61,6 +59,13 @@ impl Device {
         crate::effects_gpu::gpu_work_on(&gpu, turn);
         Ok(Device { gpu, surface })
     }
+}
+
+/// What a frame is drawn into: its size in pixels and its format.
+struct Shape {
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
 }
 
 /// Why drawing on a device ended.
@@ -81,8 +86,17 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
     // ES after too many (see tooncraft_gpu::remake_after_losses)
     let mut unseen = 0u32;
     let mut gl = crate::applog::gl_first();
+    // whether frames are copied into the window (see canvas_trouble::copies_frames): from then on
+    // the window is the copies' while it lasts and takes no surface, so its devices are made with
+    // OpenGL ES alone (Vulkan's surface would be made on the window)
+    let mut copies = false;
     loop {
-        let device = match crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, turn, gl)) {
+        let made = if copies {
+            Device::make(&window, turn, true).map(|d| (d, true))
+        } else {
+            crate::canvas_trouble::make_either(gl, |gl| Device::make(&window, turn, gl))
+        };
+        let device = match made {
             Ok((d, with_gl)) => {
                 gl = with_gl;
                 d
@@ -106,7 +120,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
             log::warn!("drawing again on a new GPU device after {losses} lost (tries {})", failed + 1);
         }
         failed = 0;
-        let ended = draw_until_lost(&shared, &device, turn, gl);
+        let ended = draw_until_lost(&shared, &device, &window, turn, gl, &mut copies);
         // (exports smooth on this device only while the canvas draws on it; a newer thread's own
         // device stays)
         {
@@ -139,7 +153,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
                     if gl { "with OpenGL ES" } else { "the usual way" },
                     wait.as_millis()
                 );
-                gl = !gl;
+                gl = copies || !gl;
                 if stopped_within(&shared, wait, turn) {
                     break;
                 }
@@ -180,7 +194,14 @@ fn stopped_within(shared: &Shared, wait: Duration, turn: u64) -> bool {
     true
 }
 
-fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> Ended {
+fn draw_until_lost(
+    shared: &Shared,
+    device: &Device,
+    window: &NativeWindow,
+    turn: u64,
+    gl: bool,
+    copies: &mut bool,
+) -> Ended {
     let Device { gpu, surface } = device;
     // what made the device and how long its first frame takes, for the log: a canvas reported
     // black says whether any frame reached the screen, and on what
@@ -188,7 +209,11 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
     let made = Instant::now();
     let mut told_no_frame = false;
     let mut renderer: Option<Renderer> = None;
-    let mut config: Option<wgpu::SurfaceConfiguration> = None;
+    let mut config: Option<Shape> = None;
+    // the frames drawn off the screen and copied into the window, while `copies`
+    let mut copied: Option<CopiedFrames> = None;
+    // times in a row the window's surface was refused as it was set up
+    let mut unset = 0u32;
     let mut reconfigure = true;
     let mut drew = false;
     // the system's word that it is short of memory, as last acted on
@@ -268,8 +293,25 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
             return Ended::Lost { drew };
         }
         if reconfigure || config.is_none() {
-            // refused (the GPU busy), the next frame tries again
-            config = configure(gpu, surface, size);
+            if *copies {
+                let frames = CopiedFrames::new(&gpu.device, size);
+                let (width, height) = frames.size();
+                config = Some(Shape { width, height, format: tooncraft_gpu::COPIED_FORMAT });
+                copied = Some(frames);
+            } else {
+                // refused (the GPU busy), the next frame tries again
+                config =
+                    configure(gpu, surface, size).map(|c| Shape { width: c.width, height: c.height, format: c.format });
+                unset = if config.is_some() { 0 } else { unset + 1 };
+                // an OpenGL ES surface refused again and again: no surface on the window from now
+                // on, its frames copied into it
+                if crate::canvas_trouble::copies_frames(info.backend == wgpu::Backend::Gl, drew, unset) {
+                    log::warn!("{}", crate::canvas_trouble::copied_line(&info.name, unset));
+                    *copies = true;
+                    reconfigure = true;
+                    continue;
+                }
+            }
             reconfigure = config.is_none();
             if let Some(c) = config.as_ref()
                 && renderer.as_ref().is_none_or(|r| r.format() != c.format)
@@ -294,37 +336,45 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
                 r.texture_bytes().total() >> 20
             );
         }
-        let frame = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) => f,
-            wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
-                reconfigure = true;
-                f
-            }
-            // (an unconfigured surface says Validation: configured again, never waited on for good)
-            got @ (wgpu::CurrentSurfaceTexture::Outdated
-            | wgpu::CurrentSurfaceTexture::Lost
-            | wgpu::CurrentSurfaceTexture::Validation) => {
-                let said = crate::applog::surface_said(&got);
-                crate::applog::surface_trouble(&format!("{said} at {}\u{d7}{}: set up again", c.width, c.height));
-                reconfigure = true;
-                refused += 1;
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-            got @ wgpu::CurrentSurfaceTexture::Timeout => {
-                crate::applog::surface_trouble(&format!("{}: tried again", crate::applog::surface_said(&got)));
-                refused += 1;
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
-            wgpu::CurrentSurfaceTexture::Occluded => {
-                std::thread::sleep(Duration::from_millis(4));
-                continue;
-            }
+        let frame = if copied.is_some() {
+            None
+        } else {
+            Some(match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) => f,
+                wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                    reconfigure = true;
+                    f
+                }
+                // (an unconfigured surface says Validation: configured again, never waited on for good)
+                got @ (wgpu::CurrentSurfaceTexture::Outdated
+                | wgpu::CurrentSurfaceTexture::Lost
+                | wgpu::CurrentSurfaceTexture::Validation) => {
+                    let said = crate::applog::surface_said(&got);
+                    crate::applog::surface_trouble(&format!("{said} at {}\u{d7}{}: set up again", c.width, c.height));
+                    reconfigure = true;
+                    refused += 1;
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+                got @ wgpu::CurrentSurfaceTexture::Timeout => {
+                    crate::applog::surface_trouble(&format!("{}: tried again", crate::applog::surface_said(&got)));
+                    refused += 1;
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+                wgpu::CurrentSurfaceTexture::Occluded => {
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+            })
         };
         // (the window's image taken before the frame is gathered, so the pen's moves it takes in
         // are the latest when the image comes: waiting for one after them would show them older)
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let view = match (frame.as_ref(), copied.as_ref()) {
+            (Some(f), _) => f.texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            (None, Some(frames)) => frames.view(),
+            (None, None) => continue,
+        };
         // the session held only to take what the frame's heavy pictures are made from and to
         // gather the frame: its pictures are made, sent and its commands made with it let go, so
         // the app's thread never waits on them
@@ -335,7 +385,9 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
             // the window resized or let go of, or the device lost, while the frame was made:
             // nothing drawn into its image (the loop's top sets up again, stops or makes another)
             drop(view);
-            tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
+            if let Some(frame) = frame {
+                tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
+            }
             continue;
         };
         let started = Instant::now();
@@ -347,7 +399,9 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
         // refuses keeping the image held; the loop's top makes another device)
         if gpu.watch.is_lost() {
             drop(view);
-            tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
+            if let Some(frame) = frame {
+                tooncraft_gpu::let_go_of_image(frame, &gpu.watch);
+            }
             continue;
         }
         // exports smooth their frames on this device while it lasts
@@ -356,7 +410,21 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
             *shared.export_gpu.lock() =
                 Some(crate::export_frames::ExportGpu { device: gpu.device.clone(), queue: gpu.queue.clone(), watch });
         }
-        gpu.queue.present(frame);
+        match (frame, copied.as_ref()) {
+            (Some(frame), _) => gpu.queue.present(frame),
+            // read back, and copied into the window's own buffer
+            (None, Some(frames)) => {
+                let shown = frames.pixels(gpu).and_then(|px| crate::window::show_copied(window, &px, frames.size()));
+                if let Err(e) = shown {
+                    crate::applog::surface_trouble(&format!("a frame wasn't copied into the window: {e}"));
+                    refused += 1;
+                    reconfigure = true;
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
+            }
+            (None, None) => {}
+        }
         shared.frame_took(&gathered, started.elapsed());
         shared.gpu_memory_look(r, &gpu.device);
         if !drew {
@@ -366,7 +434,8 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
             drew = true;
             shared.state.lock().canvas_watch.made();
             crate::applog::gpu_start(crate::applog::GpuStart::Drew, Some(gpu));
-            let (backend, format) = (format!("{:?}", info.backend), format!("{:?}", c.format));
+            let way = if copied.is_some() { " copied into the window" } else { "" };
+            let (backend, format) = (format!("{:?}", info.backend), format!("{:?}{way}", c.format));
             log::info!(
                 "{}",
                 crate::canvas_trouble::first_frame_line(

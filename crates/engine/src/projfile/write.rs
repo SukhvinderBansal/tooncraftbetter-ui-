@@ -2797,9 +2797,13 @@ impl<'a> Writer<'a> {
         if view.effects_enabled != then.effects_enabled {
             m.insert("eE".into(), json!(view.effects_enabled));
         }
-        if view.export != then.export {
-            let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
-            let over = export_settings(m.get("exS"), &view.export, self.p, &scene);
+        // an unset size is written as the clip's own: rewritten when that changed under it (a
+        // cropped canvas, a camera's new picture), or it reads back as a size set to the old one
+        let scene = view.scene.as_ref().map_or(Value::Null, |s| json!(s));
+        let over = export_settings(m.get("exS"), &view.export, self.p, &scene);
+        let size = |x: &Value| x.get("re").map(|r| (i64_at(r, "w"), i64_at(r, "h")));
+        let resized = m.get("exS").is_some_and(|was| size(was) != size(&over));
+        if view.export != then.export || resized {
             m.insert("exS".into(), over);
         }
         if view.onion != then.onion {

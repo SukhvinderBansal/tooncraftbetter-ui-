@@ -565,6 +565,30 @@ fn the_export_settings_are_kept_with_the_project() {
 }
 
 #[test]
+fn an_unset_export_size_follows_a_resized_canvas_through_a_save() {
+    let (p, state) = sample();
+    let mut first = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert_eq!(first.state.export.size, None);
+    // the canvas grows (Crop past its sides) and nothing else of the export changes
+    first.project.width = 200;
+    let bytes = write(&first.project, &first.state, NOW).unwrap();
+    let es = meta(&tables(&unpack(&bytes).1["data"]), "eS");
+    assert_eq!(es["exS"]["re"], json!({"w": 200, "h": 90}));
+    // reopened, the export takes the new canvas, not a size set to the old one
+    let back = read(&bytes).unwrap();
+    assert_eq!(back.state.export.size, None);
+    assert_eq!(super::ProjectExport::default_size(&back.project, back.state.export.clip), (200, 90));
+    // a size that was set stays through the same change
+    let mut set = back;
+    set.state.export.size = Some((100, 50));
+    let set = read(&write(&set.project, &set.state, NOW).unwrap()).unwrap();
+    let mut grown = set;
+    grown.project.width = 240;
+    let again = read(&write(&grown.project, &grown.state, NOW).unwrap()).unwrap();
+    assert_eq!(again.state.export.size, Some((100, 50)));
+}
+
+#[test]
 fn the_export_size_goes_with_the_clip_it_was_set_in() {
     let (mut p, mut state) = sample();
     let clip = p.new_clip("Walk", (100, 50), 12);

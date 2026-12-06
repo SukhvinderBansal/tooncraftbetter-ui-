@@ -548,6 +548,22 @@ impl Keymap {
     }
 }
 
+/// Whether `s` works while the crop tool is in hand: the view's zoom, undo and redo (the crop's
+/// own steps), fullscreen and Close Menu. Tools, the colour picker, panels, pages and edits wait
+/// until the crop is put down.
+pub fn works_while_cropping(s: Shortcut) -> bool {
+    matches!(
+        s,
+        Shortcut::Undo
+            | Shortcut::Redo
+            | Shortcut::ZoomIn
+            | Shortcut::ZoomOut
+            | Shortcut::ZoomToFit
+            | Shortcut::Fullscreen
+            | Shortcut::CloseMenu
+    )
+}
+
 /// The shortcut for `key` with the modifiers held, by the keys each has at first.
 #[uniffi::export]
 pub fn shortcut_for(key: String, command: bool, shift: bool, alt: bool) -> Option<Shortcut> {
@@ -766,6 +782,15 @@ mod tests {
         assert_eq!(map.record(Shortcut::Paste, c.clone()), Ok(true));
         assert_eq!(map.clear(Shortcut::Copy), Err((c.clone(), Shortcut::Paste)));
         assert_eq!((map.combo(Shortcut::Copy), map.combo(Shortcut::Paste)), (None, Some(&c)));
+    }
+
+    #[test]
+    fn only_the_view_undo_and_close_keys_work_while_cropping() {
+        assert!(works_while_cropping(Shortcut::Undo) && works_while_cropping(Shortcut::ZoomIn));
+        assert!(!works_while_cropping(Shortcut::ColourPicker));
+        assert!(!works_while_cropping(Shortcut::Tool { tool: Tool::Pipette }));
+        assert!(!works_while_cropping(Shortcut::Tool { tool: Tool::Brush }));
+        assert!(!works_while_cropping(Shortcut::RotateClockwise));
     }
 
     #[test]

@@ -326,3 +326,11 @@ fn a_symbol_clips_crop_undone_inside_it_keeps_its_content_and_from_outside_fits_
     e.fit();
     assert_eq!(e.view(), view);
 }
+
+#[test]
+fn a_long_press_takes_no_pipette_up_while_cropping() {
+    let mut e = editor();
+    assert!(e.cropping() && !e.long_press_allowed());
+    e.end_crop();
+    assert!(e.long_press_allowed());
+}

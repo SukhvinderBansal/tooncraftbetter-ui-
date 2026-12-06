@@ -134,9 +134,10 @@ impl Editor {
     }
 
     /// Whether a long press may take the pipette up now (the press under way holds none of the
-    /// tool's handles, and Liquify isn't in use).
+    /// tool's handles, Liquify isn't in use, and the crop tool isn't in hand: its presses are its
+    /// rectangle's).
     pub fn long_press_allowed(&self) -> bool {
-        if self.guide_pressing() || self.gradient_pressed() {
+        if self.cropping() || self.guide_pressing() || self.gradient_pressed() {
             return false;
         }
         match self.tool {

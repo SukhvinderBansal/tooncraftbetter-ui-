@@ -2507,12 +2507,23 @@ impl Session {
             if st.editor.text_editing() {
                 return None;
             }
+            // while the crop tool is in hand, only the view's zoom, undo and redo, fullscreen,
+            // Close Menu and the interface size keys work (no tool, colour picker, panel or edit)
+            let cropping = st.editor.cropping();
+            let held_by_crop =
+                |s: Shortcut| cropping && !keys::works_while_cropping(s) && interface_size::size_key(s).is_none();
             let Some(shortcut) = st.keymap.shortcut(&combo) else {
+                if cropping {
+                    return None;
+                }
                 // keys the app's own don't use, offered to the plugins' bindings
                 let plugins = st.plugins.clone()?;
                 let (_, shortcut) = plugins.key_press(st, &combo, now);
                 return shortcut;
             };
+            if held_by_crop(shortcut) {
+                return None;
+            }
             match interface_size::size_key(shortcut) {
                 Some(k) => st.interface_size_key(k),
                 None => {

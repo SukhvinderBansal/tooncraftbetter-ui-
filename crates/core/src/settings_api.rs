@@ -1731,6 +1731,28 @@ mod tests {
     }
 
     #[test]
+    fn while_cropping_the_tool_colour_picker_and_panel_keys_do_nothing() {
+        let s = Session::with_canvas(32, 32, 12);
+        let tool = s.with(|st| st.editor.tool());
+        assert_eq!(s.settings_button(SettingsControl::Button { button: SettingsButton::Crop }), SettingsOutcome::Close);
+        assert!(s.cropping());
+        // the pipette (I), the colour picker (Alt+C), the brush (B), the Layers panel (Alt+D)
+        for (key, alt) in [("i", false), ("c", true), ("b", false), ("d", true)] {
+            assert_eq!(s.key(key.into(), false, false, alt), None, "{key}");
+        }
+        assert!(s.cropping());
+        assert_eq!(s.with(|st| st.editor.tool()), tool);
+        // the view's zoom and undo still work
+        assert_eq!(s.key("=".into(), true, false, false), Some(Shortcut::ZoomIn));
+        assert_eq!(s.key("z".into(), true, false, false), Some(Shortcut::Undo));
+        // the crop put down (another tool taken up), the keys work again
+        s.tap_tool(Tool::Eraser);
+        assert!(!s.cropping());
+        assert_eq!(s.key("c".into(), false, false, true), Some(Shortcut::ColourPicker));
+        assert_eq!(s.key("i".into(), false, false, false), Some(Shortcut::Tool { tool: Tool::Pipette }));
+    }
+
+    #[test]
     fn a_shortcut_row_and_reset_all_bring_the_first_keys_back() {
         let s = Session::new();
         let keys = |s: &Session, shortcut| match row(

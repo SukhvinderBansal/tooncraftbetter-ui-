@@ -3590,3 +3590,22 @@ fn the_clipboard_keys_and_other_combos_can_be_recorded_and_text_fields_still_get
     assert_eq!(shortcut_keys(&session, Shortcut::AddDrawingLayer), None);
 }
 
+#[test]
+fn while_cropping_the_colour_picker_key_opens_nothing() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    let crop = tooncraft_core::SettingsControl::Button { button: tooncraft_core::SettingsButton::Crop };
+    session.settings_button(crop);
+    assert!(session.cropping());
+    let tool = session.tool_state().tool;
+    feed(
+        &ctx,
+        [key_tap(egui::Key::C, egui::Modifiers::ALT), key_tap(egui::Key::I, egui::Modifiers::NONE)].concat(),
+        |ui| ui::editor(ui, &session, &mut state),
+    );
+    assert_eq!(state.popover, None);
+    assert!(session.cropping());
+    assert_eq!(session.tool_state().tool, tool);
+}

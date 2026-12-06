@@ -185,7 +185,15 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                     summedPointer = e.getPointerId(i)
                     sumPressures(e, i)
                 }
-                send(e, i, Phase.DOWN)
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    // a lone finger landing where the system takes swipes in waits to be no swipe of its
+                    val (x, y) = inWindow(e.getX(i), e.getY(i))
+                    goOn(edgeSwipes.land(e.getPointerId(i), x, y, e.eventTime, kind(e, i) == PointerKind.TOUCH, swipeEdges(), taken(e, i, Phase.DOWN)))
+                } else {
+                    // a finger held back at an edge goes first, as it came, once another lands with it
+                    goOn(edgeSwipes.anotherLands())
+                    send(e, i, Phase.DOWN)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until e.pointerCount) {
@@ -201,18 +209,29 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                     // frame for them
                     val samples = ArrayList<PointerSample>(e.historySize + 1)
                     for (h in 0..e.historySize) samples += sample(e, 0, h, now)
-                    vm.session.pointerMoves(e.getPointerId(0).toULong(), kind(e, 0), samples)
+                    val id = e.getPointerId(0)
+                    val pointer = kind(e, 0)
+                    if (edgeSwipes.takes(id)) {
+                        // a finger held back at an edge: its moves wait with it, or go once it is
+                        // plainly no swipe of the system's
+                        val (x, y) = inWindow(e.getX(0), e.getY(0))
+                        goOn(edgeSwipes.moved(id, x, y, e.eventTime, Taken(now) { more -> vm.session.pointerMoves(id.toULong(), pointer, samples.map { it.copy(ago = it.ago + more) }) }))
+                    } else {
+                        vm.session.pointerMoves(id.toULong(), pointer, samples)
+                    }
                 } else {
                     // several pointers (a pinch): a place of each in turn, in the order they were
-                    // taken, so that no pointer's movement seems to come before the others'
+                    // taken, so that no pointer's movement seems to come before the others' (a
+                    // finger the system took at an edge goes on to nothing)
                     for (h in 0..e.historySize) {
                         for (i in 0 until e.pointerCount) {
+                            if (edgeSwipes.takes(e.getPointerId(i))) continue
                             vm.session.pointerMoves(e.getPointerId(i).toULong(), kind(e, i), listOf(sample(e, i, h, now)))
                         }
                     }
                 }
                 // the system's guesses of where they go next, drawn ahead until the next event
-                predict()
+                if (!edgeSwipes.takes(e.getPointerId(0))) predict()
             }
             // a touch the system took for a palm is called off, not lifted
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
@@ -221,9 +240,21 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                     sumPressures(e, i)
                     penStrokes.lifted()?.let { logLine(LogLevel.INFO, "pen", if (canceled(e)) "$it (called off by the system: a palm)" else it) }
                 }
-                send(e, i, if (canceled(e)) Phase.CANCEL else Phase.UP)
+                val id = e.getPointerId(i)
+                when {
+                    // a finger held back at an edge: the system's swipe (or one taken back) leaves
+                    // nothing, a tap or a short stroke goes whole
+                    edgeSwipes.takes(id) && canceled(e) -> edgeSwipes.forget()
+                    edgeSwipes.takes(id) -> {
+                        val (x, y) = inWindow(e.getX(i), e.getY(i))
+                        goOn(edgeSwipes.lifted(id, x, y, e.eventTime, taken(e, i, Phase.UP)))
+                    }
+                    else -> send(e, i, if (canceled(e)) Phase.CANCEL else Phase.UP)
+                }
             }
             MotionEvent.ACTION_CANCEL -> {
+                // the system took the touch for its own gesture (going home or back): nothing held goes on
+                edgeSwipes.forget()
                 penStrokes.lifted()?.let { logLine(LogLevel.INFO, "pen", "$it (called off by the system)") }
                 for (i in 0 until e.pointerCount) send(e, i, Phase.CANCEL)
             }
@@ -231,6 +262,7 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
         // a pointer held still takes the pipette up when its time comes (the core says when)
         checkHold()
+        scheduleEdgeTick()
         // the bars show what a stroke or tap changed once it ends (undo, the drawing's thumbnail)
         if (e.actionMasked != MotionEvent.ACTION_MOVE) vm.changed() else vm.moved()
         // a tap with the text tool may start or end editing a text: the keyboard follows
@@ -357,15 +389,78 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
         }
     }
 
-    private fun send(e: MotionEvent, i: Int, phase: Phase) {
+    private fun send(e: MotionEvent, i: Int, phase: Phase) = taken(e, i, phase).go(0f)
+
+    /**
+     * Pointer [i] of [e] as [phase], ready to go to the core now or later: taken at [at] (on
+     * [clockNow]'s clock), and sent with how much longer (seconds) it waited since.
+     */
+    private class Taken(val at: Long, val go: (Float) -> Unit)
+
+    private fun taken(e: MotionEvent, i: Int, phase: Phase): Taken {
         // a pen's tilt from upright and the way it leans (radians); a finger's oval says nothing of that
-        val pen = kind(e, i) == PointerKind.PEN
-        vm.session.pointerNow(
-            e.getPointerId(i).toULong(), phase, kind(e, i), e.getX(i), e.getY(i), e.getPressure(i), e.getTouchMajor(i) / 2f,
-            if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f,
-            if (pen) e.getOrientation(i) else 0f,
-            ago(e, e.historySize, clockNow()),
-        )
+        val kind = kind(e, i)
+        val pen = kind == PointerKind.PEN
+        val id = e.getPointerId(i).toULong()
+        val x = e.getX(i)
+        val y = e.getY(i)
+        val pressure = e.getPressure(i)
+        val radius = e.getTouchMajor(i) / 2f
+        val tilt = if (pen) e.getAxisValue(MotionEvent.AXIS_TILT, i) else 0f
+        val orientation = if (pen) e.getOrientation(i) else 0f
+        val now = clockNow()
+        val ago = ago(e, e.historySize, now)
+        return Taken(now) { more -> vm.session.pointerNow(id, phase, kind, x, y, pressure, radius, tilt, orientation, ago + more) }
+    }
+
+    /** Sends what was held back, each with how long it waited. */
+    private fun goOn(input: List<Taken>) {
+        if (input.isEmpty()) return
+        val now = clockNow()
+        val perSecond = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) 1e9 else 1e3
+        for (taken in input) taken.go(((now - taken.at) / perSecond).toFloat())
+    }
+
+    /**
+     * A lone finger landing at an edge where the system takes swipes in (its bars shown, going home or
+     * back): held back until it is plainly no swipe of the system's, so one never leaves a mark.
+     */
+    private val edgeSwipes = EdgeSwipes<Taken>()
+
+    // a finger held back at an edge and held still: let go as its wait runs out
+    private val edgeTick = Runnable {
+        goOn(edgeSwipes.timeUp(SystemClock.uptimeMillis()))
+        checkHold()
+        vm.moved()
+    }
+
+    private fun scheduleEdgeTick() {
+        removeCallbacks(edgeTick)
+        val due = edgeSwipes.due ?: return
+        postDelayed(edgeTick, (due - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+    }
+
+    private val spot = IntArray(2)
+
+    /** A point of this view's, in its window. */
+    private fun inWindow(x: Float, y: Float): Pair<Float, Float> {
+        getLocationInWindow(spot)
+        return x + spot[0] to y + spot[1]
+    }
+
+    /**
+     * Where the system takes a finger swiped in from the window's edges (its bars hidden or not): the
+     * bars' own edges (the status bar's, the navigation bar's), and the sides where going back is a
+     * swipe; each at least as far in as a swipe that shows the bars starts.
+     */
+    private fun swipeEdges(): SwipeEdges? {
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(this) ?: return null
+        val bars = insets.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.mandatorySystemGestures())
+        val sides = insets.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.systemGestures())
+        val least = EDGE_SWIPE_DP * resources.displayMetrics.density
+        fun edge(px: Int) = if (px > 0) maxOf(px.toFloat(), least) else 0f
+        val window = rootView
+        return SwipeEdges(edge(sides.left), edge(bars.top), edge(sides.right), edge(bars.bottom), window.width.toFloat(), window.height.toFloat(), least)
     }
 
     /** Pointer [i]'s sample [h] of [e] (its history's, or the event's own at the history's size). */

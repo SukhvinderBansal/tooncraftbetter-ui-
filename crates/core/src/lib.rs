@@ -74,6 +74,7 @@ mod selection_api;
 pub mod settings;
 mod settings_api;
 mod shape_edit_api;
+mod sharp;
 mod slider_preview;
 pub mod sound;
 mod sound_api;
@@ -1168,6 +1169,8 @@ mod counted_heap {
 
 pub(crate) struct State {
     pub(crate) editor: Editor,
+    /// Vector layers' pictures at the view's scale.
+    pub(crate) sharp: sharp::SharpVectors,
     touches: touch::Touches,
     /// The window drawn into (Android), in pixels.
     pub(crate) window_size: (u32, u32),
@@ -1452,6 +1455,7 @@ impl Session {
         size: (u32, u32),
     ) -> wgpu::CommandBuffer {
         let time = self.shared.started.elapsed().as_secs_f32();
+        self.shared.state.lock().sharp.set_target(size, renderer.sharp_sending());
         let mut gathered = gather_away(&self.shared, time, |_| true);
         if gathered.as_ref().is_some_and(|(_, current)| !current) {
             gathered = gather_away(&self.shared, time, |_| true);
@@ -1759,6 +1763,8 @@ pub(crate) struct Gathered {
     about: applog::interface::CanvasAbout,
     /// When gathering it began (its time to being shown is the stroke's frame time in the log).
     pub(crate) began: Instant,
+    /// Vector layers' pictures at the view's scale, to show them sharp.
+    pub(crate) sharp: Option<Arc<tooncraft_gpu::Sharp>>,
 }
 
 impl Gathered {
@@ -1962,7 +1968,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         .collect();
     // the selection's hatching moves with the clock
     let selection = frame.selection.map(|s| (s.id, s.pixels.clone(), s.transform, s.strength, time % 100_000.0));
-    let g = Gathered {
+    let mut g = Gathered {
         canvas: frame.canvas,
         paper: frame.paper,
         paper_infinite: frame.paper_infinite,
@@ -1978,7 +1984,17 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         opens: st.opens,
         about: applog::interface::CanvasAbout::of(&st.editor),
         began: started,
+        sharp: None,
     };
+    // the vector layers shown as drawn, sharp past 100 %
+    let leaves: Vec<sharp::Shown> = g
+        .layers
+        .iter()
+        .flat_map(tooncraft_engine::layered::Layered::leaves)
+        .filter(|l| l.nested.is_none() && l.tint.is_none())
+        .map(|l| (l.id, l.pixels.stamp(), l.transform))
+        .collect();
+    g.sharp = st.sharp.step(&st.editor, &leaves, g.view);
     (g, current)
 }
 
@@ -2024,6 +2040,7 @@ pub(crate) fn paint(
         revision: g.revision,
     };
     renderer.set_background_grid(g.grid);
+    renderer.set_sharp(g.sharp.clone());
     renderer.render(device, queue, &frame, target, size, g.view, g.surround)
 }
 
@@ -2129,6 +2146,7 @@ impl Session {
         let state = State {
             editor: editor_within(project, &memory),
             touches,
+            sharp: Default::default(),
             window_size: (1, 1),
             reconfigure: true,
             render_turn: 0,
@@ -3264,7 +3282,8 @@ impl Session {
     /// playing.
     pub fn tick(&self) -> bool {
         let now = self.shared.now();
-        self.edit(|e| e.tick(now))
+        // (vector layers' sharp pictures being drawn or sent)
+        self.edit(|e| e.tick(now)) | self.with(|st| st.sharp.busy())
     }
 
     pub fn is_playing(&self) -> bool {
@@ -3274,7 +3293,7 @@ impl Session {
     /// Whether [`Session::tick`] is wanted on every display frame besides playback: a Liquify
     /// stroke resting, or the canvas gliding after a two-finger gesture.
     pub fn wants_frames(&self) -> bool {
-        self.edit(|e| e.liquify_wants_frames() || e.view_gliding())
+        self.edit(|e| e.liquify_wants_frames() || e.view_gliding()) || self.with(|st| st.sharp.busy())
     }
 
     pub fn fast_reverse(&self) {
@@ -3563,6 +3582,8 @@ mod memory_fit_tests;
 mod playback_tests;
 #[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod sharp_tests;
 #[cfg(test)]
 mod vendored_tests;
 

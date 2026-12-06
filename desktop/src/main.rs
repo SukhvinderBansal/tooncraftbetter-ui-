@@ -777,8 +777,10 @@ impl App {
                 // videos' pictures being decoded: drawn again until the last one shows
                 let busy = session.videos_busy();
                 let videos = busy || std::mem::replace(&mut self.video_busy, busy);
+                // (and vector layers' sharp pictures the frame began to draw: shown as they come)
                 if session.is_playing()
                     || liquifying
+                    || session.wants_frames()
                     || session.revision() != before
                     || session.has_selection()
                     || videos

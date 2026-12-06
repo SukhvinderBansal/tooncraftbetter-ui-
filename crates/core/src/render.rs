@@ -244,6 +244,11 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;
                 }
+                // vector layers' sharp pictures being drawn or sent: looked for every 8 ms
+                if st.sharp.busy() {
+                    shared.wake.wait_for(&mut st, Duration::from_millis(8));
+                    break;
+                }
                 // (woken now and then to look at the device; every 4 ms while a stroke is laid,
                 // should a move have come as it began to wait)
                 let painting = crate::moves_wait_for_frames(shared);
@@ -324,6 +329,7 @@ fn draw_until_lost(shared: &Shared, device: &Device, turn: u64, gl: bool) -> End
         // gather the frame: its pictures are made, sent and its commands made with it let go, so
         // the app's thread never waits on them
         let time = shared.started.elapsed().as_secs_f32();
+        shared.state.lock().sharp.set_target((c.width, c.height), r.sharp_sending());
         let gathered = crate::gather_away(shared, time, |st| st.window_size == size && !turn_over(st, turn));
         let Some((gathered, _)) = gathered.filter(|_| !gpu.watch.is_lost()) else {
             // the window resized or let go of, or the device lost, while the frame was made:

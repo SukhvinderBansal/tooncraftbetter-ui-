@@ -33,6 +33,46 @@ class VideoEncoderTest {
     }
 
     @Test
+    fun anEncoderThatStartsThenFailsAtItsFirstFrameGivesWayToTheNext() {
+        // the system's encoder starts for 1920x1080, then throws an IllegalStateException with no
+        // message at its first frame; the next encoder makes the movie
+        val released = mutableListOf<String>()
+        val refused = mutableListOf<String>()
+        val made = encodeOnFirstThatWorks(
+            tries("c2.vendor.avc.encoder", "c2.android.avc.encoder"),
+            refused,
+            start = { t -> t.name },
+            encode = { _, name -> if (name == "c2.vendor.avc.encoder") throw IllegalStateException() },
+            release = { released += it },
+            reached = { false },
+        )
+        assertEquals("c2.android.avc.encoder", made?.name)
+        assertEquals(EncoderAsk.HIGH_PROFILE, made?.ask)
+        // (each lesser way of asking the first is tried before the next encoder, all let go of)
+        assertEquals(listOf("c2.vendor.avc.encoder", "c2.vendor.avc.encoder", "c2.vendor.avc.encoder", "c2.android.avc.encoder"), released)
+        assertEquals(3, refused.size)
+        assertEquals("c2.vendor.avc.encoder (HIGH_PROFILE) started, then failed at the first frame: IllegalStateException", refused.first())
+    }
+
+    @Test
+    fun anEncoderThatFailsAfterThePicturesReachedTheMovieEndsItPlainly() {
+        val released = mutableListOf<String>()
+        val failed = runCatching {
+            encodeOnFirstThatWorks(tries("a", "b"), mutableListOf(), start = { t -> t.name }, encode = { _, _ -> throw IllegalStateException() }, release = { released += it }, reached = { true })
+        }.exceptionOrNull()
+        assertEquals(ENCODER_FAILED_PARTWAY, failed?.message)
+        assertEquals(listOf("a"), released)
+    }
+
+    @Test
+    fun everyEncoderFailingAtItsFirstFrameGivesNone() {
+        val refused = mutableListOf<String>()
+        val made = encodeOnFirstThatWorks(tries("a"), refused, start = { t -> t.ask }, encode = { _, _ -> throw IllegalStateException() }, release = {}, reached = { false })
+        assertNull(made)
+        assertEquals(3, refused.size)
+    }
+
+    @Test
     fun noEncoderStartingGivesNoneAndEveryReason() {
         val started = firstThatStarts(tries("a", "b")) { throw RuntimeException("refused") }
         assertNull(started.value)

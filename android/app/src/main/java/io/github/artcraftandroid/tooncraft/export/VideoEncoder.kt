@@ -78,6 +78,44 @@ internal fun <T> firstThatStarts(tries: List<EncoderTry>, start: (EncoderTry) ->
     return Started(null, refused)
 }
 
+/** What the user is told when the system's encoder failed partway through a movie (its own error often says nothing). */
+internal const val ENCODER_FAILED_PARTWAY =
+    "The system's movie encoder stopped partway through this movie. Try a smaller Resolution, or export it as a GIF or an image sequence."
+
+/**
+ * Encodes on the first of [tries] that starts and encodes: [start] gives an encoder (throwing for a try that doesn't
+ * start), [encode] runs it to the movie's end, [release] lets go of it. An encoder that fails before anything of it
+ * reached the movie ([reached] still false; some start, then fail at their first frame with no word) gives way to
+ * the tries after it; one that fails after ends the export with [ENCODER_FAILED_PARTWAY]. The try that made the movie,
+ * or none when none would (why each didn't added to [refused]).
+ */
+internal fun <T> encodeOnFirstThatWorks(
+    tries: List<EncoderTry>,
+    refused: MutableList<String>,
+    start: (EncoderTry) -> T,
+    encode: (EncoderTry, T) -> Unit,
+    release: (T) -> Unit,
+    reached: () -> Boolean,
+): EncoderTry? {
+    var from = 0
+    while (from < tries.size) {
+        val started = firstThatStarts(tries.subList(from, tries.size), start)
+        refused += started.refused
+        val (t, encoder) = started.value ?: return null
+        from += started.refused.size + 1
+        try {
+            encode(t, encoder)
+            return t
+        } catch (e: Exception) {
+            if (reached()) throw IllegalStateException(ENCODER_FAILED_PARTWAY, e)
+            refused += "${t.name} (${t.ask}) started, then failed at the first frame: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            release(encoder)
+        }
+    }
+    return null
+}
+
 class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
     private val width = info.width.toInt()
     private val height = info.height.toInt()
@@ -104,68 +142,6 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
 
     /** Encodes every frame; [progress] after each, [cancelled] asked between them. */
     fun run(progress: (Int) -> Unit, cancelled: () -> Boolean) {
-        val codec = start()
-        val began = SystemClock.uptimeMillis()
-        try {
-            val out = MediaCodec.BufferInfo()
-            val steps = info.steps.toInt()
-            for (i in 0 until steps) {
-                if (cancelled()) return
-                var t = SystemClock.uptimeMillis()
-                var index = codec.dequeueInputBuffer(TIMEOUT)
-                while (index < 0) {
-                    drain(codec, out, false, cancelled)
-                    if (cancelled()) return
-                    checkStalled("taking frames")
-                    index = codec.dequeueInputBuffer(TIMEOUT)
-                }
-                val image = codec.getInputImage(index) ?: error("the encoder gave no picture to fill")
-                val layout = layout ?: layoutOf(image).also { layout = it }
-                encoderMs += SystemClock.uptimeMillis() - t
-                t = SystemClock.uptimeMillis()
-                // the frame as the picture lays it out where it can be copied in whole rows
-                val frame = s.exportVideoFrame(i.toUInt(), layout == ChromaLayout.INTERLEAVED) ?: error("frame $i couldn't be drawn")
-                framesMs += SystemClock.uptimeMillis() - t
-                t = SystemClock.uptimeMillis()
-                fill(image, frame, layout)
-                copyMs += SystemClock.uptimeMillis() - t
-                codec.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs(i), 0)
-                lastProgress = SystemClock.uptimeMillis()
-                t = SystemClock.uptimeMillis()
-                drain(codec, out, false, cancelled)
-                encoderMs += SystemClock.uptimeMillis() - t
-                progress(i + 1)
-            }
-            var index = codec.dequeueInputBuffer(TIMEOUT)
-            while (index < 0) {
-                drain(codec, out, false, cancelled)
-                if (cancelled()) return
-                checkStalled("taking frames")
-                index = codec.dequeueInputBuffer(TIMEOUT)
-            }
-            codec.queueInputBuffer(index, 0, 0, ptsUs(steps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            lastProgress = SystemClock.uptimeMillis()
-            val t = SystemClock.uptimeMillis()
-            drain(codec, out, true, cancelled)
-            encoderMs += SystemClock.uptimeMillis() - t
-            logLine(LogLevel.INFO, "export", "movie frames: $steps in ${SystemClock.uptimeMillis() - began} ms (${layout?.name?.lowercase()} input): waiting for drawn frames $framesMs ms, copying them in $copyMs ms, the encoder $encoderMs ms")
-        } finally {
-            try {
-                codec.stop()
-            } catch (_: Exception) {
-            }
-            codec.release()
-        }
-    }
-
-    private fun ptsUs(i: Int): Long = i.toLong() * 1_000_000L / fps
-
-    /**
-     * The encoder, configured and started for the job: the core orders the tries (the system's own pick, then
-     * those that say they take the size, then the rest; each asked for less until it starts), since what an
-     * encoder says it takes is often narrower than what it does.
-     */
-    private fun start(): MediaCodec {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val pick = try {
             list.findEncoderForFormat(format(EncoderAsk.HIGH_PROFILE, info.bitRate))
@@ -174,26 +150,96 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
         }
         val encoders = list.codecInfos.filter { c -> c.isEncoder && c.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } }
             .mapNotNull { describe(it) }
-        val started = firstThatStarts(encoderTries(encoders, pick, info.bitRate)) { t ->
-            val codec = MediaCodec.createByCodecName(t.name)
-            try {
-                codec.configure(format(t.ask, t.bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-                codec
-            } catch (e: Exception) {
+        val refused = mutableListOf<String>()
+        var reached = false
+        val made = encodeOnFirstThatWorks(
+            encoderTries(encoders, pick, info.bitRate),
+            refused,
+            start = { t -> open(t) },
+            encode = { t, codec ->
+                logLine(LogLevel.INFO, "export", "movie encoder ${t.name} (${t.ask}, ${t.bitRate} b/s) for ${width}x$height" + if (pick == null) ", the system picked none" else "")
+                // (each encoder finds its own input pictures' layout, and is given its own time)
+                layout = null
+                lastProgress = SystemClock.uptimeMillis()
+                encode(codec, progress, cancelled) { reached = true }
+            },
+            release = { codec ->
                 try {
-                    codec.release()
+                    codec.stop()
                 } catch (_: Exception) {
                 }
-                throw e
-            }
-        }
-        started.value?.let { (t, codec) ->
-            logLine(LogLevel.INFO, "export", "movie encoder ${t.name} (${t.ask}, ${t.bitRate} b/s) for ${width}x$height" + if (pick == null) ", the system picked none" else "")
-            return codec
-        }
-        logLine(LogLevel.ERROR, "export", "no movie encoder started for ${width}x$height; encoders ${encoders.joinToString { "${it.name} (up to ${it.maxWidth}x${it.maxHeight}, takes the size ${it.takesSize})" }}; refused: ${started.refused.joinToString("; ")}")
+                codec.release()
+            },
+            reached = { reached || cancelled() },
+        )
+        if (made != null) return
+        logLine(LogLevel.ERROR, "export", "no movie encoder made the ${width}x$height movie; encoders ${encoders.joinToString { "${it.name} (up to ${it.maxWidth}x${it.maxHeight}, takes the size ${it.takesSize})" }}; refused: ${refused.joinToString("; ")}")
         error(encoderFailure(width.toUInt(), height.toUInt(), encoders))
+    }
+
+    /** Encodes every frame on [codec]; [progress] after each, [cancelled] asked between them, [reached] once anything of it went to the movie. */
+    private fun encode(codec: MediaCodec, progress: (Int) -> Unit, cancelled: () -> Boolean, reached: () -> Unit) {
+        val began = SystemClock.uptimeMillis()
+        val out = MediaCodec.BufferInfo()
+        val steps = info.steps.toInt()
+        for (i in 0 until steps) {
+            if (cancelled()) return
+            var t = SystemClock.uptimeMillis()
+            var index = codec.dequeueInputBuffer(TIMEOUT)
+            while (index < 0) {
+                drain(codec, out, false, cancelled, reached)
+                if (cancelled()) return
+                checkStalled("taking frames")
+                index = codec.dequeueInputBuffer(TIMEOUT)
+            }
+            val image = codec.getInputImage(index) ?: error("the encoder gave no picture to fill")
+            val layout = layout ?: layoutOf(image).also { layout = it }
+            encoderMs += SystemClock.uptimeMillis() - t
+            t = SystemClock.uptimeMillis()
+            // the frame as the picture lays it out where it can be copied in whole rows
+            val frame = s.exportVideoFrame(i.toUInt(), layout == ChromaLayout.INTERLEAVED) ?: error("frame $i couldn't be drawn")
+            framesMs += SystemClock.uptimeMillis() - t
+            t = SystemClock.uptimeMillis()
+            fill(image, frame, layout)
+            copyMs += SystemClock.uptimeMillis() - t
+            codec.queueInputBuffer(index, 0, width * height * 3 / 2, ptsUs(i), 0)
+            lastProgress = SystemClock.uptimeMillis()
+            t = SystemClock.uptimeMillis()
+            drain(codec, out, false, cancelled, reached)
+            encoderMs += SystemClock.uptimeMillis() - t
+            progress(i + 1)
+        }
+        var index = codec.dequeueInputBuffer(TIMEOUT)
+        while (index < 0) {
+            drain(codec, out, false, cancelled, reached)
+            if (cancelled()) return
+            checkStalled("taking frames")
+            index = codec.dequeueInputBuffer(TIMEOUT)
+        }
+        codec.queueInputBuffer(index, 0, 0, ptsUs(steps), MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        lastProgress = SystemClock.uptimeMillis()
+        val t = SystemClock.uptimeMillis()
+        drain(codec, out, true, cancelled, reached)
+        encoderMs += SystemClock.uptimeMillis() - t
+        logLine(LogLevel.INFO, "export", "movie frames: $steps in ${SystemClock.uptimeMillis() - began} ms (${layout?.name?.lowercase()} input): waiting for drawn frames $framesMs ms, copying them in $copyMs ms, the encoder $encoderMs ms")
+    }
+
+    private fun ptsUs(i: Int): Long = i.toLong() * 1_000_000L / fps
+
+    /** The encoder [t] names, configured and started for the job as [t] asks; throws when it won't start. */
+    private fun open(t: EncoderTry): MediaCodec {
+        val codec = MediaCodec.createByCodecName(t.name)
+        try {
+            codec.configure(format(t.ask, t.bitRate), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            return codec
+        } catch (e: Exception) {
+            try {
+                codec.release()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
     }
 
     /** An encoder as the system describes it for this movie; none if it won't say. */
@@ -278,7 +324,7 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
      * Hands what the encoder gave out to the core; with [end], until the end of the stream, or until the job is
      * [cancelled] or the encoder gives nothing for too long.
      */
-    private fun drain(codec: MediaCodec, out: MediaCodec.BufferInfo, end: Boolean, cancelled: () -> Boolean) {
+    private fun drain(codec: MediaCodec, out: MediaCodec.BufferInfo, end: Boolean, cancelled: () -> Boolean, reached: () -> Unit) {
         while (true) {
             val index = codec.dequeueOutputBuffer(out, if (end) TIMEOUT else 0)
             if (index >= 0) lastProgress = SystemClock.uptimeMillis()
@@ -294,6 +340,7 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
                         val b = format.getByteBuffer(key) ?: continue
                         val bytes = ByteArray(b.remaining())
                         b.get(bytes)
+                        reached()
                         s.exportVideoConfig(bytes)
                     }
                 }
@@ -304,6 +351,7 @@ class VideoEncoder(private val s: Session, private val info: ExportJobInfo) {
                         buffer.limit(out.offset + out.size)
                         val bytes = ByteArray(out.size)
                         buffer.get(bytes)
+                        reached()
                         if (out.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                             s.exportVideoConfig(bytes)
                         } else {

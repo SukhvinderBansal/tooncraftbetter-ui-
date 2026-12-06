@@ -4680,9 +4680,15 @@ impl Editor {
         self.edit_drawing_layer(Step::Visibility, index, |l| std::mem::replace(&mut l.visible, visible) != visible)
     }
 
-    /// The selected drawing layer's opacity, 0..1 (none on an empty frame).
+    /// The selected drawing layer's opacity on the current frame, 0..1: its keys' there when it
+    /// has some (none on an empty frame).
     pub fn drawing_layer_opacity(&self) -> Option<f32> {
-        self.current_drawing()?.layers.get(self.selected_drawing_layer()).map(|l| l.opacity)
+        let l = self.current_drawing()?.layers.get(self.selected_drawing_layer())?;
+        let local = self.local_frame().unwrap_or(0);
+        match keys::value_at(l, tooncraft_engine::keyframes::OPACITY, local) {
+            Some(tooncraft_engine::keyframes::KeyValue::Float(v)) => Some(v.clamp(0.0, 1.0)),
+            _ => Some(l.opacity),
+        }
     }
 
     /// Sets the selected drawing layer's opacity: one undo step while it is dragged (`done` on the

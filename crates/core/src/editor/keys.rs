@@ -1754,6 +1754,26 @@ mod tests {
         assert!((frame.leaves()[0].opacity - 0.5).abs() < 1e-6);
     }
 
+    #[test]
+    fn the_opacity_slider_shows_the_keyed_opacity_of_the_frame() {
+        let mut e = editor();
+        assert_eq!(e.drawing_layer_opacity(), Some(1.0));
+        // keyed in keyframe mode: the slider goes where it was let go, the plain value staying
+        e.set_keyframe_mode(true);
+        e.go_to_frame(6);
+        assert!(e.set_drawing_layer_opacity(0.2));
+        assert_eq!(e.current_drawing().unwrap().layers[0].opacity, 1.0);
+        let shown = |e: &Editor| e.drawing_layer_opacity().unwrap();
+        assert!((shown(&e) - 0.2).abs() < 1e-6);
+        // the frames between show the tween; out of keyframe mode too
+        e.go_to_frame(3);
+        assert!((shown(&e) - 0.68).abs() < 1e-5);
+        e.set_keyframe_mode(false);
+        assert!((shown(&e) - 0.68).abs() < 1e-5);
+        assert!(e.set_drawing_layer_opacity(0.4));
+        assert!((shown(&e) - 0.4).abs() < 1e-6);
+    }
+
     /// The rows as (label, header, line).
     fn seen(e: &Editor) -> Vec<(String, Option<String>, u32)> {
         e.key_rows().into_iter().map(|r| (r.label, r.header, r.line)).collect()

@@ -4,9 +4,11 @@
 //! composited in that scaled plane, a screen's size, in place of at the canvas's pixels. Nothing
 //! changes while no vector layer has such a picture.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, mpsc};
 
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::raster::Raster;
@@ -27,6 +29,24 @@ pub const SHARP_MOST_SIDE: u32 = 8192;
 /// The most tiles of new sharp pictures a frame sends to their textures (6 MB): the last ones
 /// show until they are all sent.
 pub const SHARP_SEND_TILES: usize = 384;
+
+/// The most textures of sharp pictures no longer shown a frame lets go of (each a fraction of a
+/// millisecond).
+pub(crate) const SHARP_LET_GO_TEXTURES: usize = 4;
+
+/// `t` dropped away from the frames, on a thread of its own: a screen's worth of pictures' tiles
+/// takes milliseconds to let go of. (Here, should the thread not start.)
+pub fn let_go<T: Send + 'static>(t: T) {
+    static AWAY: OnceLock<Option<mpsc::Sender<Box<dyn Any + Send>>>> = OnceLock::new();
+    let away = AWAY.get_or_init(|| {
+        let (send, take) = mpsc::channel::<Box<dyn Any + Send>>();
+        let thread = std::thread::Builder::new().name("let go".into()).spawn(move || take.iter().for_each(drop));
+        thread.ok().map(|_| send)
+    });
+    if let Some(away) = away {
+        let _ = away.send(Box::new(t));
+    }
+}
 
 /// One vector layer's shapes drawn in a plane: the picture, its corner in the plane's pixels, and
 /// the stamp of the layer's own picture and its map to the canvas it was drawn for (a layer

@@ -68,7 +68,7 @@ pub use lost::{
     drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
     lost_device_call,
 };
-pub use sharp::{SHARP_SEND_TILES, Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, plane_for};
+pub use sharp::{SHARP_SEND_TILES, Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, let_go, plane_for};
 pub use smooth::Smoother;
 pub mod blur;
 pub mod stamps;
@@ -1660,6 +1660,9 @@ pub struct Renderer {
     sharp_next: Option<Arc<Sharp>>,
     /// The textures of both, kept while they are, and whether each is sent whole.
     sharp_sent: HashMap<u64, bool>,
+    /// Textures of sharp pictures no longer shown, let go of a few a frame: a screen's worth at
+    /// once holds a frame up.
+    sharp_retired: Vec<LayerTex>,
     /// The most tiles [`Renderer::sync_layer`] sends, while sending sharp pictures.
     tile_allowance: Option<usize>,
     sampler: wgpu::Sampler,
@@ -1980,6 +1983,7 @@ impl Renderer {
             sharp: None,
             sharp_next: None,
             sharp_sent: HashMap::new(),
+            sharp_retired: Vec::new(),
             tile_allowance: None,
             sampler,
             blank,
@@ -2111,16 +2115,15 @@ impl Renderer {
     /// [`SHARP_SEND_TILES`]); the last ones show meanwhile.
     pub fn set_sharp(&mut self, sharp: Option<Arc<Sharp>>) {
         let Some(sharp) = sharp else {
-            self.sharp = None;
-            self.sharp_next = None;
+            sharp::let_go((self.sharp.take(), self.sharp_next.take()));
             for id in std::mem::take(&mut self.sharp_sent).into_keys() {
-                self.layers.remove(&id);
+                self.retire_sharp(id);
             }
             return;
         };
         let same = |s: &Option<Arc<Sharp>>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, &sharp));
         if !same(&self.sharp) && !same(&self.sharp_next) {
-            self.sharp_next = Some(sharp);
+            sharp::let_go(self.sharp_next.replace(sharp));
         }
     }
 
@@ -2153,10 +2156,18 @@ impl Renderer {
         let gone: Vec<u64> = self.sharp_sent.keys().filter(|id| !keep.contains(id)).copied().collect();
         for id in gone {
             self.sharp_sent.remove(&id);
-            self.layers.remove(&id);
+            self.retire_sharp(id);
         }
-        self.sharp = Some(next);
+        sharp::let_go(self.sharp.replace(next));
         self.sharp_next = None;
+    }
+
+    /// `id`'s texture, a sharp picture's no longer shown, let go of a few a frame later (once no
+    /// binding holds it).
+    fn retire_sharp(&mut self, id: u64) {
+        if let Some(t) = self.layers.remove(&id) {
+            self.sharp_retired.push(t);
+        }
     }
 
     pub fn render(
@@ -2169,6 +2180,9 @@ impl Renderer {
         view: ViewMap,
         surround: [f32; 4],
     ) -> wgpu::CommandBuffer {
+        // (a few of the sharp pictures' textures no longer shown let go of)
+        let kept = self.sharp_retired.len().saturating_sub(sharp::SHARP_LET_GO_TEXTURES);
+        self.sharp_retired.truncate(kept);
         self.send_sharp(device, queue);
         if let Some(sharp) = self.sharp.clone()
             && let Some((plane, area)) = sharp::engage(&sharp, frame, view, target_size)

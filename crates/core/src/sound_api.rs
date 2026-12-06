@@ -351,6 +351,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `seconds` of a 44.1 kHz click track: a click (eight loud samples) where each frame starts at
+    /// `rate` frames a second, silence between.
+    fn clicks(rate: f64, seconds: f64) -> Vec<u8> {
+        let len = (seconds * 44_100.0) as usize;
+        let mut samples = vec![0i16; len];
+        for j in 0.. {
+            let at = (f64::from(j) * 44_100.0 / rate) as usize;
+            if at >= len {
+                break;
+            }
+            samples.iter_mut().skip(at).take(8).for_each(|s| *s = 30_000);
+        }
+        audio::wav::encode(&Pcm::new(44_100, 1, samples))
+    }
+
+    /// Where the clicks in a movie's sound start, seconds in: each loud sample after a quiet one.
+    fn click_times(pcm: &Pcm) -> Vec<f64> {
+        let c = usize::from(pcm.channels);
+        let loud = |i: usize| audio::from_i16(pcm.samples[i * c]).abs() > 0.5;
+        let frames = pcm.samples.len() / c;
+        (0..frames).filter(|&i| loud(i) && (i == 0 || !loud(i - 1))).map(|i| i as f64 / f64::from(pcm.rate)).collect()
+    }
+
+    /// A movie of `s`'s scene at `fps`: its sound's clicks are those of the scene's `frames` frames
+    /// (the `j`-th shown `j` / `scene_rate` s in), each heard once and within a movie frame of where
+    /// its frame shows; the sound 44.1 kHz stereo and as long as the pictures within a frame.
+    fn assert_clicks_on_their_frames(s: &Session, fps: u32, scene_rate: f64, frames: u32) {
+        s.export_open();
+        s.set_export_tab(ExportTab::Video);
+        s.export_slider(ExportControl::Fps, (fps - 1) as f32 / 59.0);
+        let dir = std::env::temp_dir().join(format!("tooncraft-click-export-{}-{fps}", std::process::id()));
+        let info = s.export_start(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!((info.fps, info.audio), (fps, true));
+        let frame = 1.0 / f64::from(fps);
+        let pictures = f64::from(info.steps) * frame;
+        let pcm = s.export_audio().unwrap().pcm();
+        assert_eq!((pcm.rate, pcm.channels), (44_100, 2));
+        let heard = pcm.samples.len() as f64 / 2.0 / 44_100.0;
+        assert!((heard - pictures).abs() <= frame, "at {fps} fps: sound {heard} s, pictures {pictures} s");
+        // the j-th scene frame is shown j / scene_rate s in (to a movie frame), skipped or not
+        let want: Vec<f64> = (0..frames).map(|j| f64::from(j) / scene_rate).filter(|t| *t < heard).collect();
+        let got = click_times(&pcm);
+        let off: Vec<(usize, f64)> =
+            got.iter().zip(&want).enumerate().map(|(i, (g, w))| (i, g - w)).filter(|(_, d)| d.abs() > frame).collect();
+        assert!(
+            got.len() == want.len() && off.is_empty(),
+            "at {fps} fps: {} clicks heard for {} frames; off by more than a frame: {:?}",
+            got.len(),
+            want.len(),
+            &off[..off.len().min(6)]
+        );
+        s.export_cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_movie_at_any_rate_hears_each_scene_frame_once_on_its_frame() {
+        // two seconds of a 24 fps scene with a click on each frame, made into movies at its own
+        // rate, more, fewer and between
+        let s = Session::with_canvas(200, 100, 24);
+        assert!(s.import_sound("Clicks.wav".into(), clicks(24.0, 2.0), None));
+        for fps in [24, 60, 30, 25, 12, 48] {
+            assert_clicks_on_their_frames(&s, fps, 24.0, 48);
+        }
+    }
+
+    #[test]
+    fn a_scene_at_a_rate_that_isnt_whole_keeps_its_sound_on_its_frames_throughout() {
+        // forty seconds of a 29.97 fps scene (whole frames of 30 at a 1001st longer) with a click on
+        // each frame, made into a 30 fps movie: frame by frame its sound stays with its pictures
+        let rate = 30_000.0 / 1001.0;
+        let s = Session::with_canvas(200, 100, 30);
+        assert!(s.import_sound("Clicks.wav".into(), clicks(rate, 40.0), None));
+        s.with(|st| st.editor.project.scenes[0].exact_fps = Some(rate));
+        assert_clicks_on_their_frames(&s, 30, 30.0, 1199);
+    }
+
     #[test]
     fn a_prores_movie_takes_its_sound_unit_by_unit_or_from_a_movie_of_sound_alone() {
         use tooncraft_engine::export::movie::{self, Container, MovieWriter};

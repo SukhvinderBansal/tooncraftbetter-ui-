@@ -1099,7 +1099,8 @@ impl ExportJob {
             fps = rate;
         }
         // a movie's sound when Include Audio is on and something exported has sound
-        let audio = (tab == ExportTab::Video && s.export.audio).then(|| movie_sound(s.project, &steps, fps)).flatten();
+        let audio =
+            (tab == ExportTab::Video && s.export.audio).then(|| movie_sound(s.project, &steps, rate, fps)).flatten();
         let mut output = output;
         if let (Some(_), Output::Movie(Some(m))) = (&audio, &mut output) {
             m.audio(audio::RATE, 2, &[]);
@@ -1403,10 +1404,13 @@ fn frame_source(project: &Project, step: &Step) -> Option<Source> {
     }
 }
 
-/// A movie's sound: for the `k`-th frame (0 on), the samples from where its scene frame starts,
-/// trunc(44100 · (k + 1) / fps) − trunc(44100 · k / fps) of them, so the sound runs exactly as long as
-/// the pictures; none when no exported scene has sound.
-fn movie_sound(project: &Project, steps: &[Step], fps: u32) -> Option<Pcm> {
+/// A movie's sound: for its `k`-th frame (0 on), trunc(44100 · (k + 1) / fps) − trunc(44100 · k / fps)
+/// samples (so the sound runs exactly as long as the pictures) from the moment that frame shows:
+/// k · rate / fps of the range's frames after its first, as [`frames::plan`] steps through them at
+/// the range's `rate`, timed at its scene's own rate (whole or not). A movie at another rate than
+/// its scenes' so hears them straight through, rather than each scene frame's start again for each
+/// movie frame showing it. None when no exported scene has sound.
+fn movie_sound(project: &Project, steps: &[Step], rate: u32, fps: u32) -> Option<Pcm> {
     let frames: Vec<At> = steps.iter().filter_map(|s| if let Step::Frame(at) = s { Some(*at) } else { None }).collect();
     let heard = |scene: usize| project.scenes.get(scene).is_some_and(|c| crate::sound::has_sound(project, c));
     if !frames.iter().any(|at| heard(at.scene)) {
@@ -1414,13 +1418,17 @@ fn movie_sound(project: &Project, steps: &[Step], fps: u32) -> Option<Pcm> {
     }
     let sr = f64::from(audio::RATE);
     let per = sr / f64::from(fps.max(1));
+    let (rate, fps) = (u64::from(rate.max(1)), u64::from(fps.max(1)));
     let mut pieces: std::collections::HashMap<usize, Vec<audio::mix::Piece>> = std::collections::HashMap::new();
     let mut samples = Vec::with_capacity((per * frames.len() as f64) as usize * 2 + 2);
     for (k, at) in frames.iter().enumerate() {
         let n = ((per * (k + 1) as f64).trunc() - (per * k as f64).trunc()).max(0.0) as usize;
         let Some(clip) = project.scenes.get(at.scene) else { continue };
         let own = pieces.entry(at.scene).or_insert_with(|| crate::sound::pieces(project, clip));
-        let start = (f64::from(at.frame.max(1) - 1) * sr / f64::from(clip.fps.max(1))).trunc() / sr;
+        // where in its scene the frame shows, in fps-ths of a frame: whole (the plan's frame for
+        // the k-th) and how far into it
+        let into = u64::from(at.frame.max(1) - 1) * fps + (k as u64 * rate) % fps;
+        let start = (sr * into as f64 / (fps as f64 * clip.rate())).trunc() / sr;
         samples.extend(audio::mix::mix_pcm(own, audio::RATE, 2, start, n).samples);
     }
     Some(Pcm::new(audio::RATE, 2, samples))

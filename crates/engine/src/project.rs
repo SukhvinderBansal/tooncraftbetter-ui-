@@ -377,6 +377,20 @@ impl Drawing {
         self.start <= frame && frame <= self.end()
     }
 
+    /// Moves every key it holds (its layers', their effects' and their groups') `by` frames, as
+    /// its first frame moves the other way with its frames kept where they show.
+    pub fn shift_keys(&mut self, by: i64) {
+        for l in &mut self.layers {
+            l.keyframes.shift(by);
+            for e in &mut l.effects {
+                e.keyframes.shift(by);
+            }
+            for g in &mut l.groups {
+                g.keyframes.shift(by);
+            }
+        }
+    }
+
     /// Whether nothing is drawn on any of its layers.
     pub fn is_clear(&self) -> bool {
         self.layers.iter().all(DrawingLayer::is_clear)

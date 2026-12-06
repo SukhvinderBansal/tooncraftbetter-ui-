@@ -4317,7 +4317,12 @@ impl Editor {
             let row = e.clip().and_then(|c| c.layers.get(k));
             let source = row.and_then(|r| r.drawing_at(e.frame).or_else(|| r.drawing_before(e.frame)));
             let Some(d) = source.and_then(|i| row?.drawings.get(i)).cloned() else { return false };
-            let copy = e.project.copy_drawing(&d);
+            let mut copy = e.project.copy_drawing(&d);
+            if d.covers(e.frame) && d.length >= 2 {
+                // the copy takes the rest from the cut: its keys stay on the frames they were on
+                let cut = if e.frame > d.start { e.frame } else { e.frame + 1 };
+                copy.shift_keys(-i64::from(cut - d.start));
+            }
             e.add_on_row(k, copy) && e.clear_secondary_in_step()
         });
         self.split_drawings = split;
@@ -6156,6 +6161,39 @@ mod tests {
             e.undo();
         }
         assert_eq!(spans(&e), vec![(1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn split_drawing_keeps_each_frame_s_keyed_values_in_the_copy() {
+        use tooncraft_engine::easing::Easing;
+        use tooncraft_engine::keyframes::{FLOAT, KeyValue, OPACITY};
+        let mut e = editor();
+        for _ in 0..9 {
+            e.extend_drawing();
+        }
+        assert_eq!(spans(&e), vec![(1, 10)]);
+        let keys = &mut e.project.scenes[0].layers[0].drawings[0].layers[0].keyframes;
+        let ch = keys.channel_mut(OPACITY, FLOAT).unwrap();
+        ch.set(0, KeyValue::Float(0.0), &Easing::default());
+        ch.set(9, KeyValue::Float(0.9), &Easing::default());
+        let seen = |e: &Editor, frame: u32| {
+            let row = &e.clip().unwrap().layers[0];
+            let d = &row.drawings[row.drawing_at(frame).unwrap()];
+            d.layers[0].keyframes.float_at(OPACITY, i64::from(frame - d.start)).unwrap()
+        };
+        let before: Vec<f32> = (1..=10).map(|f| seen(&e, f)).collect();
+        e.go_to_frame(6);
+        assert!(e.split_drawing());
+        assert_eq!(spans(&e), vec![(1, 5), (6, 5)]);
+        // the copy goes on from where the drawing was cut, not from its keys' start
+        let after: Vec<f32> = (1..=10).map(|f| seen(&e, f)).collect();
+        assert_eq!(after, before);
+        // on its first frame, the copy takes all but that frame
+        e.undo();
+        e.go_to_frame(1);
+        assert!(e.split_drawing());
+        assert_eq!(spans(&e), vec![(1, 1), (2, 9)]);
+        assert_eq!((1..=10).map(|f| seen(&e, f)).collect::<Vec<_>>(), before);
     }
 
     #[test]

@@ -474,6 +474,7 @@ fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, pane
         origin: pos2(panel.left(), list.top() - scroll),
         width: panel.width(),
         visible: list.height().max(0.0),
+        scrolled: scroll,
     };
     let view = area.view(ui, session);
     let row_at = |i: usize| {

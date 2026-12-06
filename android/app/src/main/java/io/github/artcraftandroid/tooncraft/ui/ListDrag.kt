@@ -93,7 +93,7 @@ suspend fun PointerInputScope.listGestures(
         val x = down.position.x / u
         val y = down.position.y / u + scrolled()
         val index = pick(x, y) ?: return@awaitEachGesture
-        if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), nowSeconds())) {
+        if (!s.listPress(drag.list, index.toUInt(), x, y, width, visible(), scrolled(), nowSeconds())) {
             // a row's actions were out: the press ran the one it landed on, or sent the row back
             drag.clock = nowSeconds()
             onChange()

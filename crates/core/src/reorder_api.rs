@@ -63,11 +63,22 @@ pub fn scenes_card(screen_width: f32, screen_height: f32, scenes: u32) -> crate:
 #[uniffi::export]
 impl Session {
     /// A press on row `index` of `list` at `x`, `y` (from the list's top left: the first row's
-    /// top), the list `width` wide and `visible` tall on the screen, at time `now` (seconds, any
-    /// clock that keeps going). False when the row can't be held (the timeline's paper row).
+    /// top), the list `width` wide and `visible` tall on the screen, scrolled `scrolled` down, at
+    /// time `now` (seconds, any clock that keeps going). False when the row can't be held (the
+    /// timeline's paper row).
     #[allow(clippy::too_many_arguments)]
-    pub fn list_press(&self, list: LayerList, index: u32, x: f32, y: f32, width: f32, visible: f32, now: f64) -> bool {
-        self.edit(|e| e.list_press(list, index as usize, Vec2::new(x, y), width, visible, now))
+    pub fn list_press(
+        &self,
+        list: LayerList,
+        index: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        visible: f32,
+        scrolled: f32,
+        now: f64,
+    ) -> bool {
+        self.edit(|e| e.list_press_scrolled(list, index as usize, Vec2::new(x, y), width, visible, scrolled, now))
     }
 
     /// The press has moved to `x`, `y` (from the list's top left).

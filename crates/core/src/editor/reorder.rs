@@ -260,6 +260,9 @@ pub(crate) struct ListDrag {
     /// The list's width and the height of its part on the screen.
     width: f32,
     visible: f32,
+    /// How far the list is scrolled: its part on the screen runs from `scrolled` to `scrolled +
+    /// visible` down from its first row's top.
+    scrolled: f32,
     /// How far the row's actions reach when it is swiped to the left (none: no left swipe), and
     /// whether it swipes to the right.
     left: f32,
@@ -410,10 +413,11 @@ impl ListDrag {
             return None;
         }
         let first = others.first().filter(|i| i.id != PAPER);
-        if at.y < 0.0 {
+        // above the list's part on the screen: first of all; below it: last
+        if at.y < self.scrolled {
             return Some(first.map_or(end, |i| Target { on: Some((i.id, How::Above)), gap: Some(0) }));
         }
-        if at.y > self.visible {
+        if at.y > self.scrolled + self.visible {
             return Some(end);
         }
         let tops = lay(others, was.and_then(|t| t.gap).map(|g| (g, held)));
@@ -507,6 +511,22 @@ impl Editor {
     /// paper's), or when a row's actions showed: the press ran the one it landed on, or only sent
     /// the row back.
     pub fn list_press(&mut self, list: LayerList, index: usize, at: Vec2, width: f32, visible: f32, now: f64) -> bool {
+        self.list_press_scrolled(list, index, at, width, visible, 0.0, now)
+    }
+
+    /// [`Self::list_press`] on a list scrolled `scrolled` down (`at` still from its first row's
+    /// top, the part on the screen from `scrolled` to `scrolled + visible`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_press_scrolled(
+        &mut self,
+        list: LayerList,
+        index: usize,
+        at: Vec2,
+        width: f32,
+        visible: f32,
+        scrolled: f32,
+        now: f64,
+    ) -> bool {
         if self.swipe_press(list, index, at.x, width, now) {
             return false;
         }
@@ -537,6 +557,7 @@ impl Editor {
             moving,
             width,
             visible,
+            scrolled,
             left,
             right,
             pressed: now,
@@ -1012,6 +1033,34 @@ mod tests {
         assert_eq!(names(&e), ["A", "B", "C", "D"]);
         assert!(e.undo());
         assert_eq!((rows(&e), e.selected_layer()), (vec!["Layer 2".into(), "Layer 1".into(), "Layer 3".into()], 1));
+    }
+
+    /// Rows dragged in a short list scrolled down (a phone's timeline) went back last wherever they
+    /// were let go: the part on the screen was taken as the list's top part.
+    #[test]
+    fn a_row_dragged_in_a_scrolled_list_lands_by_the_row_under_the_pointer() {
+        // two of the four rows on the screen, scrolled to the last two (C and D)
+        let drag = |index: usize, y: f32| {
+            let mut e = editor();
+            let start = Vec2::new(W / 2.0, index as f32 * R + R / 2.0);
+            assert!(e.list_press_scrolled(LayerList::DrawingLayers, index, start, W, 2.0 * R, 2.0 * R, 0.0));
+            e.list_move(start, 0.6);
+            e.list_move(Vec2::new(W / 2.0, y), 0.7);
+            e.list_release(0.7);
+            names(&e)
+        };
+        // D over C's top half: above C
+        assert_eq!(drag(3, 2.0 * R + R / 4.0), ["A", "B", "D", "C"]);
+        // C over D's bottom half: below D
+        assert_eq!(drag(2, 3.0 * R + 3.0 * R / 4.0), ["A", "B", "D", "C"]);
+        // D above the part on the screen: first of all; C below it: last
+        assert_eq!(drag(3, 2.0 * R - 10.0), ["D", "A", "B", "C"]);
+        assert_eq!(drag(2, 4.0 * R + 10.0), ["A", "B", "D", "C"]);
+        // not scrolled, as before: past the top first, past the bottom last
+        let mut e = editor();
+        drag_to(&mut e, LayerList::DrawingLayers, 3, W / 2.0, -10.0);
+        e.list_release(0.7);
+        assert_eq!(names(&e), ["D", "A", "B", "C"]);
     }
 
     #[test]

@@ -97,6 +97,7 @@ pub fn cards(ui: &mut Ui, session: &Session, state: &mut UiState, left: f32, top
         origin: pos2(left, top + HEADER),
         width,
         visible: ROW * list.len() as f32,
+        scrolled: 0.0,
     };
     let view = area.view(ui, session);
     let swipes = crate::reorder::swipe_views(ui, session);

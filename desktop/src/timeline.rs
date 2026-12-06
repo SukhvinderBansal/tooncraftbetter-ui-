@@ -180,6 +180,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
         origin: pos2(rect.left(), top0),
         width: chrome::LAYER_COLUMN,
         visible: rows.height(),
+        scrolled: vs,
     };
     let view = area.view(ui, session);
     let header_at = |i: usize| {

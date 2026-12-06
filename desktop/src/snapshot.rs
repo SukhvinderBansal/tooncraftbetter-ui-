@@ -1216,11 +1216,11 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
             stroke(0.25, 0.4, 0.6, 0.45);
             let second = PANEL_ROW * 1.5;
             if scene == "layers-swipe" {
-                session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 1.8);
+                session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 0.0, 1.8);
                 session.list_move(156.0, second + 1.0, 1.85);
                 return;
             }
-            session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 0.0);
+            session.list_press(list, 1, 120.0, second, PANEL_WIDTH, 400.0, 0.0, 0.0);
             session.list_move(150.0, second, 0.05);
             session.list_release(0.1);
             session.list_drag(1.0);
@@ -1228,7 +1228,7 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
                 session.tap_tool(tooncraft_core::Tool::Pointer);
                 return;
             }
-            session.list_press(list, 0, 120.0, PANEL_ROW / 2.0, PANEL_WIDTH, 400.0, 1.0);
+            session.list_press(list, 0, 120.0, PANEL_ROW / 2.0, PANEL_WIDTH, 400.0, 0.0, 1.0);
             session.list_move(120.0, PANEL_ROW / 2.0, 1.6);
             session.list_move(150.0, 2.0 * PANEL_ROW + 33.0, 1.7);
             return;
@@ -1274,7 +1274,7 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
             session.add_layer();
             stroke(0.25, 0.42, 0.5, 0.38);
             let second = TIMELINE_ROW * 1.5;
-            session.list_press(LayerList::Rows, 1, 100.0, second, LAYER_COLUMN, 300.0, 0.0);
+            session.list_press(LayerList::Rows, 1, 100.0, second, LAYER_COLUMN, 300.0, 0.0, 0.0);
             session.list_move(130.0, second, 0.05);
             session.list_release(0.1);
             session.list_drag(1.0);
@@ -1286,11 +1286,11 @@ fn reorder_scene(session: &Session, scene: &str, (pw, ph): (f32, f32)) {
     // the top row pressed at its middle; the frames are drawn at 2 and 3 seconds
     let middle = PANEL_ROW / 2.0;
     if scene == "layers-lift" {
-        session.list_press(list, 0, 120.0, middle, width, 400.0, 1.2);
+        session.list_press(list, 0, 120.0, middle, width, 400.0, 0.0, 1.2);
         session.list_move(120.0, middle, 1.8);
         return;
     }
-    session.list_press(list, 0, 120.0, middle, width, 400.0, 0.0);
+    session.list_press(list, 0, 120.0, middle, width, 400.0, 0.0, 0.0);
     session.list_move(120.0, middle, 0.6);
     session.list_move(140.0, 2.0 * PANEL_ROW + 33.0, 0.7);
 }

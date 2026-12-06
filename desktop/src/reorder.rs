@@ -103,13 +103,14 @@ pub fn count_badge(p: &Painter, rect: Rect, count: u32) {
 }
 
 /// A list of rows that can be dragged: which one, its first row's top left on the screen, its
-/// width and the height of its part on the screen.
+/// width, the height of its part on the screen and how far it is scrolled.
 #[derive(Clone, Copy)]
 pub struct ListArea {
     pub list: LayerList,
     pub origin: Pos2,
     pub width: f32,
     pub visible: f32,
+    pub scrolled: f32,
 }
 
 impl ListArea {
@@ -168,7 +169,7 @@ impl ListArea {
                 rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))
         {
             let (x, y) = local(p);
-            if session.list_press(self.list, index as u32, x, y, self.width, self.visible, now) {
+            if session.list_press(self.list, index as u32, x, y, self.width, self.visible, self.scrolled, now) {
                 state.list_press = Some((self.list, index));
                 ui.ctx().request_repaint();
             }

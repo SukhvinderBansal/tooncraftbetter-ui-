@@ -476,6 +476,7 @@ pub fn scenes(ui: &mut Ui, session: &Session, state: &mut crate::ui::UiState) ->
             origin: list.min,
             width: list.width(),
             visible: list.height(),
+            scrolled: 0.0,
         };
         let view = area.view(ui, session);
         let swipe = crate::reorder::swipe_views(ui, session);

@@ -67,6 +67,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
         origin: pos2(panel.left(), list_top - scroll),
         width: chrome::PANEL_WIDTH,
         visible: list.height().max(0.0),
+        scrolled: scroll,
     };
     let view = area.view(ui, session);
     let row_at = |i: usize| {

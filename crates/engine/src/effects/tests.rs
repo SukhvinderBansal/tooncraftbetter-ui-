@@ -628,6 +628,34 @@ fn only_a_meshs_triangles_are_drawn() {
     assert!(EffectKind::Mesh(few).is_identity());
 }
 
+#[test]
+fn a_mesh_carried_far_from_its_picture_draws_it_as_sharp_as_it_was() {
+    use crate::geom::IRect;
+    // a block 40 a side checked black and white pixel by pixel (any mixing of neighbours greys
+    // it), every point of its mesh shown 150 further right; the working size 64: the block fits
+    // it, the box round the block and where it shows together (190 long) does not, and only where
+    // it shows is drawn
+    let mut src = Raster::new(256, 64);
+    let px: Vec<u8> = (0..40u32 * 40)
+        .flat_map(|k| if (k % 40 + k / 40) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
+        .collect();
+    src.paste(10, 10, 40, 40, &px);
+    let mut m = mesh::Mesh {
+        points: vec![Vec2::new(10.0, 10.0), Vec2::new(50.0, 10.0), Vec2::new(50.0, 50.0), Vec2::new(10.0, 50.0)],
+        ..mesh::Mesh::default()
+    };
+    m.triangulate();
+    m.shown = m.points.iter().map(|p| *p + Vec2::new(150.0, 0.0)).collect();
+    let out = apply(&src, &[EffectKind::Mesh(m)], 64, [1.0, 0.0, 0.0, 1.0]).unwrap();
+    // the block as it was, 150 further right: every pixel the same, none greyed, nothing round it
+    assert_eq!(out.content_bounds(), IRect::new(160, 10, 200, 50));
+    let greyed = (10..50u32)
+        .flat_map(|y| (10..50u32).map(move |x| (x, y)))
+        .filter(|&(x, y)| out.pixel(x + 150, y) != src.pixel(x, y))
+        .count();
+    assert_eq!(greyed, 0, "of 1600 pixels");
+}
+
 /// A keystone: the right side squeezed to its middle half (top right a quarter down, bottom right
 /// a quarter up).
 fn keystone() -> crate::distort::Perspective {

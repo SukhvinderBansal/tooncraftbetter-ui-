@@ -268,3 +268,150 @@ fn bones_carry_the_meshs_points_on_the_canvas_and_in_the_gizmo() {
     assert_eq!(shown.pixel(235, 150)[3], 255);
     assert_eq!(shown.pixel(120, 150)[3], 0);
 }
+
+/// The canvas of [`checked`], whole.
+const PAGE: tooncraft_engine::geom::IRect = tooncraft_engine::geom::IRect { x0: 0, y0: 0, x1: 400, y1: 300 };
+
+/// Where [`checked`]'s mesh has its points: the block's corners and its middle.
+const LAID: [(f32, f32); 5] = [(100.0, 100.0), (200.0, 100.0), (200.0, 200.0), (100.0, 200.0), (150.0, 150.0)];
+
+/// An editor over a 400 × 300 canvas whose layer has a block from (100, 100) to (200, 200) checked
+/// black and white pixel by pixel (any mixing of neighbours greys it), its drawing three frames
+/// long, under a mesh laid at the block's corners and middle, in transform mode at frame 1.
+fn checked() -> Editor {
+    let mut p = Project::new("t", 400, 300, 12);
+    let px: Vec<u8> = (0..100u32 * 100)
+        .flat_map(|k| if (k % 100 + k / 100) % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 255] })
+        .collect();
+    p.scenes[0].layers[0].drawings[0].layers[0].pixels.paste(100, 100, 100, 100, &px);
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 500.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+    while e.project.scenes[0].layers[0].drawings[0].length < 3 {
+        assert!(e.extend_drawing());
+    }
+    assert_eq!(e.project.scenes[0].layers[0].drawings.len(), 1);
+    e.go_to_frame(1);
+    assert!(e.add_effect(false, effects::MESH));
+    for (x, y) in LAID {
+        tap(&mut e, x, y);
+    }
+    e.pick_mesh_mode(MeshMode::Transform);
+    e
+}
+
+/// Every point of the mesh dragged by (`dx`, `dy`) from where it shows at `frame` (by `from` past
+/// where it rests), keyed there.
+fn drag_all(e: &mut Editor, frame: u32, from: (f32, f32), (dx, dy): (f32, f32)) {
+    e.go_to_frame(frame);
+    let id = mesh_id(e);
+    e.select_effect(Some(id));
+    assert_eq!((e.tool, e.mesh_mode()), (Tool::Mesh, MeshMode::Transform));
+    for (x, y) in LAID {
+        let (x, y) = (x + from.0, y + from.1);
+        drag(e, (x, y), (x + dx, y + dy));
+    }
+}
+
+/// What the canvas shows of the layer at `frame`: its picture under its effects, the page's
+/// pixels row by row.
+fn shown_at(e: &mut Editor, frame: u32) -> Vec<u8> {
+    e.go_to_frame(frame);
+    assert!(e.effects_shown(), "frame {frame}");
+    e.render_frame();
+    let id = e.project.scenes[0].layers[0].drawings[0].layers[0].id;
+    e.effects.get(id).unwrap_or_else(|| panic!("frame {frame}: no picture of the effects")).read_rect(PAGE)
+}
+
+/// The most levels any channel of any pixel of `got` lies from the layer as it is painted moved
+/// whole by (`dx`, `dy`) pixels (clear round it).
+fn worst_from_moved(e: &Editor, got: &[u8], (dx, dy): (i32, i32)) -> u8 {
+    let own = &e.project.scenes[0].layers[0].drawings[0].layers[0].pixels;
+    let mut worst = 0;
+    for (i, px) in got.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = ((i % 400) as i32 - dx, (i / 400) as i32 - dy);
+        let want = if x >= 0 && y >= 0 && x < 400 && y < 300 { own.pixel(x as u32, y as u32) } else { [0; 4] };
+        for (a, b) in px.iter().zip(want) {
+            worst = worst.max(a.abs_diff(b));
+        }
+    }
+    worst
+}
+
+#[test]
+fn a_mesh_moved_at_frame_one_shows_its_picture_sharp_and_steady_on_every_frame() {
+    let mut e = checked();
+    drag_all(&mut e, 1, (0.0, 0.0), (30.0, 20.0));
+    let (m, keys) = mesh(&e);
+    for (i, p) in m.points.iter().enumerate() {
+        let (x, y) = (
+            keys.float_at(&effects::mesh::channel(true, i), 0).unwrap(),
+            keys.float_at(&effects::mesh::channel(false, i), 0).unwrap(),
+        );
+        assert!((x - p.x - 30.0).abs() < 0.01 && (y - p.y - 20.0).abs() < 0.01, "point {i}: {x}, {y}");
+    }
+    // on the frame keyed and the two after it (the one key holds): the block as it is painted, 30
+    // right and 20 down, pixel for pixel (a picture drawn smaller and stretched back, or taken
+    // from between its pixels, would grey the checks by up to 128 levels); nothing round it
+    let first = shown_at(&mut e, 1);
+    assert!(first.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count() == 100 * 100);
+    for frame in [1, 2, 3, 2, 1] {
+        let got = shown_at(&mut e, frame);
+        let worst = worst_from_moved(&e, &got, (30, 20));
+        assert!(worst <= 1, "frame {frame}: {worst} levels from the layer moved");
+        // drawn again, and on every frame: the same pixels
+        assert!(got == first, "frame {frame}: not the picture of frame 1");
+        assert!(shown_at(&mut e, frame) == got, "frame {frame}: another picture when drawn again");
+    }
+    // while playing, and with the mesh taken up again after another tool showed the layer plain
+    e.go_to_frame(2);
+    e.play_pause(0.0);
+    assert!(e.playing());
+    e.render_frame();
+    let id = e.project.scenes[0].layers[0].drawings[0].layers[0].id;
+    assert!(e.effects.get(id).unwrap().read_rect(PAGE) == first, "playing");
+    e.play_pause(0.1);
+    assert!(!e.playing());
+    e.pick_tool(Tool::Brush);
+    assert!(!e.effects_shown());
+    e.render_frame();
+    let id = mesh_id(&e);
+    e.select_effect(Some(id));
+    for frame in [3, 1, 2] {
+        assert!(shown_at(&mut e, frame) == first, "frame {frame}: after the brush");
+    }
+}
+
+#[test]
+fn a_mesh_keyed_on_two_frames_shows_its_picture_whole_between_them() {
+    let mut e = checked();
+    drag_all(&mut e, 1, (0.0, 0.0), (30.0, 20.0));
+    // on frame 3 every point taken 20 further right and 10 further down
+    drag_all(&mut e, 3, (30.0, 20.0), (20.0, 10.0));
+    // the frames keyed: the block as it is painted, moved as far, pixel for pixel
+    for (frame, by) in [(1, (30, 20)), (3, (50, 30)), (1, (30, 20))] {
+        let got = shown_at(&mut e, frame);
+        let worst = worst_from_moved(&e, &got, by);
+        assert!(worst <= 1, "frame {frame}: {worst} levels from the layer moved");
+        assert!(shown_at(&mut e, frame) == got, "frame {frame}: another picture when drawn again");
+    }
+    // the frame between: the block where its points' keys put it there (every point alike), solid
+    // from a pixel inside its edges and clear from a pixel outside them
+    let (m, keys) = mesh(&e);
+    let at = |x: bool, i: usize| keys.float_at(&effects::mesh::channel(x, i), 1).unwrap();
+    let (dx, dy) = (at(true, 0) - m.points[0].x, at(false, 0) - m.points[0].y);
+    assert!((30.0..=50.0).contains(&dx) && (20.0..=30.0).contains(&dy), "{dx}, {dy}");
+    for (i, p) in m.points.iter().enumerate() {
+        assert!((at(true, i) - p.x - dx).abs() < 0.01 && (at(false, i) - p.y - dy).abs() < 0.01, "point {i}");
+    }
+    let got = shown_at(&mut e, 2);
+    let (mut holes, mut strays) = (0, 0);
+    for (i, px) in got.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = ((i % 400) as f32 + 0.5 - dx, (i / 400) as f32 + 0.5 - dy);
+        // how far inside the block's edges this pixel's middle lies (below 0: outside them)
+        let inside = (x - 100.0).min(200.0 - x).min(y - 100.0).min(200.0 - y);
+        holes += usize::from(inside >= 1.0 && px[3] != 255);
+        strays += usize::from(inside <= -1.0 && px[3] != 0);
+    }
+    assert_eq!((holes, strays), (0, 0), "pixels not solid inside the block, and painted outside it");
+    assert!(shown_at(&mut e, 2) == got, "frame 2: another picture when drawn again");
+}

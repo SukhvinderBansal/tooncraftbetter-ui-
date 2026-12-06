@@ -810,6 +810,20 @@ fn run_all(work: Work, effects: &[EffectKind], cap: u32, linear: [f32; 4], size:
     run_all_keeping(work, effects, cap, linear, size, false)
 }
 
+/// The longer side (working pixels) of the picture `kind` makes of the working picture at its size
+/// now: the picture grown on each side (see [`growth`]); under a mesh the box round where its
+/// points show alone, which is all it draws however far from the picture that lies (measured with
+/// the picture, points carried far off made it smaller than it need be, and so blurred).
+fn longest_after(kind: &EffectKind, work: &Work, linear: [f32; 4]) -> usize {
+    let (w, h) = (work.img.w, work.img.h);
+    if let EffectKind::Mesh(m) = kind {
+        let side = |v: f32| v.clamp(0.0, 2.0e6) as usize;
+        return mesh_rect(m, work.scale, work.origin).map_or(0, |r| side(r[2] - r[0]).max(side(r[3] - r[1])));
+    }
+    let (l, t, r, b) = growth(kind, (work.scale, work.origin), linear, (w, h));
+    (w + l + r).max(h + t + b)
+}
+
 /// As [`run_all`]; with `past`, what lands past the canvas is kept as far as the picture's reach
 /// (a layer holding pixels past the page: see [`Raster::reach`]).
 fn run_all_keeping(
@@ -827,8 +841,7 @@ fn run_all_keeping(
     }
     for kind in effects {
         let started = std::time::Instant::now();
-        let (l, t, r, b) = growth(kind, (work.scale, work.origin), linear, (work.img.w, work.img.h));
-        let grown = (work.img.w + l + r).max(work.img.h + t + b);
+        let grown = longest_after(kind, &work, linear);
         let fit = if grown > cap - 2 { (cap - 2) as f32 / grown as f32 } else { 1.0 };
         // a warp, a perspective or a mesh draws its picture that much smaller itself (one pass);
         // the others work on the picture made smaller first

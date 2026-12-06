@@ -2129,11 +2129,51 @@ fn presses(ui: &Ui) -> Vec<(egui::Key, egui::Modifiers)> {
         i.events
             .iter()
             .filter_map(|e| match e {
-                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => Some((*key, *modifiers)),
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !macs_control(*modifiers) => {
+                    Some((*key, *modifiers))
+                }
                 _ => None,
             })
             .collect()
     })
+}
+
+/// Whether a Mac's Control key is held (Ctrl elsewhere is the command key): no shortcut has it,
+/// nor can one be given it, so the press is no shortcut's (not the same key's without it).
+fn macs_control(m: egui::Modifiers) -> bool {
+    m.ctrl && (m.mac_cmd || !m.command)
+}
+
+/// The window's events with the clipboard's events for text fields after each clipboard key
+/// press (the window gives those keys as key presses, so shortcuts can have them and Settings ›
+/// Keyboard can record them): Cut, Copy, and Paste with the text `paste` reads (none when the
+/// clipboard holds no text). The clipboard keys are the systems' own: the command key (Ctrl, or
+/// Cmd on a Mac) with X, C or V alone, the Cut, Copy and Paste keys, and on Windows
+/// Shift+Delete, Ctrl+Insert and Shift+Insert.
+pub fn clipboard_events(events: &mut Vec<egui::Event>, mut paste: impl FnMut() -> Option<String>) {
+    use egui::{Event, Key};
+    let windows = cfg!(target_os = "windows");
+    let given = std::mem::take(events);
+    for e in given {
+        let added = match &e {
+            Event::Key { key, pressed: true, modifiers: m, .. } => {
+                let only = m.command_only();
+                if *key == Key::Cut || (only && *key == Key::X) || (windows && m.shift && *key == Key::Delete) {
+                    Some(Event::Cut)
+                } else if *key == Key::Copy || (only && *key == Key::C) || (windows && m.ctrl && *key == Key::Insert) {
+                    Some(Event::Copy)
+                } else if *key == Key::Paste || (only && *key == Key::V) || (windows && m.shift && *key == Key::Insert)
+                {
+                    paste().map(|t| t.replace("\r\n", "\n")).filter(|t| !t.is_empty()).map(Event::Paste)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        events.push(e);
+        events.extend(added);
+    }
 }
 
 /// A key's name as the core takes it.

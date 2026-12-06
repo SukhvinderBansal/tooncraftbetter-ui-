@@ -86,7 +86,7 @@ impl Screen {
         // the window's thread watched for a frame it doesn't finish
         watch_frames();
         tell_display(&window);
-        let egui = egui_winit::State::new(
+        let mut egui = egui_winit::State::new(
             ctx,
             egui::ViewportId::ROOT,
             &window,
@@ -94,6 +94,9 @@ impl Screen {
             window.theme(),
             usize::try_from(gpu.device.limits().max_texture_dimension_2d).ok(),
         );
+        // the clipboard keys come as key presses, so shortcuts can have them (each frame's text
+        // fields get their clipboard events from them: `ui::clipboard_events`)
+        egui.set_clipboard_shortcuts(false);
         Ok(Screen {
             window,
             surface,
@@ -163,8 +166,8 @@ impl Screen {
         let screen = monitor.map_or(window, |m| (m.width as f32, m.height as f32));
         crate::ui::follow_interface_size(self.egui.egui_ctx(), session, window, screen, scale);
         let picked = session.interface_size_index();
-        #[allow(unused_mut)]
         let mut raw = self.egui.take_egui_input(&self.window);
+        crate::ui::clipboard_events(&mut raw.events, || self.egui.clipboard_text());
         #[cfg(feature = "drive")]
         crate::drive::feed(&mut raw);
         let mut run = run;

@@ -3521,3 +3521,72 @@ fn the_bone_bindings_pages_layers_scroll_to_the_last_on_a_short_window() {
     let bound: Vec<usize> = (0..n).filter(|&i| rows[i].state == tooncraft_core::editor::BindingState::Bound).collect();
     assert_eq!(bound, [n - 1], "{rows:?}");
 }
+
+/// The keys Settings › Keyboard shows for `shortcut`.
+fn shortcut_keys(session: &Session, shortcut: tooncraft_core::Shortcut) -> Option<String> {
+    let page = session.settings_page(tooncraft_core::SettingsTab::Keyboard);
+    let control = tooncraft_core::SettingsControl::Shortcut { shortcut };
+    let row = page.cards.iter().flat_map(|c| &c.groups).flat_map(|g| &g.rows).find(|r| r.control == control);
+    match row.map(|r| &r.kind) {
+        Some(tooncraft_core::SettingsKind::Keys { text, .. }) => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_clipboard_keys_and_other_combos_can_be_recorded_and_text_fields_still_get_their_events() {
+    use tooncraft_core::Shortcut;
+    let cmd = egui::Modifiers::COMMAND;
+    let none = egui::Modifiers::NONE;
+    // the window's events: Ctrl+C, Ctrl+V and Ctrl+X stay key presses, each followed by its
+    // clipboard event; Ctrl+Shift+C is no clipboard key
+    let mut events = [
+        key_tap(egui::Key::C, cmd),
+        key_tap(egui::Key::V, cmd),
+        key_tap(egui::Key::X, cmd),
+        key_tap(egui::Key::C, cmd | egui::Modifiers::SHIFT),
+    ]
+    .concat();
+    ui::clipboard_events(&mut events, || Some("a\r\nb".into()));
+    let presses = events.iter().filter(|e| matches!(e, egui::Event::Key { pressed: true, .. })).count();
+    assert_eq!((presses, events.len()), (4, 11));
+    assert_eq!(events[1], egui::Event::Copy);
+    assert_eq!(events[4], egui::Event::Paste("a\nb".into()));
+    assert_eq!(events[7], egui::Event::Cut);
+    // the clipboard holding no text: Ctrl+V is still a key press
+    let mut events = key_tap(egui::Key::V, cmd);
+    ui::clipboard_events(&mut events, || None);
+    assert_eq!(events, key_tap(egui::Key::V, cmd));
+    // Settings › Keyboard: Copy given K, then Ctrl+C again, as the window gives it
+    let window = |taps: Vec<egui::Event>| {
+        let mut e = taps;
+        ui::clipboard_events(&mut e, || Some("text".into()));
+        e
+    };
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    state.settings.open(tooncraft_core::SettingsTab::Keyboard, false);
+    state.popover = Some(Popover::Settings);
+    session.settings_record_keys(Shortcut::Copy);
+    feed(&ctx, window(key_tap(egui::Key::K, none)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(shortcut_keys(&session, Shortcut::Copy).as_deref(), Some("K"));
+    session.settings_record_keys(Shortcut::Copy);
+    feed(&ctx, window(key_tap(egui::Key::C, cmd)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(shortcut_keys(&session, Shortcut::Copy).as_deref(), Some("\u{2318}C"));
+    assert_eq!(session.settings_recording(), None);
+    // combos of the command key, shift and alt (option): Ctrl+Alt+Shift+K
+    session.settings_record_keys(Shortcut::AddAnimationLayer);
+    let all = egui::Modifiers { alt: true, shift: true, ..cmd };
+    feed(&ctx, window(key_tap(egui::Key::K, all)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(shortcut_keys(&session, Shortcut::AddAnimationLayer).as_deref(), Some("\u{2325}\u{21E7}\u{2318}K"));
+    // a Mac's Control (no command key) is no shortcut's: the row keeps waiting
+    session.settings_record_keys(Shortcut::AddDrawingLayer);
+    let control = egui::Modifiers { ctrl: true, ..none };
+    feed(&ctx, window(key_tap(egui::Key::K, control)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.settings_recording(), Some(Shortcut::AddDrawingLayer));
+    session.settings_stop_recording();
+    assert_eq!(shortcut_keys(&session, Shortcut::AddDrawingLayer), None);
+}
+

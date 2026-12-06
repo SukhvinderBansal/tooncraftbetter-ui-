@@ -40,6 +40,52 @@ impl VideoDecoder for Decoder {
     }
 }
 
+/// The most rows a decoder leaves spare below a picture (its height filled out as its width is).
+#[cfg(any(windows, test))]
+const SPARE_ROWS: usize = 64;
+
+/// The bytes from one row to the next of a 32-bit picture `w` × `h` lying in one run of `len`
+/// bytes, top row first, whose type gives `stride` bytes a row (0: none given). Decoders fill
+/// their rows out (to 16, 32 or 64 pixels) and leave spare rows below, so the picture's width
+/// alone says too little: the given stride when the run is a whole number of such rows (the
+/// picture's and no more than [`SPARE_ROWS`]); else the first of the rows end to end and the
+/// filled-out widths the run is just the picture's rows of, then the first it is those and spare
+/// rows of; failing all, the given stride or end to end where the run is long enough. None for a
+/// run too short.
+#[cfg(any(windows, test))]
+fn row_pitch(len: usize, w: usize, h: usize, stride: usize) -> Option<usize> {
+    let tight = w.checked_mul(4).filter(|t| *t > 0 && h > 0)?;
+    let spare = |p: usize| {
+        let rows = (p >= tight && len.is_multiple_of(p)).then(|| len / p)?;
+        rows.checked_sub(h).filter(|s| *s <= SPARE_ROWS)
+    };
+    let holds =
+        |p: usize| p >= tight && (h - 1).checked_mul(p).and_then(|n| n.checked_add(tight)).is_some_and(|n| n <= len);
+    let guesses = [1usize, 16, 32, 64].map(|to| w.div_ceil(to) * to * 4);
+    spare(stride)
+        .map(|_| stride)
+        .or_else(|| guesses.into_iter().find(|p| spare(*p) == Some(0)))
+        .or_else(|| guesses.into_iter().find(|p| spare(*p).is_some()))
+        .or_else(|| [stride, tight].into_iter().find(|p| holds(*p)))
+}
+
+/// A picture `w` × `h` as straight RGBA (opaque) from its rows of 32-bit BGRX (`row` gives each
+/// row's bytes, top row first); none where a row is missing or short.
+#[cfg(any(windows, test))]
+fn straight<'a>(w: usize, h: usize, row: impl Fn(usize) -> Option<&'a [u8]>) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut out = vec![255u8; w * h * 4];
+    for (y, dst) in out.chunks_exact_mut(w * 4).enumerate() {
+        let line = row(y).filter(|l| l.len() >= w * 4)?;
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
+            *d = [s[2], s[1], s[0], 255];
+        }
+    }
+    Some(out)
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod system {
@@ -73,6 +119,8 @@ mod system {
         width: u32,
         height: u32,
         fps: f64,
+        /// The bytes a row takes in a buffer as its type gives them (0: not given).
+        stride: usize,
         /// When the last picture read starts and ends (100 ns), and the picture.
         last: Option<(i64, i64, VideoPicture)>,
     }
@@ -129,6 +177,9 @@ mod system {
             let got = unsafe { reader.GetCurrentMediaType(VIDEO).ok()? };
             let size = unsafe { got.GetUINT64(&MF_MT_FRAME_SIZE).ok()? };
             let fps = unsafe { got.GetUINT64(&MF_MT_FRAME_RATE) }.map(ratio).unwrap_or(30.0);
+            // (the bytes a row of it takes in a buffer, where its type says)
+            let stride =
+                unsafe { got.GetUINT32(&MF_MT_DEFAULT_STRIDE) }.map_or(0, |v| v.cast_signed().unsigned_abs() as usize);
             Some(Reader {
                 path: path.to_owned(),
                 reader,
@@ -136,6 +187,7 @@ mod system {
                 height: (size & 0xFFFF_FFFF) as u32,
                 fps: if fps > 0.0 { fps } else { 30.0 },
                 last: None,
+                stride,
             })
         }
 
@@ -185,32 +237,34 @@ mod system {
         fn convert(&self, sample: &IMFSample) -> Option<VideoPicture> {
             let (w, h) = (self.width as usize, self.height as usize);
             let buffer = unsafe { sample.ConvertToContiguousBuffer().ok()? };
-            let mut out = vec![255u8; w * h * 4];
-            let mut copy = |row0: *const u8, pitch: isize| {
-                for y in 0..h {
-                    let line = unsafe { std::slice::from_raw_parts(row0.offset(pitch * y as isize), w * 4) };
-                    let Some(dst) = out.get_mut(y * w * 4..(y + 1) * w * 4) else { break };
-                    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
-                        *d = [s[2], s[1], s[0], 255];
-                    }
-                }
-            };
-            if let Ok(two) = buffer.cast::<IMF2DBuffer>() {
+            let pixels = if let Ok(two) = buffer.cast::<IMF2DBuffer>() {
+                // the rows where the buffer says they lie: the first one's start and how far on
+                // each next one's is
                 let (mut row0, mut pitch) = (std::ptr::null_mut(), 0i32);
                 unsafe { two.Lock2D(&mut row0, &mut pitch).ok()? };
-                if !row0.is_null() {
-                    copy(row0, pitch as isize);
-                }
+                let rows = (!row0.is_null()).then(|| {
+                    super::straight(w, h, |y| {
+                        Some(unsafe { std::slice::from_raw_parts(row0.offset(pitch as isize * y as isize), w * 4) })
+                    })
+                });
                 unsafe { two.Unlock2D().ok()? };
+                rows.flatten()
             } else {
+                // one run of bytes: its rows as far apart as its length (and its type) say, which
+                // is further than the picture is wide where the decoder fills its rows out
                 let (mut data, mut len) = (std::ptr::null_mut(), 0u32);
                 unsafe { buffer.Lock(&mut data, None, Some(&mut len)).ok()? };
-                if !data.is_null() && len as usize >= w * h * 4 {
-                    copy(data, (w * 4) as isize);
-                }
+                let rows = (!data.is_null()).then(|| {
+                    let data = unsafe { std::slice::from_raw_parts(data, len as usize) };
+                    let pitch = super::row_pitch(data.len(), w, h, self.stride)?;
+                    super::straight(w, h, |y| data.get(y * pitch..y * pitch + w * 4))
+                });
                 unsafe { buffer.Unlock().ok()? };
-            }
-            Some(VideoPicture { width: self.width, height: self.height, pixels: out })
+                rows.flatten()
+            };
+            // (a picture that could not be read shows white)
+            let pixels = pixels.unwrap_or_else(|| vec![255u8; w * h * 4]);
+            Some(VideoPicture { width: self.width, height: self.height, pixels })
         }
     }
 }
@@ -279,6 +333,109 @@ mod system {
                 height: h,
                 pixels: out.stdout,
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{row_pitch, straight};
+
+    /// A picture `w` × `h` as BGRX rows `pitch` bytes apart with `spare` rows below (what lies
+    /// past the picture junk), and the RGBA it should come back as.
+    fn laid(w: usize, h: usize, pitch: usize, spare: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut data = vec![0x55u8; pitch * (h + spare)];
+        let mut want = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let (r, g, b) = ((x * 7 + y) as u8, (y * 3 + x / 5) as u8, (x ^ y) as u8);
+                data[y * pitch + x * 4..y * pitch + x * 4 + 4].copy_from_slice(&[b, g, r, 0]);
+                want.extend([r, g, b, 255]);
+            }
+        }
+        (data, want)
+    }
+
+    #[test]
+    fn rows_filled_out_past_the_pictures_width_come_back_straight() {
+        for (w, h) in [(1080usize, 1080usize), (1366, 768), (720, 720), (641, 361)] {
+            for to in [1usize, 16, 32, 64] {
+                let pitch = w.div_ceil(to) * to * 4;
+                // just the picture's rows: how far apart they lie is read from the run's length
+                let (data, want) = laid(w, h, pitch, 0);
+                assert_eq!(row_pitch(data.len(), w, h, 0), Some(pitch), "{w} x {h} filled to {to}");
+                let got = straight(w, h, |y| data.get(y * pitch..y * pitch + w * 4));
+                assert!(got.as_ref() == Some(&want), "{w} x {h} filled to {to}");
+                // spare rows below too: the stride the run's type gives says it
+                let (data, want) = laid(w, h, pitch, 24);
+                assert_eq!(row_pitch(data.len(), w, h, pitch), Some(pitch), "{w} x {h} filled to {to}, spare rows");
+                let got = straight(w, h, |y| data.get(y * pitch..y * pitch + w * 4));
+                assert!(got.as_ref() == Some(&want), "{w} x {h} filled to {to}, spare rows");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_distance_is_read_from_the_runs_length() {
+        // width and height both filled out to 16
+        assert_eq!(row_pitch(1088 * 4 * 1088, 1080, 1080, 0), Some(1088 * 4));
+        // only spare rows below a width that needs no filling
+        assert_eq!(row_pitch(1920 * 4 * 1088, 1920, 1080, 0), Some(1920 * 4));
+        // a few bytes over: end to end
+        assert_eq!(row_pitch(1080 * 4 * 1080 + 3, 1080, 1080, 0), Some(1080 * 4));
+        // a given stride the run is not whole rows of, yet long enough for
+        assert_eq!(row_pitch(1088 * 4 * 1080 - 32, 1080, 1080, 1088 * 4), Some(1088 * 4));
+        // too short for the picture, or no picture
+        assert_eq!(row_pitch(1080 * 4 * 1079, 1080, 1080, 0), None);
+        assert_eq!(row_pitch(64, 0, 4, 0), None);
+        assert_eq!(straight(2, 2, |_| Some(&[0u8; 4][..])), None);
+    }
+
+    /// A movie `w` × `h` of a white block on black (towards the top left) through the system's
+    /// encoder, and its first picture back through the system's decoder; none where the system
+    /// has no encoder.
+    fn there_and_back(w: u32, h: u32) -> Option<tooncraft_core::VideoPicture> {
+        let dir = std::env::temp_dir().join(format!("tooncraft-decode-{w}x{h}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("movie.mp4");
+        let mut writer = match crate::video::Writer::new(&path, w, h, 60, 4_000_000, None) {
+            Ok(writer) => writer,
+            Err(e) if e == crate::video::NO_FFMPEG => return None,
+            Err(e) => panic!("{w} x {h}: {e}"),
+        };
+        let (wide, high) = (w as usize, h as usize);
+        let mut nv12 = vec![16u8; wide * high];
+        for y in high / 8..high / 2 {
+            nv12[y * wide + wide / 8..y * wide + wide / 2].fill(235);
+        }
+        nv12.resize(wide * high + wide * high / 2, 128);
+        for _ in 0..6 {
+            writer.frame(&nv12).unwrap();
+        }
+        writer.finish().unwrap();
+        let picture = super::system::Reader::open(&path.to_string_lossy()).and_then(|mut r| r.picture(0.0));
+        let _ = std::fs::remove_dir_all(&dir);
+        Some(picture.unwrap_or_else(|| panic!("{w} x {h}: no picture back")))
+    }
+
+    #[test]
+    fn a_movie_no_wider_than_its_decoders_rows_comes_back_straight() {
+        for (w, h) in [(1080u32, 1080u32), (1366, 768), (720, 720)] {
+            let Some(p) = there_and_back(w, h) else { return };
+            assert_eq!((p.width, p.height), (w, h));
+            let (w, h) = (w as usize, h as usize);
+            let red = |x: usize, y: usize| p.pixels.get((y * w + x) * 4).copied().unwrap_or(0);
+            // the block's sides stand upright all the way down
+            for y in (h / 8 + 4..h / 2 - 4).step_by(8) {
+                let (inside, outside) = ([w / 8 + 4, w / 2 - 5], [w / 8 - 5, w / 2 + 4]);
+                assert!(inside.iter().all(|x| red(*x, y) > 180), "{w} x {h}: row {y} inside the block");
+                assert!(outside.iter().all(|x| red(*x, y) < 80), "{w} x {h}: row {y} beside the block");
+            }
+            // and nothing of it above or below
+            for y in [2, h / 8 - 5, h / 2 + 4, h - 3] {
+                assert!(red(w / 4, y) < 80, "{w} x {h}: row {y} past the block");
+            }
         }
     }
 }

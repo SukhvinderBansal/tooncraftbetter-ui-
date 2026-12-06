@@ -211,8 +211,8 @@ fn with_effects_shown_drags_key_the_pose_in_and_out_of_keyframe_mode() {
     drag(&mut e, &[(100.0, 188.0), (150.0, 150.0), (188.0, 100.0)]);
     let keys = keys_of(&e, "brot,0");
     assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 4, 7]);
-    // turns wrap into one turn round
-    assert!(keys[2].1.abs() < 1e-4 || (keys[2].1 - std::f32::consts::TAU).abs() < 1e-4, "{}", keys[2].1);
+    // back by the short way: rest, not a whole turn round from the key before
+    assert!(keys[2].1.abs() < 1e-4, "{}", keys[2].1);
     // and so does an unkeyed length: a key at the frame, one on the first holding the rest length
     e.bt.scale_editing = true;
     drag(&mut e, &[(190.0, 100.0), (215.0, 100.0), (240.0, 100.0)]);
@@ -220,6 +220,43 @@ fn with_effects_shown_drags_key_the_pose_in_and_out_of_keyframe_mode() {
     assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 7]);
     assert!((keys[0].1 - 100.0).abs() < 1e-3 && (keys[1].1 - 150.0).abs() < 1e-2, "{keys:?}");
     assert!((rig(&e).bones[0].length - 100.0).abs() < 1e-4, "{}", rig(&e).bones[0].length);
+}
+
+#[test]
+fn a_small_turn_across_the_half_turn_or_the_whole_turn_keys_near_the_turn_before_and_tweens_the_short_way() {
+    // (head, tail, the drag near the tail, out past the tap's slop and back): pointing left a
+    // little up, turned down past the half turn; pointing right a little down, turned up past no
+    // turn
+    let cases = [
+        ((300.0, 100.0), (200.0, 96.0), [(212.0, 96.48), (212.0, 120.0), (212.0, 104.0)]),
+        ((100.0, 100.0), (200.0, 104.0), [(188.0, 103.52), (188.0, 70.0), (188.0, 92.0)]),
+    ];
+    for (head, tail, path) in cases {
+        let mut e = rigged();
+        let mid = ((head.0 + tail.0) / 2.0, (head.1 + tail.1) / 2.0);
+        drag(&mut e, &[head, mid, tail]);
+        let rest = rig(&e).bones[0].rotation;
+        for _ in 0..9 {
+            e.extend_drawing();
+        }
+        e.pick_bone_mode(BoneMode::Transform);
+        e.set_keyframe_mode(true);
+        e.go_to_frame(5);
+        drag(&mut e, &path);
+        let keys = keys_of(&e, "brot,0");
+        assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 4], "{keys:?}");
+        assert_eq!(keys[0].1, rest);
+        // a few degrees from the key before, either way round
+        let turn = keys[1].1 - keys[0].1;
+        assert!(turn.abs() > 0.03 && turn.abs() < 0.15, "{keys:?}");
+        // the frames between turn the short way: within the two keys, pointing as they do
+        let host = e.rig_host().unwrap();
+        let (lo, hi) = (keys[0].1.min(keys[1].1), keys[0].1.max(keys[1].1));
+        for f in 1..4 {
+            let v = e.rig_of_host(host).unwrap().1.float_at("brot,0", f).unwrap();
+            assert!((lo..=hi).contains(&v), "frame {f}: {v} not within {keys:?}");
+        }
+    }
 }
 
 #[test]

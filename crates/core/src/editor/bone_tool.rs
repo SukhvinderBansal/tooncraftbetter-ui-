@@ -12,9 +12,7 @@
 //! keys what it changes at the frame, in keyframe mode or out of it, keys kept or not; with effects
 //! hidden it works on the rest pose. New bones always go in at rest. Each press is one undo step.
 
-use std::f32::consts::TAU;
-
-use tooncraft_engine::bones::pose::{Local, Placed, Pose};
+use tooncraft_engine::bones::pose::{Local, Placed, Pose, wrap};
 use tooncraft_engine::bones::skin::segment_distance;
 use tooncraft_engine::bones::{self, Bone, Bones, LENGTH, NONE, ROTATION, X, Y, ik};
 use tooncraft_engine::effects::EffectKind;
@@ -141,6 +139,8 @@ struct BonePress {
     start: Option<Placed>,
     parent: Option<Placed>,
     took: Vec2,
+    /// A turn under way: the local rotation it last wrote.
+    turn: Option<f32>,
 }
 
 /// The bone tool's options, the bone selected and its press.
@@ -578,6 +578,7 @@ impl Editor {
             start: None,
             parent: None,
             took: back.apply(at),
+            turn: None,
         });
         self.changed();
         true
@@ -664,8 +665,8 @@ impl Editor {
         if self.bt.press.as_ref().is_some_and(|p| p.bone.is_none()) && !self.bone_take(host, to) {
             return;
         }
-        let Some((Some(i), Some(start), parent, from, took, grab)) =
-            self.bt.press.as_ref().map(|p| (p.bone, p.start, p.parent, p.from, p.took, p.grab))
+        let Some((Some(i), Some(start), parent, from, took, grab, turn)) =
+            self.bt.press.as_ref().map(|p| (p.bone, p.start, p.parent, p.from, p.took, p.grab, p.turn))
         else {
             return;
         };
@@ -677,16 +678,22 @@ impl Editor {
         let in_parent = |p: Vec2| parent.and_then(|q| q.frame().inverse()).map_or(p, |m| m.apply(p));
         let now = back.apply(at);
         let delta = now - from;
+        let mut turned_to = None;
         let (values, rest) = match (self.bt.mode, grab.map(|g| g.1)) {
             (BoneMode::Add, _) => {
                 let d = now - start.head;
                 (vec![(ROTATION, angle(d) - turned), (LENGTH, d.length())], true)
             }
             (BoneMode::Transform, Some(Part::Rotation)) => {
-                // the point taken follows the pointer; the bone turns about its head as it sweeps
+                // the point taken follows the pointer; the bone turns about its head as it sweeps,
+                // by the shorter way from the turn it had (as it showed, then as last written): a
+                // small drag keys a value near the one before, never a whole turn round from it
                 let sweep = angle(took + delta - start.head) - angle(took - start.head);
-                let local = start.rotation + sweep - if independent { 0.0 } else { turned };
-                (vec![(ROTATION, local.rem_euclid(TAU))], !self.effects_shown())
+                let had = start.rotation - if independent { 0.0 } else { turned };
+                let before = turn.unwrap_or(had);
+                let local = before + wrap(had + sweep - before);
+                turned_to = Some(local);
+                (vec![(ROTATION, local)], !self.effects_shown())
             }
             (BoneMode::Transform, Some(Part::Position)) => {
                 let p = in_parent(start.head + delta);
@@ -700,6 +707,9 @@ impl Editor {
         let changed = self.write_bone(host, i, &values, rest);
         if let Some(p) = self.bt.press.as_mut() {
             p.changed |= changed;
+            if let Some(t) = turned_to.filter(|t| t.is_finite()) {
+                p.turn = Some(t);
+            }
         }
         self.changed();
     }

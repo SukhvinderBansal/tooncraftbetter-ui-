@@ -487,6 +487,21 @@ impl Keymap {
         changed
     }
 
+    /// Whether `s` has keys other than its first ones (none among them).
+    pub fn custom(&self, s: Shortcut) -> bool {
+        self.combo(s) != default_combo(s).as_ref()
+    }
+
+    /// A shortcut row's clear button (Settings › Keyboard): keys of its own give way to its first
+    /// keys, and its first keys to none. Refused (with the first keys and the shortcut holding
+    /// them) when another shortcut has its first keys now. True when anything changed.
+    pub fn clear(&mut self, s: Shortcut) -> Result<bool, (KeyCombo, Shortcut)> {
+        match default_combo(s).filter(|_| self.custom(s)) {
+            Some(first) => self.record(s, first.clone()).map_err(|other| (first, other)),
+            None => Ok(self.set(s, None)),
+        }
+    }
+
     pub(crate) fn from_json(v: &Value) -> Keymap {
         let mut map = Keymap::default();
         let Some(obj) = v.as_object() else { return map };
@@ -720,6 +735,37 @@ mod tests {
         assert_eq!(k(",", true, false), Some(Shortcut::Settings));
         assert_eq!(shortcut_for("b".to_owned(), false, false, true), None);
         assert_eq!(shortcut_for("g".to_owned(), false, true, true), Some(Shortcut::EditDrawingGuides));
+    }
+
+    #[test]
+    fn the_clear_button_gives_custom_keys_back_their_first_and_takes_first_keys_off() {
+        let mut map = Keymap::default();
+        let copy = Some(KeyCombo::new("c", true, false, false));
+        assert!(!map.custom(Shortcut::Copy));
+        // keys of its own: the first keys come back
+        assert_eq!(map.record(Shortcut::Copy, KeyCombo::new("k", false, false, false)), Ok(true));
+        assert!(map.custom(Shortcut::Copy));
+        assert_eq!(map.clear(Shortcut::Copy), Ok(true));
+        assert_eq!(map.combo(Shortcut::Copy), copy.as_ref());
+        assert!(!map.custom(Shortcut::Copy));
+        // its first keys: none, and that is its own again (a second tap brings them back)
+        assert_eq!(map.clear(Shortcut::Copy), Ok(true));
+        assert_eq!(map.combo(Shortcut::Copy), None);
+        assert!(map.custom(Shortcut::Copy));
+        assert_eq!(map.clear(Shortcut::Copy), Ok(true));
+        assert_eq!(map.combo(Shortcut::Copy), copy.as_ref());
+        // a shortcut with no first keys loses its own
+        let n = KeyCombo::new("n", false, false, true);
+        assert_eq!(map.record(Shortcut::AddAnimationLayer, n), Ok(true));
+        assert_eq!(map.clear(Shortcut::AddAnimationLayer), Ok(true));
+        assert_eq!(map.combo(Shortcut::AddAnimationLayer), None);
+        assert!(!map.custom(Shortcut::AddAnimationLayer));
+        // first keys another shortcut holds now are refused, naming it; nothing changes
+        map.set(Shortcut::Copy, None);
+        let c = copy.clone().expect("keys");
+        assert_eq!(map.record(Shortcut::Paste, c.clone()), Ok(true));
+        assert_eq!(map.clear(Shortcut::Copy), Err((c.clone(), Shortcut::Paste)));
+        assert_eq!((map.combo(Shortcut::Copy), map.combo(Shortcut::Paste)), (None, Some(&c)));
     }
 
     #[test]

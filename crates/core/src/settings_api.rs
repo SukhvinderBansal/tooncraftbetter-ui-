@@ -121,6 +121,8 @@ pub enum SettingsButton {
     RemoveVectorOverlaps,
     ConvertVectorGroups,
     ResetQuickGuides,
+    /// Every shortcut's first keys back (Settings › Keyboard), once asked.
+    ResetShortcuts,
 }
 
 impl SettingsButton {
@@ -135,6 +137,7 @@ impl SettingsButton {
             SettingsButton::RemoveVectorOverlaps => "Remove Partial Vector Overlaps",
             SettingsButton::ConvertVectorGroups => "Convert Vector Groups to Vector Layers",
             SettingsButton::ResetQuickGuides => "Reset All Quick Guides",
+            SettingsButton::ResetShortcuts => "Reset All Shortcuts",
         }
     }
 }
@@ -232,11 +235,12 @@ pub enum SettingsKind {
     Button {
         icon: Option<Icon>,
     },
-    /// A shortcut's keys as shown and a clear button, none without keys; while recording, the
-    /// row waits for keys.
+    /// A shortcut's keys as shown (none without keys) and, when `clear`, its clear button (see
+    /// [`Session::settings_clear_keys`]); while recording, the row waits for keys.
     Keys {
         text: Option<String>,
         recording: bool,
+        clear: bool,
     },
 }
 
@@ -452,6 +456,9 @@ pub struct PressureCurveView {
 pub const WAITING_FOR_KEYS: &str = "Press Shortcut Keys\u{2026}";
 /// The alert's title when the keys pressed for a shortcut belong to another.
 pub const DUPLICATE_KEYS: &str = "Duplicate Shortcut";
+/// The alert asking before Reset All Shortcuts.
+pub const RESET_SHORTCUTS_TITLE: &str = "Reset All Shortcuts";
+pub const RESET_SHORTCUTS_MESSAGE: &str = "Every shortcut gets its first keys back, and keys you gave them are gone.";
 
 /// The alert after keys `combo` were refused because `other` has them.
 pub(crate) fn keys_refused(combo: &KeyCombo, other: Shortcut) -> SettingsOutcome {
@@ -856,7 +863,8 @@ impl State {
                             } else {
                                 self.keymap.combo(s).map(KeyCombo::text)
                             };
-                            let kind = SettingsKind::Keys { text, recording };
+                            let clear = self.keymap.combo(s).is_some() || self.keymap.custom(s);
+                            let kind = SettingsKind::Keys { text, recording, clear };
                             item(SettingsControl::Shortcut { shortcut: s }, keys::label(s), kind)
                         })
                         .collect();
@@ -865,6 +873,7 @@ impl State {
                         None => untitled(r),
                     }])
                 })
+                .chain([card(vec![untitled(vec![button(SettingsButton::ResetShortcuts)])])])
                 .collect(),
             // the interfaces draw the plugins' own cards there
             SettingsTab::Plugins => Vec::new(),
@@ -1208,6 +1217,13 @@ impl Session {
                 });
                 SettingsOutcome::Notice { title: "Reset All Quick Guides".into(), message: String::new(), seconds: 1.0 }
             }
+            SettingsButton::ResetShortcuts => SettingsOutcome::Confirm {
+                title: RESET_SHORTCUTS_TITLE.into(),
+                message: RESET_SHORTCUTS_MESSAGE.into(),
+                confirm: "Reset".into(),
+                destructive: true,
+                button,
+            },
             SettingsButton::RemoveVectorOverlaps => SettingsOutcome::Confirm {
                 title: REMOVE_OVERLAPS_TITLE.into(),
                 message: REMOVE_OVERLAPS_MESSAGE.into(),
@@ -1219,9 +1235,17 @@ impl Session {
     }
 
     /// The alert of a [`SettingsOutcome::Confirm`] was answered with its button: the work's
-    /// progress sheet (Remove Partial Vector Overlaps), else nothing.
+    /// progress sheet (Remove Partial Vector Overlaps), else nothing (Reset All Shortcuts done).
     pub fn settings_confirmed(&self, button: SettingsButton) -> SettingsOutcome {
         match button {
+            SettingsButton::ResetShortcuts => {
+                self.with(|st| {
+                    st.keymap = Default::default();
+                    st.recording = None;
+                    keep_settings(st);
+                });
+                SettingsOutcome::Nothing
+            }
             SettingsButton::RemoveVectorOverlaps => {
                 SettingsOutcome::Working { title: REMOVING_OVERLAPS.into(), button }
             }
@@ -1300,15 +1324,22 @@ impl Session {
         self.with(|st| st.keys_refused.take().unwrap_or(SettingsOutcome::Nothing))
     }
 
-    /// A shortcut row's clear button: it has no keys any more.
-    pub fn settings_clear_keys(&self, shortcut: Shortcut) {
+    /// A shortcut row's clear button: keys given to it give way to its first keys, and its first
+    /// keys to none. When another shortcut has its first keys now, nothing changes and the
+    /// duplicate alert names it.
+    pub fn settings_clear_keys(&self, shortcut: Shortcut) -> SettingsOutcome {
         self.with(|st| {
-            st.keymap.set(shortcut, None);
             if st.recording == Some(shortcut) {
                 st.recording = None;
             }
-            keep_settings(st);
-        });
+            match st.keymap.clear(shortcut) {
+                Ok(_) => {
+                    keep_settings(st);
+                    SettingsOutcome::Nothing
+                }
+                Err((combo, other)) => keys_refused(&combo, other),
+            }
+        })
     }
 
     /// Names the open project `name` (Info's Name); its file follows the name. A blank name
@@ -1471,8 +1502,8 @@ mod tests {
         assert_eq!((backup.cards[0].height, backup.cards[1].height), (198.0, 57.0));
         let keyboard = s.settings_page(SettingsTab::Keyboard);
         assert_eq!(keyboard.cards[0].height, 101.0);
-        // the reference's ten, then the interface size keys' card
-        assert_eq!(keyboard.cards.len(), 11);
+        // the reference's ten, the interface size keys' card, then Reset All Shortcuts
+        assert_eq!(keyboard.cards.len(), 12);
         // the values as shown
         let gestures = s.settings_page(SettingsTab::Gestures);
         let r = row(&gestures, SettingsControl::Pref { pref: Pref::ShapeAssistDelay });
@@ -1484,7 +1515,10 @@ mod tests {
         let r = row(&info, SettingsControl::Info { value: InfoValue::Resolution });
         assert_eq!(r.kind, SettingsKind::Value { text: "1920 x 1080px".into() });
         let r = row(&keyboard, SettingsControl::Shortcut { shortcut: Shortcut::Redo });
-        assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{21E7}\u{2318}Z".into()), recording: false });
+        assert_eq!(
+            r.kind,
+            SettingsKind::Keys { text: Some("\u{21E7}\u{2318}Z".into()), recording: false, clear: true }
+        );
     }
 
     #[test]
@@ -1666,7 +1700,7 @@ mod tests {
         s.settings_record_keys(Shortcut::AddAnimationLayer);
         let page = s.settings_page(SettingsTab::Keyboard);
         let r = row(&page, SettingsControl::Shortcut { shortcut: Shortcut::AddAnimationLayer });
-        assert_eq!(r.kind, SettingsKind::Keys { text: Some(WAITING_FOR_KEYS.into()), recording: true });
+        assert_eq!(r.kind, SettingsKind::Keys { text: Some(WAITING_FOR_KEYS.into()), recording: true, clear: false });
         assert_eq!(s.settings_recording(), Some(Shortcut::AddAnimationLayer));
         // the next key press becomes its keys and runs nothing
         assert_eq!(s.key("n".into(), false, false, true), None);
@@ -1675,7 +1709,7 @@ mod tests {
         assert_eq!(s.timeline().rows.len(), 2);
         let page = s.settings_page(SettingsTab::Keyboard);
         let r = row(&page, SettingsControl::Shortcut { shortcut: Shortcut::AddAnimationLayer });
-        assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{2325}N".into()), recording: false });
+        assert_eq!(r.kind, SettingsKind::Keys { text: Some("\u{2325}N".into()), recording: false, clear: true });
         s.settings_clear_keys(Shortcut::Undo);
         assert_eq!(s.key("z".into(), true, false, false), None);
         // keys another shortcut has are refused, with an alert naming it, once
@@ -1694,6 +1728,57 @@ mod tests {
         s.settings_record_keys(Shortcut::Redo);
         assert_eq!(s.key("escape".into(), false, false, false), None);
         assert_eq!(s.key("z".into(), true, true, false), Some(Shortcut::Redo));
+    }
+
+    #[test]
+    fn a_shortcut_row_and_reset_all_bring_the_first_keys_back() {
+        let s = Session::new();
+        let keys = |s: &Session, shortcut| match row(
+            &s.settings_page(SettingsTab::Keyboard),
+            SettingsControl::Shortcut { shortcut },
+        )
+        .kind
+        .clone()
+        {
+            SettingsKind::Keys { text, clear, .. } => (text, clear),
+            other => panic!("{other:?}"),
+        };
+        // Copy given its own keys: the clear button brings Ctrl+C back, and the keys run it again
+        s.settings_record_keys(Shortcut::Copy);
+        assert_eq!(s.key("k".into(), false, false, false), None);
+        assert_eq!(keys(&s, Shortcut::Copy), (Some("K".into()), true));
+        assert_eq!(s.settings_clear_keys(Shortcut::Copy), SettingsOutcome::Nothing);
+        assert_eq!(keys(&s, Shortcut::Copy), (Some("\u{2318}C".into()), true));
+        assert_eq!(s.key("c".into(), true, false, false), Some(Shortcut::Copy));
+        // a row without keys whose first keys exist keeps its clear button (it brings them back)
+        assert_eq!(s.settings_clear_keys(Shortcut::Copy), SettingsOutcome::Nothing);
+        assert_eq!(keys(&s, Shortcut::Copy), (None, true));
+        // one with neither shows none
+        assert_eq!(keys(&s, Shortcut::AddAnimationLayer), (None, false));
+        // first keys another shortcut holds now: refused, naming it
+        s.settings_record_keys(Shortcut::Paste);
+        assert_eq!(s.key("c".into(), true, false, false), None);
+        match s.settings_clear_keys(Shortcut::Copy) {
+            SettingsOutcome::Alert { title, message } => {
+                assert_eq!(title, DUPLICATE_KEYS);
+                assert!(message.contains("Paste"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(keys(&s, Shortcut::Copy), (None, true));
+        // Reset All Shortcuts, the last card, asks first, then gives every shortcut its first keys
+        let page = s.settings_page(SettingsTab::Keyboard);
+        let last = page.cards.last().and_then(|c| c.groups.first()).and_then(|g| g.rows.first()).expect("a row");
+        let button = SettingsControl::Button { button: SettingsButton::ResetShortcuts };
+        assert_eq!((last.control, last.label.as_str()), (button, "Reset All Shortcuts"));
+        let SettingsOutcome::Confirm { button: asked, destructive: true, .. } = s.settings_button(button) else {
+            panic!("no alert")
+        };
+        assert_eq!(keys(&s, Shortcut::Paste), (Some("\u{2318}C".into()), true));
+        assert_eq!(s.settings_confirmed(asked), SettingsOutcome::Nothing);
+        assert_eq!(keys(&s, Shortcut::Copy), (Some("\u{2318}C".into()), true));
+        assert_eq!(keys(&s, Shortcut::Paste), (Some("\u{2318}V".into()), true));
+        assert_eq!(s.with(|st| st.keymap.clone()), crate::keys::Keymap::default());
     }
 
     #[test]

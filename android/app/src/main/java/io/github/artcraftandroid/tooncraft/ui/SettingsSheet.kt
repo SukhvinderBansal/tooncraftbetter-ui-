@@ -512,9 +512,9 @@ private fun RowView(s: Session, vm: CanvasViewModel, row: SettingsItem, onPicker
                     }
                 }
                 Box(Modifier.width(23.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    if (kind.text != null && !kind.recording && shortcut != null) {
+                    if (kind.clear && !kind.recording && shortcut != null) {
                         Canvas(Modifier.size(25.8f.dp).tap {
-                            s.settingsClearKeys(shortcut)
+                            onOutcome(s.settingsClearKeys(shortcut))
                             vm.settingsChanged(s)
                         }) { drawIcon(Icon.CLEAR_KEYS, k.clear, k.card) }
                     }

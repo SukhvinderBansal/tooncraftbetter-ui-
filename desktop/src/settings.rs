@@ -629,7 +629,7 @@ fn draw_row(
                 show(ui, st, outcome);
             }
         }
-        SettingsKind::Keys { text: keys, recording } => {
+        SettingsKind::Keys { text: keys, recording, clear: clearable } => {
             label(p, mid);
             if let Some(keys) = keys {
                 let colour = if *recording { theme().accent1 } else { theme().settings_label };
@@ -637,7 +637,7 @@ fn draw_row(
             }
             let SettingsControl::Shortcut { shortcut } = row.control else { return };
             let clear = Rect::from_center_size(pos2(x1 - 9.75, mid), vec2(23.0, 23.0));
-            if keys.is_some() && !recording {
+            if *clearable && !recording {
                 icons::draw_on(
                     p,
                     Rect::from_center_size(clear.center(), vec2(25.8, 25.8)),
@@ -646,7 +646,8 @@ fn draw_row(
                     c(theme().settings_card),
                 );
                 if area(ui, clear.expand(6.0), Sense::click(), 1).clicked() {
-                    session.settings_clear_keys(shortcut);
+                    let outcome = session.settings_clear_keys(shortcut);
+                    show(ui, st, outcome);
                     return;
                 }
             }

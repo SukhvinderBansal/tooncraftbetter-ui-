@@ -313,11 +313,11 @@ fn the_size_keys_step_from_the_size_shown_and_go_back_to_automatic() {
 fn the_size_keys_are_listed_with_the_shortcuts_and_yield_keys_an_older_file_gave_away() {
     let s = Session::new();
     let page = s.settings_page(SettingsTab::Keyboard);
-    let last = page.cards.last().expect("a card");
+    let last = page.cards.iter().rev().nth(1).expect("a card");
     assert_eq!(last.groups.first().and_then(|g| g.title.as_deref()), Some("Interface Size"));
     let rows: Vec<(String, SettingsKind)> =
         last.groups.iter().flat_map(|g| &g.rows).map(|r| (r.label.clone(), r.kind.clone())).collect();
-    let keys = |t: &str| SettingsKind::Keys { text: Some(t.into()), recording: false };
+    let keys = |t: &str| SettingsKind::Keys { text: Some(t.into()), recording: false, clear: true };
     assert_eq!(
         rows,
         [

@@ -486,6 +486,20 @@ pub fn is_finger(id: u64) -> bool {
     false
 }
 
+/// Whether touch `id`, pressing with a pressure or none (`pressed`), is a pen's: one the system or
+/// this app says is a pen, even with none; else one with a pressure, but not a finger the system
+/// says is one (a touch screen's fingers may have a pressure, and move and turn the canvas all the
+/// same).
+pub fn touch_is_pen(id: u64, pressed: bool) -> bool {
+    is_pen(id) || (pressed && !is_finger(id))
+}
+
+/// Notes touches `ids` as a touch screen's fingers, as the system tells them (Windows).
+#[cfg(all(windows, test))]
+pub fn note_fingers(ids: impl IntoIterator<Item = u64>) {
+    system::note_fingers(ids);
+}
+
 /// The system's own reading of pen `id`: its pressure (0..1, none when it gives none) and lean.
 pub fn reading(id: u64) -> (Option<f32>, Option<(f32, f32)>) {
     #[cfg(windows)]

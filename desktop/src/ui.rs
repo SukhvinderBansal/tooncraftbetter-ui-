@@ -1959,13 +1959,14 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     _ => continue,
                 };
                 // a pen reports its pressure, a finger doesn't; but a pen the system says is one is a
-                // pen when it gives none (landing, it may press 0: the least is taken then)
-                let pen = force.is_some() || crate::pen::is_pen(key);
+                // pen when it gives none (landing, it may press 0: the least is taken then); and a
+                // finger the system says is one is a finger, pressing all it can, with a pressure
+                let pen = crate::pen::touch_is_pen(key, force.is_some());
                 let kind = if pen { PointerKind::Pen } else { PointerKind::Touch };
                 let pressure = match (force, pen) {
-                    (Some(f), _) => f,
+                    (Some(f), true) => f,
                     (None, true) => crate::pen::reading(key).0.unwrap_or(0.0).max(1.0 / 1024.0),
-                    (None, false) => 1.0,
+                    (_, false) => 1.0,
                 };
                 let (x, y) = px(pos);
                 let (tilt, orientation) = state.pen_lean.get(&key).copied().unwrap_or_default();

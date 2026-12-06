@@ -20,13 +20,13 @@ use windows::Win32::UI::Controls::{
     POINTER_DEVICE_TYPE_TOUCH, POINTER_DEVICE_TYPE_TOUCH_PAD, SetWindowFeedbackSetting,
 };
 use windows::Win32::UI::Input::Pointer::{
-    GetPointerDevice, GetPointerDevices, GetPointerInfo, GetPointerPenInfo, GetPointerType, POINTER_INFO,
-    POINTER_PEN_INFO,
+    GetPointerDevice, GetPointerDevices, GetPointerFrameInfo, GetPointerInfo, GetPointerPenInfo, GetPointerType,
+    POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWLP_WNDPROC, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, RemovePropW, SetPropW, SetWindowLongPtrW,
-    WM_ACTIVATE, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_POINTERDOWN, WM_POINTERUP,
-    WM_POINTERUPDATE, WNDPROC,
+    CallWindowProcW, GWLP_WNDPROC, GetMessageExtraInfo, POINTER_INPUT_TYPE, PT_PEN, PT_TOUCH, RemovePropW, SetPropW,
+    SetWindowLongPtrW, WM_ACTIVATE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDPROC,
 };
 use windows::core::{PCWSTR, w};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -214,6 +214,11 @@ unsafe extern "system" fn pointer_messages(hwnd: HWND, msg: u32, wparam: WPARAM,
         // SAFETY: the property this window was given
         let _ = unsafe { RemovePropW(hwnd, PEN_SERVICE) };
     }
+    // the mouse the system makes of a finger: the finger comes as itself (winit's touch), so one
+    // finger would press twice
+    if from_touch(msg) {
+        return LRESULT(0);
+    }
     // WinTab's packets: the pen as the mouse, with its pressure (Windows Ink off)
     if super::wintab::message(hwnd, msg, wparam, lparam) {
         return LRESULT(0);
@@ -274,14 +279,64 @@ unsafe extern "system" fn pointer_messages(hwnd: HWND, msg: u32, wparam: WPARAM,
                     let _ = wake.send_event(());
                 }
             }
-        } else if known
-            && kind == PT_TOUCH
-            && let Ok(mut all) = POINTERS.lock()
-        {
-            all.get_or_insert_with(HashMap::new).insert(u64::from(id), Pointer::default());
+        } else if known && kind == PT_TOUCH {
+            note_fingers(frame_fingers(id));
         }
     }
     to_winit(hwnd, msg, wparam, lparam)
+}
+
+/// Whether mouse message `msg` is one the system made of a finger on a touch screen (a pen's are
+/// left: a pen moving the mouse draws as the mouse).
+fn from_touch(msg: u32) -> bool {
+    let mouse = matches!(
+        msg,
+        WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_RBUTTONDBLCLK
+    );
+    // SAFETY: no arguments; the extra word of the message being handled
+    mouse && touch_marked(unsafe { GetMessageExtraInfo() }.0 as u32)
+}
+
+/// Whether a mouse message's extra word (its low 32 bits) is the system's mark of one made of a
+/// touch: its signature in the high 24 bits, the touch's bit (a pen's mark lacks it) set.
+fn touch_marked(extra: u32) -> bool {
+    extra & 0xFFFF_FF80 == 0xFF51_5780
+}
+
+/// The touch screen's contacts in pointer `id`'s frame (every finger on it then), `id` among them:
+/// winit reads the whole frame from the first message of it and skips the others, so a finger
+/// landing beside another may come with no message of its own.
+fn frame_fingers(id: u32) -> Vec<u64> {
+    let mut ids = vec![u64::from(id)];
+    let mut count = 0u32;
+    // SAFETY: asks for the frame's count alone
+    if unsafe { GetPointerFrameInfo(id, &mut count, None) }.is_err() || count == 0 {
+        return ids;
+    }
+    let mut frame = vec![POINTER_INFO::default(); count.min(256) as usize];
+    let mut filled = frame.len() as u32;
+    // SAFETY: `frame` holds `filled` pointer infos to fill
+    if unsafe { GetPointerFrameInfo(id, &mut filled, Some(frame.as_mut_ptr())) }.is_ok() {
+        let touches = frame.iter().take(filled as usize).filter(|p| p.pointerType == PT_TOUCH);
+        ids.extend(touches.map(|p| u64::from(p.pointerId)).filter(|p| *p != u64::from(id)));
+    }
+    ids
+}
+
+/// Notes touches `ids` as fingers (a pen's id may come back as a finger's).
+pub fn note_fingers(ids: impl IntoIterator<Item = u64>) {
+    if let Ok(mut all) = POINTERS.lock() {
+        let all = all.get_or_insert_with(HashMap::new);
+        for id in ids {
+            all.insert(id, Pointer::default());
+        }
+    }
 }
 
 /// The message on to winit's procedure for the window.
@@ -291,4 +346,23 @@ fn to_winit(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let winit: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(winit) };
     // SAFETY: winit's procedure, for its window and the message as it came
     unsafe { CallWindowProcW(winit, hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_mouse_the_system_makes_of_a_finger_is_dropped() {
+        // a finger's (the touch's bit set, the low bits its number), a pen's, the mouse's own
+        assert!(touch_marked(0xFF51_5780));
+        assert!(touch_marked(0xFF51_5781));
+        assert!(!touch_marked(0xFF51_5700));
+        assert!(!touch_marked(0));
+        assert!(!touch_marked(0x1234_5680));
+        // the extra word as the system gives it, widened with its sign
+        assert!(touch_marked(LPARAM(0xFF51_5780u32 as i32 as isize).0 as u32));
+        // only mouse messages are looked at
+        assert!(!from_touch(WM_POINTERDOWN));
+    }
 }

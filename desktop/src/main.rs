@@ -52,6 +52,8 @@ mod sound;
 mod system_clipboard;
 mod text;
 mod timeline;
+#[cfg(test)]
+mod touch_tests;
 mod transform;
 mod ui;
 #[cfg(test)]
@@ -397,7 +399,7 @@ impl App {
     /// a tap's (see `pen::guard::TapHold`), in the events it just made of it (`from` on).
     fn hold_pen_taps(&mut self, event: &WindowEvent, from: usize) {
         let WindowEvent::Touch(t) = event else { return };
-        if !(pen::is_pen(t.id) || (t.force.is_some() && !pen::is_finger(t.id))) {
+        if !pen::touch_is_pen(t.id, t.force.is_some()) {
             return;
         }
         let now = self.now();
@@ -429,7 +431,7 @@ fn guard_input(event: &WindowEvent, scale: f64, cursor: (f32, f32)) -> Option<pe
     match event {
         WindowEvent::Touch(t) => {
             let force = t.force.map(|f| f.normalized() as f32);
-            let pen = pen::is_pen(t.id) || (force.is_some() && !pen::is_finger(t.id));
+            let pen = pen::touch_is_pen(t.id, force.is_some());
             let (x, y) = ((t.location.x / scale) as f32, (t.location.y / scale) as f32);
             Some(Input::Touch { id: t.id, phase: guard_phase(t.phase), x, y, force, pen })
         }

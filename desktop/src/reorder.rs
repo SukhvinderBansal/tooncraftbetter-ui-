@@ -154,10 +154,16 @@ impl ListArea {
             && state.list_press.is_none()
             && let Some(p) = at
             && !blocked.iter().any(|b| b.contains(p))
-            && !crate::menu_guard::over_card_beside(
-                ui,
-                Rect::from_min_size(self.origin, egui::vec2(self.width, self.visible)),
-            )
+            // the timeline's rows lie on no card: any card over them takes the press (a popover
+            // over most of them, the easing curves', is no card of theirs)
+            && !if self.list == LayerList::Rows {
+                crate::menu_guard::over_card(ui)
+            } else {
+                crate::menu_guard::over_card_beside(
+                    ui,
+                    Rect::from_min_size(self.origin, egui::vec2(self.width, self.visible)),
+                )
+            }
             && let Some(index) =
                 rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))
         {

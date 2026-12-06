@@ -3201,6 +3201,47 @@ fn the_wheel_over_the_easing_popover_scrolls_its_list_never_the_timeline_behind_
 }
 
 #[test]
+fn a_kind_picked_on_the_easing_popover_over_the_timelines_rows_keeps_the_popover_open() {
+    use tooncraft_core::chrome;
+    // the tester's report: picking a curve over the selected row opened the row's menu instead
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1440.0, 900.0);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    feed_60(&ctx, screen, drag_events(egui::pos2(500.0, 200.0), egui::pos2(800.0, 260.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    for _ in 0..30 {
+        session.extend_drawing();
+    }
+    session.set_keyframe_mode(true);
+    session.pick_key_row(Some(3));
+    session.go_to_frame(2);
+    session.add_keyframe();
+    session.go_to_frame(5);
+    session.add_keyframe();
+    assert!(session.pick_key(3, 5), "the key picked");
+    session.set_easing_kind(1);
+    state.popover = Some(Popover::Easing);
+    state.popover_anchor = egui::pos2(chrome::CURVES_X + 22.0, screen.1 - chrome::TIMELINE_BOTTOM);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    let top = state.popover_anchor.y - 14.0 - 321.0;
+    // every kind in view, each over the layer column (the selected row's header among them)
+    let rows = session.timeline().rows.len();
+    for i in [2_u32, 3, 4, 5, 6, 7, 0] {
+        let at = egui::pos2(10.0 + 14.0 + 60.0, top + 52.0 + 15.0 + i as f32 * 30.0);
+        assert!(at.x < chrome::LAYER_COLUMN);
+        feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Easing), "kind {i}");
+        assert_eq!(session.easing().map(|v| v.kind), Some(i));
+        assert_eq!(session.timeline().rows.len(), rows);
+    }
+}
+
+#[test]
 fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_reach_every_preset_and_create() {
     use tooncraft_core::projects as pj;
     let dir = std::env::temp_dir().join(format!("tooncraft-sheet-fit-{}", std::process::id()));

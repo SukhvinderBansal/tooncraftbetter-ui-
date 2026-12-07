@@ -96,7 +96,8 @@ class MainActivity : ComponentActivity() {
     /**
      * The system is short of memory: said in the log with what it has left (a log sent after the system
      * closed the app then says why), and from Running Low on (or once the app is out of sight, all newer
-     * systems tell) the core lets go of what it keeps only to draw quicker.
+     * systems tell) the core lets go of what it keeps only to draw quicker. Out of sight it lets go of all it
+     * can make again, the project saved first: the system ends the apps in the background that hold the most.
      */
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
@@ -108,7 +109,8 @@ class MainActivity : ComponentActivity() {
         vm.tellMemory(memory)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
             logLine(LogLevel.WARNING, "memory", "trim level $level, $left")
-            vm.session.trimMemory(level.toUInt())
+            // (out of sight: the project saved first if it changed, then all that can be made again let go of)
+            vm.trimMemory(level)
         } else {
             logLine(LogLevel.INFO, "memory", "trim level $level, $left")
         }

@@ -454,6 +454,38 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * The system is short of memory ([level], as it says it). In front the core lets go at once of what it
+     * keeps only to draw quicker. Out of sight the project is saved if it changed and the core lets go of all
+     * it can make again, on the saver's thread (the undo history's pictures go to files, which takes a
+     * while); the log then says what the app holds as the system counts it.
+     */
+    fun trimMemory(level: Int) {
+        when (MemoryTrim.what(level)) {
+            MemoryTrim.What.Told -> Unit
+            MemoryTrim.What.InFront -> session.trimMemory(level.toUInt())
+            MemoryTrim.What.OutOfSight -> saver.submit {
+                try {
+                    session.save()
+                } catch (e: FileException) {
+                    Log.e(TAG, "saving the project", e)
+                    saveFailed()
+                }
+                session.trimMemory(level.toUInt())
+                runCatching {
+                    val counted = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
+                    val runtime = Runtime.getRuntime()
+                    val line = MemoryTrim.line(
+                        level, counted.memoryStats, runtime.totalMemory() - runtime.freeMemory(), runtime.maxMemory(),
+                    )
+                    io.github.artcraftandroid.tooncraft.core.logLine(
+                        io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING, "memory", line,
+                    )
+                }
+            }
+        }
+    }
+
     /** Create in the New Project sheet: the project made and opened. */
     fun create(config: ProjectConfig) {
         try {

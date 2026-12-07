@@ -134,12 +134,14 @@ pub fn free_space(_dir: &Path) -> Option<(u64, u64)> {
 }
 
 /// Help's Share Log: the log to share (see the core's `applog::share`) saved where the person picks
-/// in the save dialog (`tooncraft-log.txt` to begin with), from the logs in `dir`, then shown in
-/// its folder to send on. Where it went; none if the dialog was cancelled; what to say if it
-/// couldn't be saved.
+/// in the save dialog (`tooncraft-log.txt` in the Downloads folder to begin with), from the logs in
+/// `dir`, then shown in its folder to send on. Where it went; none if the dialog was cancelled;
+/// what to say if it couldn't be saved.
 pub fn share(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
     let picked = rfd::FileDialog::new()
         .set_title(tooncraft_core::projects::SHARE_LOG)
+        .set_directory(share_folder(dir, home.as_deref()))
         .set_file_name(applog::SHARED_LOG_FILE)
         .add_filter("Text", &["txt"])
         .save_file();
@@ -150,6 +152,12 @@ pub fn share(dir: &Path) -> Result<Option<PathBuf>, String> {
         log::warn!("showing the log to share in its folder: {e}");
     }
     Ok(Some(to))
+}
+
+/// Where the save dialog of the log to share begins: the Downloads folder in `home`, if there is
+/// one, else `dir` (the logs' folder).
+fn share_folder(dir: &Path, home: Option<&Path>) -> PathBuf {
+    home.map(|home| home.join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(|| dir.to_path_buf())
 }
 
 /// The log to share from the logs in `dir`, saved whole at `to`; what to say if it couldn't be.
@@ -326,6 +334,12 @@ mod tests {
             .unwrap();
         std::fs::write(logs.join("tooncraft.log"), "[2026-11-29T14:00:00Z INFO  tooncraft_desktop] ToonCraft\n")
             .unwrap();
+        // the dialog begins in the Downloads folder; beside the logs where there is none
+        let home = dir.join("home");
+        assert_eq!(super::share_folder(&logs, Some(&home)), logs);
+        assert_eq!(super::share_folder(&logs, None), logs);
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        assert_eq!(super::share_folder(&logs, Some(&home)), home.join("Downloads"));
         // into a folder not made yet, as the dialog may name
         let to = dir.join("picked").join(tooncraft_core::applog::SHARED_LOG_FILE);
         super::save_shared(&logs, &to).unwrap();

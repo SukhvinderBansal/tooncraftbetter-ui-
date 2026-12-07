@@ -166,15 +166,17 @@ impl ListArea {
             && state.list_press.is_none()
             && let Some(p) = at
             && !blocked.iter().any(|b| b.contains(p))
-            // the timeline's rows lie on no card: any card over them takes the press (a popover
-            // over most of them, the easing curves', is no card of theirs)
-            && !if self.list == LayerList::Rows {
-                crate::menu_guard::over_card(ui)
-            } else {
+            // only the scenes' list lies on a card (its popover's): the timeline's rows and the
+            // docked panels' lists (layers, bones, effects) lie on none, so any card or floating
+            // window over them takes the press, however much of them it covers (the easing
+            // popover with its graph over most of the timeline's rows is no card of theirs)
+            && !if self.list == LayerList::Scenes {
                 crate::menu_guard::over_card_beside(
                     ui,
                     Rect::from_min_size(self.origin, egui::vec2(self.width, self.visible)),
                 )
+            } else {
+                crate::menu_guard::over_card(ui)
             }
             && let Some(index) =
                 rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))

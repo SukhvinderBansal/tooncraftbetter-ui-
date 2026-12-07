@@ -3331,6 +3331,121 @@ fn a_kind_picked_on_the_easing_popover_over_the_timelines_rows_keeps_the_popover
 }
 
 #[test]
+fn a_press_on_the_easing_popovers_graph_or_card_over_the_timelines_rows_never_selects_a_layer() {
+    use tooncraft_core::chrome;
+    // the tester's report (#43): pressing a key's graph selected the layer under it instead
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    let screen = (1440.0, 900.0);
+    let mut state = UiState::default();
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    feed_60(&ctx, screen, drag_events(egui::pos2(500.0, 200.0), egui::pos2(800.0, 260.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    for _ in 0..30 {
+        session.extend_drawing();
+    }
+    session.set_keyframe_mode(true);
+    session.pick_key_row(Some(3));
+    session.go_to_frame(2);
+    session.add_keyframe();
+    session.go_to_frame(5);
+    session.add_keyframe();
+    assert!(session.pick_key(3, 5), "the key picked");
+    session.set_easing_kind(1);
+    state.popover = Some(Popover::Easing);
+    state.popover_anchor = egui::pos2(chrome::CURVES_X + 22.0, screen.1 - chrome::TIMELINE_BOTTOM);
+    frames(&ctx, screen, 3, |ui| ui::editor(ui, &session, &mut state));
+    // the card, 718 wide (a curve with a graph) centred on the curves button, 321 tall above it
+    let top = state.popover_anchor.y - 14.0 - 321.0;
+    let left = state.popover_anchor.x - 718.0 / 2.0;
+    let graph = egui::Rect::from_min_size(egui::pos2(left + 148.0 + 63.0, top + 34.0), egui::vec2(212.0, 212.0));
+    let tl = session.timeline();
+    let layers = session.drawing_layers();
+    let mut spots = vec![
+        // the graph: its middle, its corners, beside its curve
+        graph.center(),
+        graph.min + egui::vec2(6.0, 6.0),
+        graph.max - egui::vec2(6.0, 6.0),
+        egui::pos2(graph.left() + 20.0, graph.bottom() - 30.0),
+        egui::pos2(graph.right() - 20.0, graph.top() + 30.0),
+    ];
+    // and the card's blank parts over the layer column: its title's row, its left edge, between
+    // the kinds and the graph, under the kinds
+    spots.extend([
+        egui::pos2(left + 40.0, top + 20.0),
+        egui::pos2(left + 5.0, top + 160.0),
+        egui::pos2(left + 175.0, top + 80.0),
+        egui::pos2(left + 175.0, top + 240.0),
+        egui::pos2(left + 60.0, top + 316.0),
+    ]);
+    for at in spots {
+        feed_60(&ctx, screen, click_at(at), |ui| ui::editor(ui, &session, &mut state));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(Popover::Easing), "{at:?}");
+        assert_eq!(session.easing().map(|v| v.kind), Some(1), "{at:?}");
+        assert_eq!(session.timeline(), tl, "the selected layer stays: {at:?}");
+        assert_eq!(session.drawing_layers(), layers, "{at:?}");
+    }
+    // nor does a drag across the graph
+    feed_60(&ctx, screen, drag_events(graph.center(), graph.center() + egui::vec2(60.0, -40.0)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, Some(Popover::Easing));
+    assert_eq!(session.timeline(), tl);
+}
+
+#[test]
+fn a_press_on_a_card_over_a_docked_list_reaches_none_of_its_rows_however_much_of_it_the_card_covers() {
+    use tooncraft_core::LayerList;
+    // a list on no card (the docked layers panel's) under a card over its middle: the card's
+    // presses are its own (the list once took them as if the card were its own)
+    let ctx = context();
+    let session = Session::new();
+    // the current drawing's own layers (the Layers panel's), three more than it began with
+    for _ in 0..3 {
+        session.add_drawing_layer();
+    }
+    let n = session.drawing_layers().len();
+    assert!(n >= 3, "{n}");
+    let screen = (1440.0, 900.0);
+    let mut state = UiState::default();
+    let origin = egui::pos2(1140.0, 100.0);
+    let area = crate::reorder::ListArea {
+        list: LayerList::DrawingLayers,
+        origin,
+        width: 300.0,
+        visible: 50.0 * n as f32,
+        scrolled: 0.0,
+    };
+    let rows: Vec<Option<egui::Rect>> = (0..n)
+        .map(|i| Some(egui::Rect::from_min_size(origin + egui::vec2(0.0, 50.0 * i as f32), egui::vec2(300.0, 50.0))))
+        .collect();
+    let card = egui::Rect::from_min_max(egui::pos2(900.0, 80.0), egui::pos2(1430.0, 120.0 + 50.0 * n as f32));
+    let at = origin + egui::vec2(150.0, 25.0);
+    let mut tap = |card: Option<egui::Rect>| {
+        let mut tapped = Vec::new();
+        let mut events = vec![egui::Event::PointerMoved(at)];
+        events.extend(click_at(at));
+        feed_60(&ctx, screen, events, |ui| {
+            if let Some(card) = card {
+                crate::menu_guard::beside(ui, card);
+            }
+            tapped.extend(area.input(ui, &session, &mut state, &rows, &[]));
+        });
+        frames(&ctx, screen, 2, |_| {});
+        tapped
+    };
+    // with no card, the tap reaches the row (so the test sees it)
+    assert_eq!(tap(None), vec![0]);
+    // the card over the list's middle and the row: the row never hears the press
+    assert!(card.contains(origin + egui::vec2(150.0, 25.0 * n as f32)) && card.contains(at));
+    assert_eq!(tap(Some(card)), Vec::<usize>::new());
+}
+
+#[test]
 fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_reach_every_preset_and_create() {
     use tooncraft_core::projects as pj;
     let dir = std::env::temp_dir().join(format!("tooncraft-sheet-fit-{}", std::process::id()));

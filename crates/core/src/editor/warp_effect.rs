@@ -19,6 +19,7 @@ use tooncraft_engine::bones::bind::InScene;
 use tooncraft_engine::distort::{WARP_SIDE, Warp, surface_weights};
 use tooncraft_engine::effects::{self, EffectKind, warp};
 use tooncraft_engine::geom::{Affine, Vec2};
+use tooncraft_engine::groups;
 use tooncraft_engine::keyframes::KeyValue;
 use tooncraft_engine::project::Id;
 use tooncraft_engine::transform::parents_at;
@@ -161,8 +162,8 @@ impl Editor {
         Some(world.then(self.view.to_screen()))
     }
 
-    /// The box the warp spans (its layer's own space): what the layer shows, or for a row what
-    /// its drawing's layers show.
+    /// The box the warp spans (its layer's own space): what the layer shows, for a group what the
+    /// layers in it show, or for a row what its drawing's layers show.
     pub(super) fn warp_box(&self, host: WarpHost) -> Option<[f32; 4]> {
         let d = self.current_drawing()?;
         let r = if host.row {
@@ -184,9 +185,45 @@ impl Editor {
             }
             return b.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0);
         } else {
-            d.layers.get(self.selected_drawing_layer())?.content_bounds()
+            let i = self.selected_drawing_layer();
+            let l = d.layers.get(i)?;
+            if l.is_group() {
+                return self.group_warp_box(i);
+            }
+            l.content_bounds()
         };
         (!r.is_empty()).then_some([r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32])
+    }
+
+    /// The box round what the shown layers in drawing group `i` show (a layer in a hidden group
+    /// within it left out), in the group's own space, where its effects work on them laid together.
+    fn group_warp_box(&self, i: usize) -> Option<[f32; 4]> {
+        let d = self.current_drawing()?;
+        let back = self.drawing_layer_world(i)?.inverse().filter(|m| m.is_finite())?;
+        let hidden = |j: usize| {
+            std::iter::once(j)
+                .chain(groups::ancestors(&d.layers, j))
+                .filter(|&k| k > i)
+                .any(|k| d.layers.get(k).is_some_and(|l| !l.visible))
+        };
+        let mut b: Option<[f32; 4]> = None;
+        for j in i + 1..groups::block_end(&d.layers, i) {
+            let Some(l) = d.layers.get(j).filter(|l| !l.is_group() && !hidden(j)) else { continue };
+            let c = l.content_bounds();
+            if c.is_empty() {
+                continue;
+            }
+            let Some(world) = self.drawing_layer_world(j) else { continue };
+            let m = world.then(back);
+            for (x, y) in [(c.x0, c.y0), (c.x1, c.y0), (c.x0, c.y1), (c.x1, c.y1)] {
+                let p = m.apply(Vec2::new(x as f32, y as f32));
+                b = Some(match b {
+                    None => [p.x, p.y, p.x, p.y],
+                    Some([x0, y0, x1, y1]) => [x0.min(p.x), y0.min(p.y), x1.max(p.x), y1.max(p.y)],
+                });
+            }
+        }
+        b.filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
     }
 
     /// The warp as the canvas shows it at the frame (its keys in; nothing while it or effects are

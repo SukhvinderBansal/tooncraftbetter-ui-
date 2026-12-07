@@ -200,3 +200,47 @@ fn a_warp_moved_by_bones_cannot_be_dragged() {
     assert_eq!(shown.pixel(235, 150)[3], 255);
     assert_eq!(shown.pixel(120, 150)[3], 0);
 }
+
+#[test]
+fn a_warp_on_a_group_spans_what_it_holds_and_bends_it_together() {
+    // a group holding two layers: the block's top (100 to 130) and its bottom (140 to 200), a
+    // clear gap between
+    let mut p = Project::new("t", 400, 300, 12);
+    let mut g = p.new_layer_group("G");
+    g.depth = 0;
+    let mut bottom = p.new_drawing_layer("Bottom");
+    bottom.pixels.paste(100, 140, 100, 60, &[255; 100 * 60 * 4]);
+    bottom.depth = 1;
+    let d = &mut p.scenes[0].layers[0].drawings[0];
+    d.layers[0].pixels.paste(100, 100, 100, 30, &[255; 100 * 30 * 4]);
+    d.layers[0].depth = 1;
+    d.layers.insert(0, g);
+    d.layers.push(bottom);
+    d.settle_groups();
+    let mut e = Editor::new(p);
+    e.set_viewport(Viewport { width: 500.0, height: 400.0, density: 1.0, insets: [0.0; 4] });
+    e.select_drawing_layer(0);
+    assert!(e.add_effect(false, effects::WARP));
+    // its points over both: the box round the block
+    let g = e.transform_gizmo().unwrap();
+    assert_eq!(g.warp_points.len(), 16);
+    let p = screen(&e, 100.0 + THIRD, 100.0 + THIRD);
+    assert!((g.warp_points[5].x - p.x).abs() < 1e-3 && (g.warp_points[5].y - p.y).abs() < 1e-3);
+    let c = screen(&e, 200.0, 200.0);
+    assert!((g.corners[2].x - c.x).abs() < 1e-3 && (g.corners[2].y - c.y).abs() < 1e-3);
+    // a point dragged bends the group's picture
+    drag(&mut e, (100.0 + THIRD, 100.0 + THIRD), (140.0, 150.0));
+    let group = &e.project.scenes[0].layers[0].drawings[0].layers[0];
+    let fx = group.effects.iter().find(|x| x.kind.file_kind() == 124).unwrap();
+    let EffectKind::Warp(w) = &fx.kind else { panic!("not a warp") };
+    assert!((w.offsets[5].x - (0.4 - 1.0 / 3.0)).abs() < 1e-4 && (w.offsets[5].y - (0.5 - 1.0 / 3.0)).abs() < 1e-4);
+    let id = group.id;
+    e.render_frame();
+    let shown = e.effects.get(id).expect("the group's warped picture");
+    // the gap pulled down some 3.3 under the point (B1(⅓)² of its 16.7): the top's paint over
+    // where the gap began, the gap over the bottom's first rows; the outline stays
+    assert!(shown.pixel(133, 131)[3] > 250, "{:?}", shown.pixel(133, 131));
+    assert!(shown.pixel(133, 141)[3] < 5, "{:?}", shown.pixel(133, 141));
+    assert_eq!(shown.pixel(101, 101)[3], 255);
+    assert_eq!(shown.pixel(150, 198)[3], 255);
+}

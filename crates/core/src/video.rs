@@ -238,6 +238,9 @@ pub struct VideoDeck {
     folder: Mutex<Option<PathBuf>>,
     kept: Mutex<Kept>,
     budget: Mutex<usize>,
+    /// The most the device's free memory leaves for them, whatever the budget (see
+    /// [`VideoDeck::set_fit`]).
+    fit: Mutex<usize>,
     slots: Mutex<Slots>,
     queue: Mutex<VecDeque<Job>>,
     /// Movies written to the folder (by key).
@@ -263,6 +266,7 @@ impl Default for VideoDeck {
             folder: Mutex::new(None),
             kept: Mutex::new(Kept::default()),
             budget: Mutex::new(DEFAULT_BUDGET),
+            fit: Mutex::new(usize::MAX),
             slots: Mutex::new(Slots::default()),
             queue: Mutex::new(VecDeque::new()),
             written: Mutex::new(HashMap::new()),
@@ -308,8 +312,8 @@ impl VideoDeck {
     pub fn set_memory(&self, memory: DecodingMemory) {
         self.set_budget(memory.bytes);
         {
-            let mut kept = self.kept.lock();
-            kept.shrink(memory.bytes.max(1));
+            let most = self.kept_most();
+            self.kept.lock().shrink(most);
         }
         let gone = {
             let mut slots = self.slots.lock();
@@ -317,6 +321,19 @@ impl VideoDeck {
             slots.shrink()
         };
         self.close_all(gone);
+    }
+
+    /// However many bytes of pictures the setting allows, no more than `bytes` are kept from now
+    /// on (what the device's free memory leaves for them; what is over is let go of now).
+    pub fn set_fit(&self, bytes: usize) {
+        *self.fit.lock() = bytes.max(1);
+        let most = self.kept_most();
+        self.kept.lock().shrink(most);
+    }
+
+    /// The bytes of pictures kept at most: the setting's, within what the device leaves for them.
+    pub fn kept_most(&self) -> usize {
+        (*self.budget.lock()).min(*self.fit.lock())
     }
 
     /// Lets go of the decoded pictures kept (the system short of memory): those wanted again are
@@ -435,7 +452,7 @@ impl VideoDeck {
         self.slots.lock().touch(&path, Instant::now());
         let picture = picture?;
         let raster = Arc::new(raster_of(&picture)?);
-        let budget = *self.budget.lock();
+        let budget = self.kept_most();
         self.kept.lock().put((job.key.clone(), job.index), raster.clone(), budget);
         Some(raster)
     }

@@ -1030,9 +1030,40 @@ impl MemoryFacts {
         editor::symbols_ahead::processor_budget_for(self.gpu_total())
     }
 
+    /// The most bytes of pictures the undo history keeps in memory (see
+    /// `editor::undo_budget_for`), within what is free: past it they go to files.
+    pub(crate) fn undo_budget(&self) -> u64 {
+        self.fitted(self.whole_undo_budget())
+    }
+
+    fn whole_undo_budget(&self) -> u64 {
+        editor::undo_budget_for(editor::budget_memory(self.gpu_total(), usize::BITS))
+    }
+
+    /// The most bytes of effects' pictures kept for frames out of sight (see
+    /// `editor::kept_effects_budget_for`), within what is free.
+    pub(crate) fn effects_budget(&self) -> u64 {
+        self.fitted(self.whole_effects_budget())
+    }
+
+    fn whole_effects_budget(&self) -> u64 {
+        editor::kept_effects_budget_for(editor::budget_memory(self.gpu_total(), usize::BITS))
+    }
+
+    /// The most bytes of videos' decoded pictures kept, whatever Settings' Video Decoding Memory
+    /// Usage allows: its usual level's ([`video::DEFAULT_BUDGET`]), within what is free; no limit
+    /// where the system doesn't say what is free.
+    pub(crate) fn video_fit(&self) -> usize {
+        match self.budgets_room() {
+            Some(_) => usize::try_from(self.fitted(video::DEFAULT_BUDGET as u64)).unwrap_or(usize::MAX),
+            None => usize::MAX,
+        }
+    }
+
     /// All the budgets of what is kept to draw quicker, as made from the device's whole memory:
     /// the GPU's layers, composite and symbol frames (laid and kept), the symbol frames drawn on
-    /// the processor and the pictures unpacked.
+    /// the processor, the pictures unpacked, the undo history's pictures, the effects' kept and
+    /// the videos' decoded pictures.
     pub(crate) fn whole_budgets_sum(&self) -> u64 {
         let gpu = self.whole_gpu_budgets();
         [
@@ -1042,6 +1073,9 @@ impl MemoryFacts {
             self.whole_gpu_frames_budget(),
             self.whole_processor_frames_budget(),
             self.whole_pictures_budget(),
+            self.whole_undo_budget(),
+            self.whole_effects_budget(),
+            video::DEFAULT_BUDGET as u64,
         ]
         .iter()
         .fold(0u64, |sum, b| sum.saturating_add(*b))
@@ -1080,6 +1114,8 @@ fn editor_within(project: Project, memory: &MemoryFacts) -> Editor {
     let mut e = Editor::new(project);
     e.set_symbol_frames_budget(Some(memory.gpu_frames_budget()));
     e.set_symbol_processor_budget(memory.processor_frames_budget());
+    e.set_undo_budget(memory.undo_budget());
+    e.set_effects_budget(memory.effects_budget());
     e.set_symbols_drawn_ahead(true);
     e
 }
@@ -3398,14 +3434,22 @@ impl Session {
             st.memory = facts;
             st.editor.set_symbol_frames_budget(Some(facts.gpu_frames_budget()));
             st.editor.set_symbol_processor_budget(facts.processor_frames_budget());
+            st.editor.set_undo_budget(facts.undo_budget());
+            st.editor.set_effects_budget(facts.effects_budget());
+            st.media.deck.set_fit(facts.video_fit());
         });
         tooncraft_engine::unpack::set_budget(budget);
+        let fit = facts.video_fit();
         log::info!(
-            "memory: {} MB, {} MB free, the app's share {} MB: pictures unpacked within {} MB",
+            "memory: {} MB, {} MB free, the app's share {} MB: pictures unpacked within {} MB, undo kept in memory \
+             within {} MB, effects within {} MB, video pictures within {} MB",
             facts.total.unwrap_or(0) >> 20,
             facts.available.unwrap_or(0) >> 20,
             facts.app.unwrap_or(0) >> 20,
-            budget >> 20
+            budget >> 20,
+            facts.undo_budget() >> 20,
+            facts.effects_budget() >> 20,
+            if fit == usize::MAX { video::DEFAULT_BUDGET >> 20 } else { fit >> 20 }
         );
     }
 

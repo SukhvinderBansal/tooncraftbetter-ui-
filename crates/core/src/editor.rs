@@ -5595,11 +5595,22 @@ impl Editor {
         (self.effects.kept_bytes(), self.effects_budget)
     }
 
-    /// Keeps the effects' pictures of frames out of sight within `bytes` (a smaller device's).
-    #[cfg(test)]
+    /// Keeps the effects' pictures of frames out of sight within `bytes` (a smaller device's, or
+    /// one with little memory free).
     pub(crate) fn set_effects_budget(&mut self, bytes: u64) {
-        self.effects_budget = bytes;
-        self.effects.set_budget(bytes);
+        if self.effects_budget != bytes {
+            self.effects_budget = bytes;
+            self.effects.set_budget(bytes);
+        }
+    }
+
+    /// Keeps the undo history's pictures in memory within `bytes` from now on (what is past it
+    /// moved to files, as [`Editor::record_step`] does).
+    pub(crate) fn set_undo_budget(&mut self, bytes: u64) {
+        if self.undo_budget != bytes {
+            self.undo_budget = bytes;
+            self.bound_history();
+        }
     }
 
     /// Lets go of the pictures kept only to draw quicker (the effects' and the symbols'): for when

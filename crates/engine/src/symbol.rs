@@ -218,7 +218,9 @@ impl SymbolUse {
     /// Where in its clip it is (a frame from 1, not whole) `local` frames into its drawing (not
     /// whole between frames): [`SymbolUse::frame_at`] before it is cut to a whole frame. What it
     /// plays runs between frames at its rate; Time keys give whole frames, read at the whole frame
-    /// `local` is in.
+    /// `local` is in. Past its last Time key it plays on from that key's frame (looped as its loop
+    /// mode has it), unless the key holds (that frame stays) or loops (the keys before it come
+    /// round again, as a looped marker picked for it plays).
     pub fn time_at(&self, keys: &Keyframes, local: f64, parent_rate: f64, clip_rate: f64, last: u32) -> f64 {
         let ratio = clip_rate / parent_rate;
         let rate = if self.own_rate && ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
@@ -237,15 +239,22 @@ impl SymbolUse {
         };
         let at = if local.is_finite() { local.floor() as i64 } else { 0 };
         let f = match keys.channel(TIME) {
-            Some(c) => match (c.keys.first(), c.keys.last()) {
-                (Some(first), _) if at < first.frame => value(first),
-                (_, Some(end)) if at > end.frame => {
-                    // past the last key the clip plays on from there, unless it holds
-                    if end.easing.kind == EaseKind::Hold { value(end) } else { played(value(end), end.frame as f64) }
+            Some(c) => {
+                let keyed = |at: i64| c.float_at(at).map_or(f64::from(self.time), crate::keyframes::whole);
+                match (c.keys.first(), c.keys.last()) {
+                    (Some(first), _) if at < first.frame => value(first),
+                    // past the last key: one that holds stays; one that loops brings the keys before it
+                    // round again, whole frames as between keys (whatever the loop mode and the rates);
+                    // from any other the clip plays on
+                    (_, Some(end)) if at > end.frame => match end.easing.kind {
+                        EaseKind::Hold => value(end),
+                        EaseKind::Loop if c.repeats() => keyed(at),
+                        _ => played(value(end), end.frame as f64),
+                    },
+                    (_, Some(end)) if at == end.frame => value(end),
+                    _ => keyed(at),
                 }
-                (_, Some(end)) if at == end.frame => value(end),
-                _ => c.float_at(at).map_or(f64::from(self.time), |v| f64::from(v).trunc()),
-            },
+            }
             None => played(f64::from(self.time.max(1)), 0.0),
         };
         if f.is_finite() { f.clamp(1.0, f64::from(u32::MAX)) } else { 1.0 }
@@ -2227,6 +2236,101 @@ mod tests {
         // before the first key: its value; keyed below 1: the first frame
         let late = keyed(&[(1, 0, EaseKind::Linear), (4, 3, EaseKind::Linear)]);
         assert_eq!((0..5).map(|f| at(&late, f)).collect::<Vec<_>>(), [1, 1, 1, 2, 3]);
+    }
+
+    /// The loop modes a symbol can have: Don't Loop, Normal, Boomerang.
+    fn loop_modes() -> [SymbolUse; 3] {
+        let u = SymbolUse::new(1);
+        [SymbolUse { looping: false, ..u.clone() }, u.clone(), SymbolUse { mode: LoopMode::Boomerang, ..u }]
+    }
+
+    #[test]
+    fn a_looping_time_key_brings_its_stretch_round_again_in_every_loop_mode() {
+        // a looped marker over frames 1 to 8 of a 34-frame clip, picked at the drawing's third
+        // frame with a key from before at its first: 1 to 8 from there, round and round to the
+        // drawing's end (it ran on to 9, 10, … before, and the Time card read 1 to 8)
+        let mut keys = keyed(&[(0, 9, EaseKind::Hold)]);
+        let marker = crate::markers::FrameMarker { end: 8, looped: true, ..crate::markers::FrameMarker::at(1) };
+        crate::markers::pick(&mut keys, 2, &marker);
+        let c = keys.channel(TIME).unwrap();
+        assert_eq!(
+            c.keys.iter().map(|k| (k.frame, k.easing.kind)).collect::<Vec<_>>(),
+            [(0, EaseKind::Hold), (2, EaseKind::Linear), (9, EaseKind::Loop)]
+        );
+        assert!(c.repeats());
+        let shown: Vec<u32> = [9, 9].into_iter().chain((0..29).map(|j| 1 + j % 8)).collect();
+        for u in loop_modes() {
+            // at the scene's rate, at half and twice it, and with the clip's own rate off
+            for (parent, own_rate) in [(12.0, true), (24.0, true), (6.0, true), (24.0, false)] {
+                let u = SymbolUse { own_rate, ..u.clone() };
+                let got: Vec<u32> = (0..31).map(|f| u.frame_at(&keys, f, parent, 12.0, 34)).collect();
+                assert_eq!(got, shown, "looping {} {:?}, in {parent} fps, own rate {own_rate}", u.looping, u.mode);
+                // between frames (what sound asks for): the whole frame it is in
+                assert_eq!(u.time_at(&keys, 11.5, parent, 12.0, 34), 2.0);
+            }
+        }
+        // the marker not looped: its last frame held
+        let mut held = keyed(&[(0, 9, EaseKind::Hold)]);
+        crate::markers::pick(&mut held, 2, &crate::markers::FrameMarker { looped: false, ..marker });
+        for u in loop_modes() {
+            let got: Vec<u32> = (0..14).map(|f| u.frame_at(&held, f, 12.0, 12.0, 34)).collect();
+            assert_eq!(got, [9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8]);
+        }
+    }
+
+    #[test]
+    fn a_looped_marker_of_any_length_plays_each_of_its_frames_once_a_round() {
+        for n in 2..=60u32 {
+            for start in [1, 5, 23] {
+                let mut keys = Keyframes::default();
+                let m = crate::markers::FrameMarker {
+                    end: start + n,
+                    looped: true,
+                    ..crate::markers::FrameMarker::at(start)
+                };
+                crate::markers::pick(&mut keys, 4, &m);
+                for u in loop_modes() {
+                    let got: Vec<u32> =
+                        (4..4 + 3 * i64::from(n + 1)).map(|f| u.frame_at(&keys, f, 24.0, 24.0, 90)).collect();
+                    let want: Vec<u32> = (0..3 * (n + 1)).map(|j| start + j % (n + 1)).collect();
+                    assert_eq!(got, want, "frames {start} to {}", start + n);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn past_the_last_time_key_the_loop_mode_decides_and_a_looping_key_before_it_stops_there() {
+        // 3 4 5 looped over until the key at the eighth frame; from that one the clip plays on:
+        // past its end (12 frames) without a loop, round from 1, or back from 12
+        let mut keys = keyed(&[(0, 3, EaseKind::Linear), (2, 5, EaseKind::Loop), (7, 10, EaseKind::Linear)]);
+        assert!(!keys.channel(TIME).unwrap().repeats());
+        let shown =
+            |u: &SymbolUse, k: &Keyframes| (0..12).map(|f| u.frame_at(k, f, 24.0, 24.0, 12)).collect::<Vec<_>>();
+        let [off, normal, boomerang] = loop_modes();
+        assert_eq!(shown(&off, &keys), [3, 4, 5, 3, 4, 5, 3, 10, 11, 12, 13, 14]);
+        assert_eq!(shown(&normal, &keys), [3, 4, 5, 3, 4, 5, 3, 10, 11, 12, 1, 2]);
+        assert_eq!(shown(&boomerang, &keys), [3, 4, 5, 3, 4, 5, 3, 10, 11, 12, 11, 10]);
+        // the last key held: its frame stays in every mode
+        keys.channels[0].keys[2].easing = Easing::new(EaseKind::Hold);
+        for u in loop_modes() {
+            assert_eq!(shown(&u, &keys), [3, 4, 5, 3, 4, 5, 3, 10, 10, 10, 10, 10]);
+        }
+        // a looping key with none before it, or one that reaches back over none, has nothing to
+        // bring round: the clip plays on from it like any other last key
+        let alone = keyed(&[(2, 4, EaseKind::Loop)]);
+        assert_eq!(shown(&off, &alone)[..7], [4, 4, 4, 5, 6, 7, 8]);
+        assert_eq!(shown(&normal, &alone)[..12], [4, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1]);
+        let mut over_none = keyed(&[(0, 2, EaseKind::Linear), (2, 4, EaseKind::Loop)]);
+        over_none.channels[0].keys[1].easing.looped = 0;
+        assert_eq!(shown(&off, &over_none)[..6], [2, 3, 4, 5, 6, 7]);
+        // over the two keys before it: both stretches round again
+        let two = Easing { looped: 2, ..Easing::new(EaseKind::Loop) };
+        let mut wide = keyed(&[(0, 1, EaseKind::Linear), (2, 3, EaseKind::Linear), (4, 9, EaseKind::Loop)]);
+        wide.channels[0].keys[2].easing = two;
+        for u in loop_modes() {
+            assert_eq!(shown(&u, &wide), [1, 2, 3, 6, 9, 1, 2, 3, 6, 9, 1, 2]);
+        }
     }
 
     #[test]

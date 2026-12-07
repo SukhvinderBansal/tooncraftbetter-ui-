@@ -89,6 +89,17 @@ impl KeyValue {
     }
 }
 
+/// How near a whole number a tweened value counts as on it.
+const WHOLE_SLACK: f64 = 1e-3;
+
+/// A whole-number property's value (a symbol's Time) from its keys' tween `v`: cut down to a whole
+/// number, but one the tween lands on stays (its arithmetic can leave it a hair under, which would
+/// show the frame before twice and skip this one).
+pub fn whole(v: f32) -> f64 {
+    let v = f64::from(v);
+    if (v - v.round()).abs() < WHOLE_SLACK { v.round() } else { v.trunc() }
+}
+
 /// One key: its frame (from 0 at the drawing's start), value and curve on to the next.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
@@ -113,6 +124,12 @@ impl Channel {
     /// The key at `frame`, if any.
     pub fn key_at(&self, frame: i64) -> Option<usize> {
         self.keys.iter().position(|k| k.frame == frame)
+    }
+
+    /// Whether the keys come round again past the last of them: it loops, back over a key before
+    /// it (a looping key with none before it holds its own value).
+    pub fn repeats(&self) -> bool {
+        self.keys.len() > 1 && self.keys.last().is_some_and(|k| k.easing.kind == EaseKind::Loop && k.easing.looped >= 1)
     }
 
     /// The keys around `frame` and how far along between them it is (eased), with a loop's keys

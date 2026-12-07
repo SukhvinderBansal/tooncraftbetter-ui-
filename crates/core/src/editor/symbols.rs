@@ -589,7 +589,7 @@ impl Editor {
             .keyframes
             .channel(TIME)
             .and_then(|c| c.float_at(local))
-            .map_or(u.time, |v| v.trunc().clamp(1.0, f32::from(u16::MAX)) as u32);
+            .map_or(u.time, |v| tooncraft_engine::keyframes::whole(v).clamp(1.0, f64::from(u16::MAX)) as u32);
         let place = loop_place(u);
         Some(SymbolCard {
             clip_name: self.project.symbol(u.clip).map_or_else(|| "Unknown".to_owned(), |s| s.clip.name.clone()),

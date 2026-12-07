@@ -123,6 +123,36 @@ fn select_from_markers_keys_the_symbols_time_to_play_the_marker() {
 }
 
 #[test]
+fn a_looped_marker_picked_for_a_symbol_plays_round_and_round_in_every_loop_mode() {
+    let mut e = editor();
+    assert!(e.create_symbol_from_drawing(0, e.current_drawing_id().unwrap()));
+    let clip = e.project.symbols[0].clip.id;
+    let marker = tooncraft_engine::markers::FrameMarker { end: 7, looped: true, ..FrameMarker::at(3) };
+    e.project.symbols.iter_mut().find(|s| s.clip.id == clip).unwrap().clip.markers.push(marker);
+    // picked at frame 2: 3 there, 7 at frame 6, looping back over the stretch
+    e.go_to_frame(2);
+    assert!(e.pick_marker(0));
+    // Don't Loop, Normal, Boomerang: the marker's frames come round again to the drawing's end in
+    // each (the symbol's clip is 30 frames long), on the canvas as on the Time card
+    for (mode, name) in crate::editor::symbols::LOOP_MODES.iter().enumerate() {
+        e.set_symbol_loop(mode);
+        assert_eq!(e.symbol_card().unwrap().loop_label, *name);
+        let (mut shown, mut card) = (Vec::new(), Vec::new());
+        for frame in 1..=30u32 {
+            e.go_to_frame(frame);
+            card.push(e.symbol_card().unwrap().time);
+            let l = &e.current_drawing().unwrap().layers[0];
+            let (u, s) = (l.symbol.as_ref().unwrap(), e.project.symbol(clip).unwrap());
+            let rate = e.project.scenes[0].rate();
+            shown.push(u.frame_at(&l.keyframes, i64::from(frame) - 1, rate, s.clip.rate(), s.clip.length()));
+        }
+        let want: Vec<u32> = std::iter::once(3).chain((0..29).map(|j| 3 + j % 5)).collect();
+        assert_eq!(shown, want, "{name}");
+        assert_eq!(card, want, "{name}");
+    }
+}
+
+#[test]
 fn a_markers_colour_well_edits_it_through_the_picker_in_one_undo_step() {
     let mut e = editor();
     e.go_to_frame(3);

@@ -155,6 +155,24 @@ pub fn let_go_unused() -> u64 {
     before.saturating_sub(h.bytes)
 }
 
+/// Lets go of every picture unpacked, those the frame shown now draws among them, and forgets
+/// those waiting to be unpacked ahead of need (the app is out of sight: nothing is drawn, and each
+/// is unpacked again when next shown); the bytes they took.
+pub fn let_go_all() -> u64 {
+    if let Ok(mut q) = pool().queue.lock() {
+        q.waiting.clear();
+    }
+    // (a frame on: none counts as shown now)
+    next_frame();
+    let mut h = held();
+    let before = {
+        sweep(&mut h);
+        h.bytes
+    };
+    let_go_down_to(&mut h, 0, true);
+    before.saturating_sub(h.bytes)
+}
+
 /// Drops from the list what is gone or packed again (and anything listed twice), and counts the
 /// bytes of the rest.
 fn sweep(h: &mut Held) {

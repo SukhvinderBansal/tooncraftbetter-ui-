@@ -58,6 +58,7 @@ mod library_import;
 mod liquify_api;
 mod markers_api;
 mod media_import;
+pub mod memory_held;
 mod mesh_api;
 mod movie_encoder;
 pub mod page_flip;
@@ -1152,12 +1153,41 @@ pub(crate) fn read_project_within(at: &std::path::Path, free: Option<u64>) -> Re
     read
 }
 
+/// The system's level of "short of memory" from which the app is out of sight (its interface
+/// hidden, then in the background): see [`Session::trim_memory`].
+pub const OUT_OF_SIGHT: u32 = 20;
+
+/// How many undo steps' pictures are moved to files at a time, the session held meanwhile, when
+/// the app goes out of sight.
+const UNDO_STORED_AT_ONCE: usize = 4;
+
+/// Has the allocator hand the memory freed back to the system, where it keeps it otherwise
+/// (Android: what a burst of frees leaves stays counted as the app's until it is asked for).
+fn give_back_freed_memory() {
+    #[cfg(target_os = "android")]
+    counted_heap::give_back();
+}
+
 /// On Android the heap is counted for [`OPEN_HEAP_SHARE`]: the system ends an app that takes
 /// more than the device has, or its allocator gives up, without a word.
 #[cfg(target_os = "android")]
 #[allow(unsafe_code)]
 mod counted_heap {
     use std::alloc::{GlobalAlloc, Layout, System};
+
+    /// The system allocator's option that has it give back all it holds free (`M_PURGE`).
+    const PURGE: std::ffi::c_int = -101;
+
+    unsafe extern "C" {
+        fn mallopt(option: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    /// Has the system's allocator give its free memory back to the system.
+    pub(super) fn give_back() {
+        // SAFETY: `mallopt` takes two numbers and touches nothing of ours; an option the system
+        // doesn't know is refused with 0.
+        let _ = unsafe { mallopt(PURGE, 0) };
+    }
 
     struct Counted;
 
@@ -2261,9 +2291,20 @@ impl Session {
 
     /// The system is short of memory (`level`, as it says it, for the log): what is kept only to
     /// draw quicker is let go of (the videos' decoded pictures, the effects' and symbols'
-    /// pictures). Nothing shown changes; what was let go is made again when next wanted. The bytes
-    /// of video pictures let go of.
+    /// pictures, the project's pictures not on the screen). Nothing shown changes; what was let
+    /// go is made again when next wanted.
+    ///
+    /// From [`OUT_OF_SIGHT`] on the app isn't on the screen, where the system ends the apps that
+    /// hold the most: all it can make again goes. Every unpacked picture is let go of (each stays
+    /// packed, and is unpacked when next shown), the undo history's pictures move to their files
+    /// (read back when undone to), and the allocator hands what was freed back to the system.
+    ///
+    /// The log says what the app held before and after. The bytes of video pictures and of the
+    /// project's pictures let go of.
     pub fn trim_memory(&self, level: u32) -> u64 {
+        let started = Instant::now();
+        let before = self.memory_held();
+        let away = level >= OUT_OF_SIGHT;
         let freed = self.with(|st| {
             st.editor.trim_caches();
             // (the render thread lets go of the GPU's own as it wakes)
@@ -2271,13 +2312,35 @@ impl Session {
             st.media.deck.let_go_of_pictures()
         });
         self.shared.wake.notify_all();
-        // the project's pictures not on the screen: unpacked again when next wanted
-        let pictures = tooncraft_engine::unpack::let_go_unused();
+        // the project's pictures (out of sight: those the frame shows too): unpacked again when
+        // next wanted
+        let pictures =
+            if away { tooncraft_engine::unpack::let_go_all() } else { tooncraft_engine::unpack::let_go_unused() };
+        if away {
+            // the undo history's pictures to their files, a few steps at a time: between them the
+            // session is free for whoever comes back to the app meanwhile
+            let mut stored = 0;
+            loop {
+                let steps = self.with(|st| {
+                    let steps = st.editor.undo_steps();
+                    stored = (stored + UNDO_STORED_AT_ONCE).min(steps);
+                    st.editor.store_undo_pictures(stored);
+                    steps
+                });
+                if stored >= steps {
+                    break;
+                }
+            }
+            give_back_freed_memory();
+        }
         log::warn!(
             "the system is short of memory (level {level}): {} MB of video pictures and {} MB of the project's pictures let go of",
             freed >> 20,
             pictures >> 20
         );
+        let after = self.memory_held();
+        log::warn!("memory held before (level {level}): {}", before.line());
+        log::warn!("memory held after, {} ms on: {}", started.elapsed().as_millis(), after.line());
         u64::try_from(freed).unwrap_or(u64::MAX).saturating_add(pictures)
     }
 

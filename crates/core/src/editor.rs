@@ -1011,6 +1011,9 @@ pub struct Editor {
     /// The tool just picked from the bar, when, and a bone or mesh mode's own words.
     tool_banner: Option<(Tool, f64, Option<&'static str>)>,
     revision: u64,
+    /// How many of the revision's steps left the scene's sound as it was: playback's frames and the
+    /// view's moves (see `heard_revision`).
+    unheard: u64,
     /// Changes with what the frame shows, the view aside (see [`Editor::view_changed`]): a frame
     /// drawn again for a move of the view alone keeps its pictures and its composite.
     shown_revision: u64,
@@ -1290,6 +1293,7 @@ impl Editor {
             vsmudge: None,
             tool_banner: None,
             revision: 1,
+            unheard: 0,
             shown_revision: 1,
             pictures_current: None,
             plugin_step: None,
@@ -1323,6 +1327,20 @@ impl Editor {
     /// what the frame shows stays as it is.
     fn view_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.unheard = self.unheard.wrapping_add(1);
+    }
+
+    /// Playback stepped to another frame: shown as any change is, the scene's sound as it was.
+    fn stepped(&mut self) {
+        self.changed();
+        self.unheard = self.unheard.wrapping_add(1);
+    }
+
+    /// What the scene's sound was gathered from: moves on with every change but playback's steps
+    /// and the view's moves, which leave it as it was (gathering it again takes a walk over all the
+    /// scene's frames).
+    pub(crate) fn heard_revision(&self) -> u64 {
+        self.revision.wrapping_sub(self.unheard)
     }
 
     /// The open scene's index.
@@ -5447,7 +5465,7 @@ impl Editor {
         }
         self.frame = f;
         if changed {
-            self.changed();
+            self.stepped();
         }
         changed
     }

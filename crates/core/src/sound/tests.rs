@@ -154,3 +154,64 @@ fn a_clip_at_a_rate_that_isnt_whole_keeps_its_sound_with_its_frames() {
     whole_rate.fps = 24;
     assert_eq!(whole_rate.rate(), 24.0);
 }
+
+/// A three-minute scene at 24 frames a second (4,320 frames): a song under a row of mouths drawn
+/// on twos.
+fn song_scene() -> Project {
+    use tooncraft_engine::audio::{Sound, SoundType, wav};
+    let mut p = Project::new("Song", 64, 48, 24);
+    let id = p.new_id();
+    let song = Pcm::new(8_000, 1, vec![to_i16(0.5); 8_000 * 180]);
+    p.sounds.push(Sound::new(id, "Song", SoundType::Wav, wav::encode(&song)));
+    let mut mouths = p.new_animation_layer("Mouth");
+    mouths.drawings = (0..2160u32).map(|k| p.new_drawing(2 * k + 1, 2)).collect();
+    let song = p.new_sound_row("Song", id, 1, 4320);
+    p.scenes[0].layers = vec![song, mouths];
+    p
+}
+
+/// Gathering a scene's sound walks all its frames, and playback did it again on every frame it
+/// stepped to (each step moving the revision on), on the app's thread with the deck held, so the
+/// output waited too: 4,320 frames gathered 24 times a second. It is gathered when playback
+/// starts and again only when something but the frame and the view changes.
+#[test]
+fn a_scene_playing_gathers_its_sound_once_not_on_every_frame() {
+    use std::time::Instant;
+    use tooncraft_engine::projfile::EditState;
+    let s = crate::Session::new();
+    s.with(|st| st.editor.open(song_scene(), &EditState::default()));
+    let t = Instant::now();
+    let pieces = s.with(|st| st.editor.sound_pieces());
+    let one = t.elapsed();
+    assert_eq!(pieces.len(), 1);
+    let t = Instant::now();
+    s.with(|st| st.editor.play_pause(0.0));
+    let start = t.elapsed();
+    let before = s.with(|st| st.editor.revision());
+    let mut steps = Vec::new();
+    for f in 1..=240u32 {
+        let t = Instant::now();
+        s.with(|st| st.editor.tick((f64::from(f) + 0.5) / 24.0));
+        steps.push(t.elapsed());
+    }
+    let (stepped, gathered) = s.with(|st| (st.editor.revision() - before, st.sound.gathered));
+    steps.sort();
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let (middle, high, most) = (steps[120], steps[237], steps[239]);
+    eprintln!(
+        "sound while playing: one gathering {:.3} ms, play pressed {:.3} ms, a played frame {:.3} ms (99th \
+         {:.3}, most {:.3}), gathered {gathered} times over {stepped} frames",
+        ms(one),
+        ms(start),
+        ms(middle),
+        ms(high),
+        ms(most)
+    );
+    assert!(s.is_playing() && stepped >= 240, "{stepped} frames stepped");
+    assert_eq!(gathered, 1, "gathered on the frames played");
+    // a frame played costs a small share of a gathering
+    assert!(middle * 4 < one, "a played frame {middle:?}, a gathering {one:?}");
+    // an edit while playing is heard at once
+    s.with(|st| st.editor.changed());
+    assert_eq!(s.with(|st| st.sound.gathered), 2);
+}

@@ -437,8 +437,10 @@ impl Deck {
 pub(crate) struct SoundSync {
     pub(crate) out: Arc<SoundOut>,
     last: Option<crate::editor::sound::Cue>,
-    /// The project's revision the deck's pieces were taken at.
+    /// What the deck's pieces were gathered from (the editor's `heard_revision`).
     revision: u64,
+    /// How many times the scene's pieces were gathered for playback (to measure).
+    pub(crate) gathered: u64,
     /// The Audio Recording sheet, while it is open.
     pub(crate) recorder: Option<Recorder>,
 }
@@ -455,13 +457,18 @@ impl SoundSync {
         if cue.playing && (!last.playing || !same_place) {
             let (lo, hi) = cue.range;
             let (lo, hi) = (f64::from(lo.max(1) - 1) * frame_seconds, f64::from(hi.max(1)) * frame_seconds);
-            self.out.deck.lock().play(editor.sound_pieces(), at, lo, hi, cue.looping, frame_seconds);
-            self.revision = editor.revision();
+            // (gathered before the deck is held: the output waits for nothing but the swap)
+            let pieces = editor.sound_pieces();
+            self.gathered += 1;
+            self.out.deck.lock().play(pieces, at, lo, hi, cue.looping, frame_seconds);
+            self.revision = editor.heard_revision();
         } else if cue.playing {
             // edits while playing are heard at once
-            if editor.revision() != self.revision {
-                self.revision = editor.revision();
-                self.out.deck.lock().set_pieces(editor.sound_pieces());
+            if editor.heard_revision() != self.revision {
+                self.revision = editor.heard_revision();
+                let pieces = editor.sound_pieces();
+                self.gathered += 1;
+                self.out.deck.lock().set_pieces(pieces);
             }
         } else if last.playing {
             // stopped at the end, the deck plays the last frame out; paused, it stops
@@ -470,7 +477,8 @@ impl SoundSync {
                 self.out.deck.lock().stop();
             }
         } else if scrub && same_place && cue.frame != last.frame {
-            self.out.deck.lock().snippet(editor.sound_pieces_at(cue.frame), at, frame_seconds);
+            let pieces = editor.sound_pieces_at(cue.frame);
+            self.out.deck.lock().snippet(pieces, at, frame_seconds);
         }
     }
 }

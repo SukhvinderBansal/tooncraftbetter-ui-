@@ -127,11 +127,6 @@ fn main() {
     }
 }
 
-/// This run's log file.
-fn log_path() -> PathBuf {
-    app_folder().join(tooncraft_core::applog::LOG_FILE)
-}
-
 /// The app's folder: the projects, the brushes, the settings and the log are in it.
 fn app_folder() -> PathBuf {
     projects_folder().parent().map(std::path::Path::to_path_buf).unwrap_or_default()
@@ -533,7 +528,7 @@ impl ApplicationHandler for App {
         // the graphics backend to start on: none left once each has crashed as it started
         let plan = gpu_start::plan();
         let Some(first_backend) = gpu_start::first(plan) else {
-            gpu_start::tell_none("each graphics backend crashed as it started", &log_path());
+            gpu_start::tell_none("each graphics backend crashed as it started", &app_folder());
             event_loop.exit();
             return;
         };
@@ -554,7 +549,8 @@ impl ApplicationHandler for App {
         let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                log::error!("the window couldn't be opened: {e}");
+                // (the same message as when no backend starts: the log to send named)
+                gpu_start::tell_none(&format!("the window couldn't be opened: {e}"), &app_folder());
                 event_loop.exit();
                 return;
             }
@@ -621,7 +617,7 @@ impl ApplicationHandler for App {
                 self.screen = Some(screen);
             }
             Err(e) => {
-                gpu_start::tell_none(&e, &log_path());
+                gpu_start::tell_none(&e, &app_folder());
                 event_loop.exit();
             }
         }

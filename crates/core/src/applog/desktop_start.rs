@@ -163,12 +163,12 @@ pub fn start_at(record: &str, key: &str, order: &[Backend], tried: Option<usize>
     }
 }
 
-/// The message shown when no backend could start the window, with why (`why`) and where the log is
-/// (`log`).
+/// The message shown when no backend could start the window, with why (`why`) and the full path of
+/// the log to send (`log`); it ends asking whether to open the log's folder (its box's Yes or No).
 pub fn no_gpu_text(why: &str, log: &str) -> String {
     format!(
         "ToonCraft couldn't start its graphics on this computer ({why}).\n\nUpdating the graphics driver may \
-         help. The log of this start, to send with a report, is at:\n{log}"
+         help. Please send this log file with your report:\n\n{log}\n\nOpen the folder it's in?"
     )
 }
 
@@ -287,9 +287,12 @@ mod tests {
     }
 
     #[test]
-    fn the_message_names_the_log() {
-        let text = no_gpu_text("no GPU", "C:\\Users\\a\\AppData\\Roaming\\ToonCraft\\tooncraft.log");
-        assert!(text.contains("(no GPU)"));
-        assert!(text.ends_with("ToonCraft\\tooncraft.log"));
+    fn the_message_names_the_log_to_send_and_offers_its_folder() {
+        let log = "C:\\Users\\a\\AppData\\Roaming\\ToonCraft\\tooncraft-log.txt";
+        let text = no_gpu_text("no GPU", log);
+        assert!(text.starts_with("ToonCraft couldn't start its graphics on this computer (no GPU).\n\n"), "{text}");
+        assert!(text.contains("Please send this log file with your report:"), "{text}");
+        // the full path on a line of its own, then the question the box's Yes and No answer
+        assert!(text.ends_with(&format!("\n\n{log}\n\nOpen the folder it's in?")), "{text}");
     }
 }

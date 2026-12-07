@@ -1,13 +1,16 @@
 //! The window's graphics backend at the start (the core's `applog::desktop_start` decides): the
 //! order to try them in, the GPU start record kept as each gets further, the app started again on
 //! the next backend after a crash before the first frame (a panic, or a crash in a driver), and a
-//! message when none can start.
+//! message when none can start, naming the log to send (written then) and offering its folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use tooncraft_core::applog::desktop_start::{self, Stage, Start, System};
+use tooncraft_core::applog::{
+    self,
+    desktop_start::{self, Stage, Start, System},
+};
 use wgpu::Backend;
 
 /// The argument a start made again after a crash is given: how many backends were tried.
@@ -256,18 +259,72 @@ fn start_again(_line: &mut [u16], tried: usize) {
     }
 }
 
-/// Says no backend could start the window (`why`), with where the log is (`log`), and waits for
-/// the person to close the message.
-pub fn tell_none(why: &str, log: &Path) {
+/// Says no backend could start the window (`why`) in the system's own message box (no GPU needed)
+/// and waits for the person's answer: the log to send is written first beside the logs in `dir`
+/// and named by its full path, and its folder is shown if they ask. Nothing in it panics.
+pub fn tell_none(why: &str, dir: &Path) {
+    // nothing is being started any more: a crash from here on starts no other backend
+    STARTING.store(0, Ordering::Release);
     log::error!("no graphics backend could start the window: {why}");
     log::logger().flush();
-    let text = desktop_start::no_gpu_text(why, &log.display().to_string());
+    let (said, log) = none_said(why, dir);
+    log::logger().flush();
+    if ask(&said) {
+        log::info!("the log to send shown in its folder");
+        if let Err(e) = crate::logfile::reveal_command(&log).spawn() {
+            log::warn!("showing the log to send in its folder: {e}");
+        }
+    }
+}
+
+/// What the message says when no backend could start the window (`why`), and the log it names:
+/// the log to send, written first (see [`log_to_send`]).
+fn none_said(why: &str, dir: &Path) -> (String, PathBuf) {
+    let log = log_to_send(dir);
+    (desktop_start::no_gpu_text(why, &log.display().to_string()), log)
+}
+
+/// The log to send when the app can't start: the log to share (both runs', see the core's
+/// `applog::share`) written into `dir`, the logs' folder, as `tooncraft-log.txt`; this run's log
+/// there where it couldn't be.
+fn log_to_send(dir: &Path) -> PathBuf {
+    let shared = dir.join(applog::SHARED_LOG_FILE);
+    match std::panic::catch_unwind(|| applog::write_shared_log(dir, &shared)) {
+        Ok(Ok(())) => shared,
+        Ok(Err(e)) => {
+            log::warn!("the log to send: {e}");
+            dir.join(applog::LOG_FILE)
+        }
+        Err(_) => dir.join(applog::LOG_FILE),
+    }
+}
+
+/// Shows `text` in the system's message box, with Yes and No; whether Yes was picked.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn ask(text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONERROR, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
+    use windows::core::PCWSTR;
+    // (a nul inside would end the text early)
+    let wide = |s: &str| s.encode_utf16().filter(|&c| c != 0).chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("ToonCraft"));
+    // SAFETY: two strings ending in a nul, kept while the box shows; no window owns it
+    let answer = unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONERROR | MB_SETFOREGROUND)
+    };
+    answer == IDYES
+}
+
+/// Shows `text` in the system's message box, with Yes and No; whether Yes was picked.
+#[cfg(not(windows))]
+fn ask(text: &str) -> bool {
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("ToonCraft")
         .set_description(text)
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
 }
 
 #[cfg(test)]
@@ -306,6 +363,41 @@ mod tests {
                 assert!(order.contains(&Backend::Gl), "{order:?}");
             }
         }
+    }
+
+    /// When no backend can start, the log to send is written beside the logs with both runs' in
+    /// it, and the message names it by its full path; where it can't be written, this run's log is
+    /// named instead.
+    #[test]
+    fn the_message_names_the_log_to_send_written_beside_the_logs() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-no-gpu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let logs = dir.join("ToonCraft");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join(applog::PREVIOUS_LOG_FILE), "[2026-12-05T09:00:00Z INFO  runs] the app closed\n")
+            .unwrap();
+        std::fs::write(
+            logs.join(applog::LOG_FILE),
+            "[2026-12-06T10:00:00Z ERROR tooncraft_desktop::gpu_start] no graphics backend could start the window\n",
+        )
+        .unwrap();
+        let (said, log) = none_said("no GPU", &logs);
+        assert_eq!(log, logs.join("tooncraft-log.txt"));
+        assert!(said.starts_with("ToonCraft couldn't start its graphics on this computer (no GPU)."), "{said}");
+        assert!(said.contains(&format!(":\n\n{}\n\nOpen the folder it's in?", log.display())), "{said}");
+        assert!(log.is_absolute());
+        // both runs' logs in it, this run's first
+        let text = std::fs::read_to_string(&log).unwrap();
+        let this = text.find("===== This run (tooncraft.log) =====\n[2026-12-06T10:00:00Z ERROR").unwrap();
+        let before = text.find("===== The run before (tooncraft.previous.log) =====\n[2026-12-05T09").unwrap();
+        assert!(this < before, "{text}");
+        // where it can't be written (a file where the logs' folder would be): this run's log named
+        let blocked = dir.join("a-file");
+        std::fs::write(&blocked, b"x").unwrap();
+        let (said, log) = none_said("no GPU", &blocked);
+        assert_eq!(log, blocked.join("tooncraft.log"));
+        assert!(said.contains(&log.display().to_string()), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

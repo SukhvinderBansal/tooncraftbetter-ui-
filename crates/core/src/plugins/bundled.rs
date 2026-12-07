@@ -12,6 +12,7 @@ pub(crate) const BUNDLED: &[(&str, &[u8])] = &[
     ("interface-look", include_bytes!("../../bundled-plugins/interface-look.craft-plugin")),
     ("keyboard-shortcuts", include_bytes!("../../bundled-plugins/keyboard-shortcuts.craft-plugin")),
     ("krita-brushes", include_bytes!("../../bundled-plugins/krita-brushes.craft-plugin")),
+    ("smart-bones", include_bytes!("../../bundled-plugins/smart-bones.craft-plugin")),
     ("stamp-brushes", include_bytes!("../../bundled-plugins/stamp-brushes.craft-plugin")),
     ("storage-folder", include_bytes!("../../bundled-plugins/storage-folder.craft-plugin")),
 ];
@@ -196,6 +197,156 @@ mod tests {
         assert_eq!(plugins.set_on("io.github.artcraftandroid.stamp-brushes".into(), true), None);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(collections(&session), before + 1);
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bundled Smart Bones plugin.
+    const SMART_BONES: &str = "io.github.artcraftandroid.smart-bones";
+
+    fn undo_steps(session: &crate::Session) -> usize {
+        session.shared.state.lock().editor.undo_steps()
+    }
+
+    /// What Smart Bones keeps in the open project under `key`.
+    fn smart_kept(session: &crate::Session, key: &str) -> Option<serde_json::Value> {
+        session.shared.state.lock().editor.plugin_data(SMART_BONES).and_then(|m| m.get(key).cloned())
+    }
+
+    /// Effect `effect`'s keys on layer `layer`.
+    fn effect_keys(session: &crate::Session, layer: u64, effect: u64) -> tooncraft_engine::keyframes::Keyframes {
+        let st = session.shared.state.lock();
+        let (list, _) = st.editor.plugin_effects(layer).unwrap();
+        list.iter().find(|e| e.id == effect).unwrap().keyframes.clone()
+    }
+
+    /// Effect `effect`'s key on `channel` at `frame` (as its keys count), if it has one there.
+    fn key_at(session: &crate::Session, layer: u64, effect: u64, channel: &str, frame: i64) -> Option<f32> {
+        let keys = effect_keys(session, layer, effect);
+        let key = keys.channel(channel)?.keys.iter().find(|k| k.frame == frame)?.clone();
+        match key.value {
+            tooncraft_engine::keyframes::KeyValue::Float(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn near(v: Option<f32>, want: f32) -> bool {
+        v.is_some_and(|v| (v - want).abs() < 1e-3)
+    }
+
+    /// The person keys effect `effect`'s `channel` to `value` at `frame`: a step of theirs, then
+    /// the plugins told.
+    fn person_keys(session: &crate::Session, layer: u64, effect: u64, channel: &str, frame: i64, value: f32) {
+        use tooncraft_engine::easing::Easing;
+        use tooncraft_engine::keyframes::{FLOAT, KeyValue};
+        assert!(session.shared.state.lock().editor.plugin_edit_effects(layer, |list| {
+            let e = list.iter_mut().find(|e| e.id == effect).unwrap();
+            e.keyframes.channel_mut(channel, FLOAT).unwrap().set(frame, KeyValue::Float(value), &Easing::default());
+            true
+        }));
+        session.timeline();
+    }
+
+    /// The row of the panel showing whose label starts `with`.
+    fn panel_row(plugins: &Plugins, with: &str) -> Option<u32> {
+        use crate::plugins::panel::PanelRow;
+        let panel = plugins.panel()?;
+        let at = panel.rows().iter().position(|r| match r {
+            PanelRow::Button { label } | PanelRow::Switch { label, .. } | PanelRow::Choice { label, .. } => {
+                label.starts_with(with)
+            }
+            _ => false,
+        })?;
+        Some(at as u32)
+    }
+
+    /// The drawing layer of the current drawing with effects, and its Bones and Mesh effects' ids.
+    fn rig_and_mesh(state: &mut host::HostState) -> (u64, u64, u64) {
+        let layers = crate::plugins::api::call(state, "layers.list", serde_json::Value::Null).unwrap();
+        for l in layers.as_array().unwrap() {
+            let id = l["id"].as_u64().unwrap();
+            let list = crate::plugins::api::call(state, "effects.list", serde_json::json!({ "layer": id })).unwrap();
+            let of = |kind: &str| {
+                list.as_array().unwrap().iter().find(|e| e["kind"] == kind).map(|e| e["id"].as_u64().unwrap())
+            };
+            if let (Some(rig), Some(mesh)) = (of("bones"), of("mesh")) {
+                return (id, rig, mesh);
+            }
+        }
+        panic!("no rigged layer: {layers}");
+    }
+
+    #[test]
+    fn smart_bones_bend_a_mesh_as_its_bone_turns_in_the_persons_own_undo_step_and_after_a_reopen() {
+        use serde_json::json;
+        let dir = crate::plugins::tests::store("smart-bones");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let wait = Duration::from_secs(20);
+        // started, and listening for changes
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(wait, started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        let (layer, rig, mesh) = crate::plugins::tests::rigged(&session, &mut state);
+        let start = i64::from(session.shared.state.lock().editor.plugin_effects(layer).unwrap().1);
+        let at = i64::from(session.shared.state.lock().editor.frame()) - start;
+        // the person turns the bone a radian and moves a mesh point 10 px right there
+        person_keys(&session, layer, rig, "brot,0", at, 1.0);
+        person_keys(&session, layer, mesh, "cx,3", at, 50.0);
+        // a pose added at that angle on the panel: kept in the project, as a step of its own
+        assert!(plugins.run_command(format!("{SMART_BONES}:smart_bones"), String::new()));
+        assert!(crate::plugins::tests::wait_for(wait, || panel_row(&plugins, "Add Pose").is_some()));
+        let steps = undo_steps(&session);
+        assert!(plugins.panel_touched(panel_row(&plugins, "Add Pose").unwrap(), 1.0));
+        assert!(crate::plugins::tests::wait_for(wait, || smart_kept(&session, "baked").is_some()));
+        assert!(crate::plugins::tests::wait_for(wait, || undo_steps(&session) == steps + 1));
+        let bones = smart_kept(&session, "bones").unwrap();
+        assert_eq!(bones[0]["layer"], json!({ "$id": layer }), "{bones}");
+        let pose = &bones[0]["poses"][0];
+        assert!((pose["turn"].as_f64().unwrap() - 1.0).abs() < 1e-4, "{bones}");
+        assert_eq!(pose["meshes"][0]["points"], json!([[3, 10.0, 0.0]]), "{bones}");
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at), 50.0));
+        // the person keys the bone half way back ten frames on: the mesh's keys follow over the
+        // frames between, linear as the pose eases in, within the person's own step
+        let steps = undo_steps(&session);
+        person_keys(&session, layer, rig, "brot,0", at + 10, 0.5);
+        assert_eq!(undo_steps(&session), steps + 1);
+        assert!(crate::plugins::tests::wait_for(wait, || near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0)));
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at + 5), 47.5));
+        assert!(near(key_at(&session, layer, mesh, "cy,3", at + 5), 40.0));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(undo_steps(&session), steps + 1);
+        // one undo takes back both, and it isn't written again behind it: redo brings both back
+        assert!(session.undo());
+        assert_eq!(key_at(&session, layer, rig, "brot,0", at + 10), None);
+        assert_eq!(key_at(&session, layer, mesh, "cx,3", at + 10), None);
+        session.timeline();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(key_at(&session, layer, mesh, "cx,3", at + 10), None);
+        assert!(session.redo());
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0));
+        // saved and reopened: its objects have new ids, and it still drives the mesh
+        let bytes = session.project_file().unwrap();
+        assert!(session.open_project_file(bytes).is_ok());
+        let (layer, rig, mesh) = rig_and_mesh(&mut state);
+        let bones = smart_kept(&session, "bones").unwrap();
+        assert_eq!((&bones[0]["layer"], &bones[0]["effect"]), (&json!({ "$id": layer }), &json!({ "$id": rig })));
+        person_keys(&session, layer, rig, "brot,0", at + 20, 0.0);
+        assert!(crate::plugins::tests::wait_for(wait, || near(key_at(&session, layer, mesh, "cx,3", at + 20), 40.0)));
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at + 15), 42.5));
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0));
+        // turned off, it changes nothing
+        assert_eq!(plugins.set_on(SMART_BONES.into(), false), None);
+        assert!(crate::plugins::tests::wait_for(wait, || host.has_ended()));
+        let before = effect_keys(&session, layer, mesh);
+        person_keys(&session, layer, rig, "brot,0", at + 30, 1.0);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(effect_keys(&session, layer, mesh), before);
         plugins.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }

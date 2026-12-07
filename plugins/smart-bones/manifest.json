@@ -1,0 +1,12 @@
+{
+  "id": "io.github.artcraftandroid.smart-bones",
+  "name": "Smart Bones",
+  "version": "1.0.0",
+  "apps": {
+    "tooncraft": "0.0.1"
+  },
+  "api": 1,
+  "author": "ToonCraft",
+  "repo": "artcraft-android/tooncraft",
+  "description": "Bones that bend meshes as they turn: poses kept at a bone's angles, blended between as it turns and written into the meshes' keys."
+}

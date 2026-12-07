@@ -179,6 +179,8 @@ pub struct UiState {
     pub mouse_releases: u32,
     /// Touches held on the canvas.
     touches: Vec<u64>,
+    /// The Space key held: a press on the canvas meanwhile pans it, a tap plays or pauses.
+    pub space: tooncraft_core::space_pan::SpacePan,
     /// A pen hovering over the canvas: when it last moved there (egui's clock). The system says
     /// nothing when it leaves the hover range, so a hover not heard of for [`HOVER_LOST`] ends.
     hovered: Option<f64>,
@@ -682,7 +684,10 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
             state.fullscreen = false;
         }
     }
-    brush_cursor(ui, session);
+    // (not while Space shows the hand that pans)
+    if !state.space.held() && !state.space.panning() {
+        brush_cursor(ui, session);
+    }
     if let Some(crumb) = crumb {
         crumb_show(ui, session, crumb);
     }
@@ -1768,19 +1773,22 @@ fn popovers(ui: &mut Ui, session: &Session, state: &mut UiState, screen: Rect, t
 fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
     // (nor in the frame a field let the keyboard go: its Escape or Enter is the field's)
     let typing = ui.ctx().memory(|m| m.focused().is_some());
-    if std::mem::replace(&mut state.typing, typing) || typing {
+    let typed = std::mem::replace(&mut state.typing, typing) || typing;
+    // over Settings, keys only go to a shortcut waiting for them; over the Library, keys are its
+    // own (Escape closes it)
+    let recording = session.settings_recording().is_some();
+    let sheet = (state.popover == Some(Popover::Settings) && !recording) || state.popover == Some(Popover::Library);
+    let hold_space = !typed && !sheet && !recording && !session.text_editing();
+    space_key(ui, session, state, hold_space);
+    if typed || sheet {
         return;
     }
     let presses = presses(ui);
-    // over Settings, keys only go to a shortcut waiting for them
-    if state.popover == Some(Popover::Settings) && session.settings_recording().is_none() {
-        return;
-    }
-    // over the Library, keys are its own (Escape closes it)
-    if state.popover == Some(Popover::Library) {
-        return;
-    }
     for (key, m) in presses {
+        // plain Space is held back: it runs when let go, unless a press panned meanwhile
+        if hold_space && key == egui::Key::Space && plain(m) {
+            continue;
+        }
         // Escape is the sheet's (it stops the waiting, or goes back)
         if key == egui::Key::Escape && state.popover == Some(Popover::Settings) {
             continue;
@@ -1797,6 +1805,50 @@ fn keyboard(ui: &mut Ui, session: &Session, state: &mut UiState) {
             interface_shortcut(session, state, shortcut);
         }
     }
+}
+
+/// The Space key, without modifiers, as most drawing apps on a computer take it: held, a press
+/// on the canvas pans it ([`canvas_input`]); let go with none, it runs its shortcut (Play / Pause
+/// at first). `hold`: the keys are the app's (no field, sheet, text or shortcut being recorded
+/// has them), else Space goes as any key and a hold under way is let go.
+fn space_key(ui: &Ui, session: &Session, state: &mut UiState, hold: bool) {
+    let events: Vec<egui::Event> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, .. } | egui::Event::WindowFocused(false)))
+            .cloned()
+            .collect()
+    });
+    if !hold {
+        state.space.forget_key();
+    }
+    if !events.is_empty() {
+        // (the hand shows at once)
+        ui.ctx().request_repaint();
+    }
+    for e in events {
+        match e {
+            egui::Event::Key { pressed: true, repeat, modifiers, .. } if hold && plain(modifiers) => {
+                state.space.key_down(repeat);
+            }
+            egui::Event::Key { pressed: false, .. } => {
+                if state.space.key_up()
+                    && hold
+                    && let Some(shortcut) = session.key(key_name(egui::Key::Space), false, false, false)
+                {
+                    interface_shortcut(session, state, shortcut);
+                }
+            }
+            // (the release goes elsewhere)
+            egui::Event::WindowFocused(false) => state.space.forget_key(),
+            _ => {}
+        }
+    }
+}
+
+/// No modifier the keymap tells apart is held.
+fn plain(m: egui::Modifiers) -> bool {
+    !m.command && !m.shift && !m.alt
 }
 
 /// What the interface does itself for `shortcut` (a key, or a plugin's command): its pages,
@@ -1876,6 +1928,7 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     // the mouse's stroke ends where it was last: the button let go where egui didn't see it, or
     // the window losing the keyboard (the system then sends the release elsewhere)
     let lift = |state: &mut UiState| {
+        state.space.lift(MOUSE_POINTER);
         if std::mem::take(&mut state.mouse_down) {
             let (x, y) = state.mouse_at;
             session.pointer(mouse_event(Phase::Up, (x, y), frame_time));
@@ -1958,6 +2011,19 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     }
                     _ => continue,
                 };
+                let (x, y) = px(pos);
+                // with Space held, a press pans the canvas until it lifts
+                match phase {
+                    Phase::Down if state.space.press(key, x, y) => continue,
+                    Phase::Move if state.space.pans(key) => {
+                        if let Some((dx, dy)) = state.space.moved(key, x, y) {
+                            session.move_view(0.0, 0.0, dx, dy, 1.0, 0.0);
+                        }
+                        continue;
+                    }
+                    Phase::Up | Phase::Cancel if state.space.lift(key) => continue,
+                    _ => {}
+                }
                 // a pen reports its pressure, a finger doesn't; but a pen the system says is one is a
                 // pen when it gives none (landing, it may press 0: the least is taken then); and a
                 // finger the system says is one is a finger, pressing all it can, with a pressure
@@ -1968,7 +2034,6 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                     (None, true) => crate::pen::reading(key).0.unwrap_or(0.0).max(1.0 / 1024.0),
                     (_, false) => 1.0,
                 };
-                let (x, y) = px(pos);
                 let (tilt, orientation) = state.pen_lean.get(&key).copied().unwrap_or_default();
                 session.pointer(PointerEvent {
                     id: key,
@@ -1988,14 +2053,23 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
                 if state.touches.is_empty() =>
             {
                 if pressed && free(pos) && !popover_open {
-                    state.mouse_down = true;
                     let (x, y) = px(pos);
+                    // with Space held, a press pans the canvas until it lifts
+                    if state.space.press(MOUSE_POINTER, x, y) {
+                        continue;
+                    }
+                    state.mouse_down = true;
                     state.mouse_at = (x, y);
                     session.pointer(mouse_event(Phase::Down, (x, y), now));
-                } else if !pressed && state.mouse_down {
-                    state.mouse_down = false;
+                } else if !pressed && !state.space.lift(MOUSE_POINTER) && std::mem::take(&mut state.mouse_down) {
                     let (x, y) = px(pos);
                     session.pointer(mouse_event(Phase::Up, (x, y), now));
+                }
+            }
+            egui::Event::PointerMoved(pos) if state.space.pans(MOUSE_POINTER) => {
+                let (x, y) = px(pos);
+                if let Some((dx, dy)) = state.space.moved(MOUSE_POINTER, x, y) {
+                    session.move_view(0.0, 0.0, dx, dy, 1.0, 0.0);
                 }
             }
             egui::Event::PointerMoved(pos) if state.mouse_down && state.touches.is_empty() => {
@@ -2036,6 +2110,13 @@ fn canvas_input(ui: &mut Ui, session: &Session, state: &mut UiState, canvas: Rec
     if response.dragged_by(egui::PointerButton::Middle) || response.dragged_by(egui::PointerButton::Secondary) {
         let d = response.drag_delta();
         session.move_view(0.0, 0.0, d.x * ppp, d.y * ppp, 1.0, 0.0);
+    }
+    // Space held over the canvas: the hand that pans it, closed while it does
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(free) && !popover_open;
+    if state.space.panning() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if state.space.held() && over {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 }
 

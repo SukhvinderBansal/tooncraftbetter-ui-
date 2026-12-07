@@ -79,6 +79,7 @@ mod sharp;
 mod slider_preview;
 pub mod sound;
 mod sound_api;
+pub mod space_pan;
 mod stock;
 mod stock_brushes;
 mod text_api;

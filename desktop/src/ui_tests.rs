@@ -3609,3 +3609,125 @@ fn while_cropping_the_colour_picker_key_opens_nothing() {
     assert!(session.cropping());
     assert_eq!(session.tool_state().tool, tool);
 }
+
+fn space(pressed: bool, repeat: bool) -> egui::Event {
+    egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
+}
+
+/// The view's move on the screen (pixels) from map `a` to map `b`.
+fn view_moved(a: &[f32], b: &[f32]) -> (f32, f32) {
+    (b[4] - a[4], b[5] - a[5])
+}
+
+#[test]
+fn space_tapped_plays_or_pauses_and_held_it_waits_for_its_release_whatever_the_repeats() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, vec![space(true, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.is_playing(), "nothing at the press");
+    assert!(state.space.held());
+    feed(&ctx, vec![space(false, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.is_playing(), "a tap plays");
+    feed(&ctx, vec![space(true, false), space(false, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.is_playing(), "a tap pauses");
+    // held a while, the system repeating it: no toggling meanwhile, then it plays on its release
+    let mut held = vec![space(true, false)];
+    held.extend((0..12).map(|_| space(true, true)));
+    feed(&ctx, held, |ui| ui::editor(ui, &session, &mut state));
+    assert!(!session.is_playing(), "repeats never toggle");
+    feed(&ctx, vec![space(false, false)], |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.is_playing(), "a hold with no press plays when let go");
+    // (repeats whose press went elsewhere: egui marks a press of a key it doesn't hold down as a
+    // first press whatever the event says, so that case is the core's
+    // `repeats_never_run_anything_nor_start_a_hold`)
+}
+
+#[test]
+fn space_held_with_a_mouse_or_pen_drag_pans_the_canvas_without_drawing_or_playing() {
+    let ctx = context();
+    for pen in [false, true] {
+        let session = Session::new();
+        let mut state = UiState::default();
+        frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+        let ppp = ctx.pixels_per_point();
+        let at = |x: f32, y: f32| egui::pos2(x, y);
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // a tablet's pen through Windows Ink: a touch with its pressure
+        let touch = |pos: egui::Pos2, phase: egui::TouchPhase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(5),
+            phase,
+            pos,
+            force: Some(0.5),
+        };
+        let drag = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| {
+            if pen {
+                use egui::TouchPhase::{End, Move, Start};
+                vec![touch(a, Start), touch(b, Move), touch(c, Move), touch(c, End)]
+            } else {
+                use egui::Event::PointerMoved;
+                vec![PointerMoved(a), button(a, true), PointerMoved(b), PointerMoved(c), button(c, false)]
+            }
+        };
+        let before = session.view_map();
+        feed(&ctx, vec![space(true, false)], |ui| ui::editor(ui, &session, &mut state));
+        feed(&ctx, drag(at(600.0, 400.0), at(650.0, 420.0), at(700.0, 440.0)), |ui| {
+            ui::editor(ui, &session, &mut state)
+        });
+        let (dx, dy) = view_moved(&before, &session.view_map());
+        assert!((dx - 100.0 * ppp).abs() < 0.5 && (dy - 40.0 * ppp).abs() < 0.5, "pen {pen}: {dx} {dy}");
+        assert!(!session.tool_state().can_undo, "pen {pen}: nothing drawn");
+        feed(&ctx, vec![space(false, false)], |ui| ui::editor(ui, &session, &mut state));
+        assert!(!session.is_playing(), "pen {pen}: the release after a pan runs nothing");
+        // Space let go mid-drag: the pan goes on until the pointer lifts
+        let before = session.view_map();
+        let d = drag(at(600.0, 400.0), at(620.0, 400.0), at(640.0, 400.0));
+        feed(&ctx, vec![space(true, false)], |ui| ui::editor(ui, &session, &mut state));
+        feed(&ctx, d[..2].to_vec(), |ui| ui::editor(ui, &session, &mut state));
+        feed(&ctx, vec![space(false, false)], |ui| ui::editor(ui, &session, &mut state));
+        feed(&ctx, d[2..].to_vec(), |ui| ui::editor(ui, &session, &mut state));
+        let (dx, _) = view_moved(&before, &session.view_map());
+        assert!((dx - 40.0 * ppp).abs() < 0.5, "pen {pen}: {dx}");
+        assert!(!session.is_playing() && !session.tool_state().can_undo, "pen {pen}");
+        // with Space up, the same drag draws and the view stays
+        let before = session.view_map();
+        feed(&ctx, drag(at(600.0, 400.0), at(650.0, 420.0), at(700.0, 440.0)), |ui| {
+            ui::editor(ui, &session, &mut state)
+        });
+        assert_eq!(session.view_map(), before, "pen {pen}");
+        assert!(session.tool_state().can_undo, "pen {pen}: a stroke");
+    }
+}
+
+#[test]
+fn a_field_with_the_keyboard_keeps_space_as_typing() {
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    let mut text = String::new();
+    let field = egui::Id::unique("a field");
+    let mut first = true;
+    let mut run = |ui: &mut egui::Ui, state: &mut UiState, text: &mut String| {
+        ui::editor(ui, &session, state);
+        egui::Area::new(egui::Id::unique("over")).fixed_pos(egui::pos2(600.0, 400.0)).show(ui.ctx(), |ui| {
+            let r = ui.add(egui::TextEdit::singleline(text).id(field));
+            if std::mem::take(&mut first) {
+                r.request_focus();
+            }
+        });
+    };
+    frames(&ctx, (1440.0, 900.0), 3, |ui| run(ui, &mut state, &mut text));
+    let typed = vec![space(true, false), egui::Event::Text(" ".into()), space(true, true), space(false, false)];
+    let before = session.view_map();
+    feed(&ctx, typed, |ui| run(ui, &mut state, &mut text));
+    assert_eq!(text, " ", "typed");
+    assert!(!session.is_playing() && !state.space.held(), "not a shortcut");
+    assert_eq!(session.view_map(), before);
+}

@@ -3,7 +3,8 @@
 //! centred a quarter of the window behind the pen, so the line trails the pen and rounds its
 //! corners. The stroke's first sample fills the window, so the line leaves its start only as the
 //! pen draws away from it. With Adjust With Speed, samples far apart (a fast pen) count less than
-//! close ones. When the stroke ends the line can catch up with the pen along a curve.
+//! close ones. When the stroke ends the line can catch up with the pen along a curve. The window
+//! counts samples at a pen's rate: sparser samples are filled in to it along a curve first.
 
 use std::collections::VecDeque;
 
@@ -159,9 +160,115 @@ impl Smoother {
     }
 }
 
+/// How many samples a second the window counts: a pen's, on the tablets the smoothing was made
+/// for. Sparser samples (a slower digitizer, or a fast stroke with few samples between events) are
+/// filled in to this many first, so the smoothing spans as long and as far as it would with these.
+pub const SAMPLE_RATE: f64 = 240.0;
+/// The most places one gap is filled with (a tenth of a second's): a longer gap is a resting pen.
+const MOST_FILL: usize = 24;
+
+/// Fills the gaps between a pen's samples taken further apart in time than [`SAMPLE_RATE`]'s
+/// along a curve through them: each gap a cubic leaving the way the last one arrived and arriving
+/// the way a circle through the last three samples would, so a round stroke's sparse samples give
+/// a round line, not straight pieces (the stroke's first gap and a corner's are straight). Nothing is held back: each sample comes out as it went in,
+/// after the places filled before it. Samples without a time pass as they are.
+#[derive(Clone, Debug, Default)]
+pub struct GapFiller {
+    last: Option<Sample>,
+    /// The way of the last gap and the way the line arrived at its end, if bent (unit lengths).
+    chord: Option<Vec2>,
+    way: Option<Vec2>,
+}
+
+impl GapFiller {
+    /// The places filled in before `s`, then `s`.
+    pub fn add(&mut self, s: Sample) -> Vec<Sample> {
+        let Some(last) = self.last.replace(s) else { return vec![s] };
+        let gap = Vec2::new(s.x - last.x, s.y - last.y);
+        let length = gap.length();
+        if length.is_nan() || length <= 1e-3 {
+            return vec![s];
+        }
+        let chord = gap * (1.0 / length);
+        // the turn since the last gap: up to a right angle a bend, the curve arriving half of it
+        // further round (as on a circle); past it a corner, and the stroke's first gap (its bend
+        // not known yet), laid straight
+        let turn = self.chord.replace(chord).map(|c| c.cross(chord).atan2(c.dot(chord)));
+        let round = |a: f32| {
+            let (sin, cos) = a.sin_cos();
+            Vec2::new(chord.x * cos - chord.y * sin, chord.x * sin + chord.y * cos)
+        };
+        let (leave, arrive) = match turn {
+            Some(turn) if turn.abs() <= std::f32::consts::FRAC_PI_2 => {
+                // leaving the way the last gap arrived; after a straight one, as on the circle
+                let leave = self.way.filter(|w| w.dot(chord) > 0.0).unwrap_or_else(|| round(-turn / 2.0));
+                (leave, round(turn / 2.0))
+            }
+            _ => (chord, chord),
+        };
+        self.way = turn.is_some_and(|t| t.abs() <= std::f32::consts::FRAC_PI_2).then_some(arrive);
+        let pieces = match (last.time, s.time) {
+            (Some(then), Some(now)) if now > then => {
+                ((now - then) * SAMPLE_RATE).round().min(MOST_FILL as f64) as usize
+            }
+            _ => 1,
+        };
+        let (from, to) = (Vec2::new(last.x, last.y), Vec2::new(s.x, s.y));
+        let (leave, arrive) = (leave * length, arrive * length);
+        let mut out: Vec<Sample> = (1..pieces)
+            .map(|i| {
+                // a cubic Hermite piece: the ends' places and ways
+                let u = i as f32 / pieces as f32;
+                let (u2, u3) = (u * u, u * u * u);
+                let at = from * (2.0 * u3 - 3.0 * u2 + 1.0)
+                    + leave * (u3 - 2.0 * u2 + u)
+                    + to * (3.0 * u2 - 2.0 * u3)
+                    + arrive * (u3 - u2);
+                let time = last.time.zip(s.time).map(|(a, b)| a + (b - a) * f64::from(u));
+                Sample { x: at.x, y: at.y, time, ..last.lerp(s, u) }
+            })
+            .collect();
+        out.push(s);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_samples_are_filled_in_to_the_pens_rate_along_a_circle_through_them() {
+        // a circle of radius 100 round in a second, sampled 60 times a second
+        let on = |i: usize, hz: f64| {
+            let a = std::f64::consts::TAU * i as f64 / hz;
+            Sample { time: Some(i as f64 / hz), ..Sample::new((100.0 * a.cos()) as f32, (100.0 * a.sin()) as f32, 1.0) }
+        };
+        let mut f = GapFiller::default();
+        let all: Vec<Vec<Sample>> = (0..5).map(|i| f.add(on(i, 60.0))).collect();
+        // three places filled in each gap, the sample itself last
+        assert!(all.iter().skip(1).all(|q| q.len() == 4) && all[4][3] == on(4, 60.0));
+        // past the first gap (straight) the places lie on the circle, timed in between
+        for (i, q) in all.iter().enumerate().skip(2) {
+            for (k, p) in q.iter().enumerate() {
+                let r = Vec2::new(p.x, p.y).length();
+                assert!((r - 100.0).abs() < 0.01, "{i} {k} {r}");
+                let t = p.time.unwrap() - on(i - 1, 60.0).time.unwrap();
+                assert!((t - (k + 1) as f64 / 240.0).abs() < 1e-9, "{t}");
+            }
+        }
+        // a pen's own rate, untimed samples and a corner: nothing filled or straight
+        let mut f = GapFiller::default();
+        assert!((0..5).all(|i| f.add(on(i, 240.0)) == vec![on(i, 240.0)]));
+        let mut f = GapFiller::default();
+        assert!((0..3).all(|i| f.add(Sample { time: None, ..on(i, 60.0) }).len() == 1));
+        let mut f = GapFiller::default();
+        let at = |x: f32, y: f32, t: f64| Sample { time: Some(t), ..Sample::new(x, y, 1.0) };
+        f.add(at(0.0, 0.0, 0.0));
+        f.add(at(60.0, 0.0, 1.0 / 60.0));
+        let back = f.add(at(0.0, 10.0, 2.0 / 60.0));
+        assert!(back.iter().all(|p| (p.y - p.x / -6.0 - 10.0).abs() < 1e-3), "{back:?}");
+    }
 
     #[test]
     fn the_window_grows_with_the_smoothing_as_measured() {

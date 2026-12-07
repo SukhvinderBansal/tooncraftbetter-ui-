@@ -16,7 +16,7 @@
 //! smoothed by its own smoothing.
 
 use super::BrushSettings;
-use super::smoothing::Smoother;
+use super::smoothing::{GapFiller, Smoother};
 use crate::colour::Rgba;
 use crate::geom::Vec2;
 
@@ -84,7 +84,7 @@ impl Sample {
         Vec2::new(self.x, self.y)
     }
 
-    fn lerp(self, other: Sample, t: f32) -> Sample {
+    pub(super) fn lerp(self, other: Sample, t: f32) -> Sample {
         Sample {
             x: self.x + (other.x - self.x) * t,
             y: self.y + (other.y - self.y) * t,
@@ -291,6 +291,8 @@ pub struct StrokeBuilder {
     /// The smoothed pen, where the path has reached, and the smoothing.
     smoothed: Option<Sample>,
     smoother: Smoother,
+    /// Fills sparse samples in to the rate the smoothing counts in.
+    filler: GapFiller,
     /// Distance along the path since the last stamp.
     since_dab: f32,
     last_raw: Option<Sample>,
@@ -351,6 +353,7 @@ impl StrokeBuilder {
             random,
             smoothed: None,
             smoother: Smoother::new(brush.smoothing, brush.adjust_with_speed),
+            filler: GapFiller::default(),
             since_dab: 0.0,
             last_raw: None,
             speed: 0.0,
@@ -484,33 +487,43 @@ impl StrokeBuilder {
             }
         }
         self.last_raw = Some(s);
-        let to = self.smoother.add(s);
-        let Some(from) = self.smoothed else {
-            self.smoothed = Some(s);
-            self.since_dab = 0.0;
-            self.path.push(s.at());
-            let first = self.first_stamp(s);
-            // after the first stamp the stroke goes on with the load the last one left
-            if let Some(left) = self.carried.take() {
-                self.load = left;
-            }
-            return self.perfect(first);
-        };
-        self.smoothed = Some(to);
-        self.path.push(to.at());
-        let dabs = self.walk(from, to);
-        self.perfect(dabs)
+        let mut out = Vec::new();
+        // sparse samples filled in first, each place smoothed and walked to in turn
+        for q in self.filler.add(s) {
+            let to = self.smoother.add(q);
+            let Some(from) = self.smoothed else {
+                self.smoothed = Some(q);
+                self.since_dab = 0.0;
+                self.path.push(q.at());
+                let first = self.first_stamp(q);
+                // after the first stamp the stroke goes on with the load the last one left
+                if let Some(left) = self.carried.take() {
+                    self.load = left;
+                }
+                out.extend(self.perfect(first));
+                continue;
+            };
+            self.smoothed = Some(to);
+            self.path.push(to.at());
+            let dabs = self.walk(from, to);
+            out.extend(self.perfect(dabs));
+        }
+        out
     }
 
     /// A sample smoothed as the brush says and handed to the outside engine: the stamps it lays.
     fn add_outside(&mut self, outside: &Outside, s: Sample) -> Vec<Dab> {
         self.predicted.clear();
         self.last_raw = Some(s);
-        let to = self.smoother.add(s);
-        let settled = if self.smoothed.is_some() { to } else { s };
-        self.smoothed = Some(settled);
-        self.path.push(settled.at());
-        outside.engine().add(&[settled])
+        let mut settled = Vec::new();
+        for q in self.filler.add(s) {
+            let to = self.smoother.add(q);
+            let at = if self.smoothed.is_some() { to } else { q };
+            self.smoothed = Some(at);
+            self.path.push(at.at());
+            settled.push(at);
+        }
+        outside.engine().add(&settled)
     }
 
     /// The stroke ends: the smoothed pen catches up with the last sample along a curve, if the
@@ -1755,5 +1768,59 @@ mod tests {
         assert_eq!(dabs.len(), handed.len() + 2);
         assert!(dabs.iter().take(handed.len()).all(|d| d.tip == 2 && !d.second));
         assert_eq!(s.path().len(), handed.len());
+    }
+
+    /// A circle of radius 200 drawn once round in `secs` with samples `hz` times a second, the
+    /// stroke's stamps' roundness past the stroke's first sixtieth of a second (laid straight at
+    /// 60, the bend not known yet): (the short side of their bounds over the long side, the spread
+    /// of their distances from the bounds' middle over the mean distance).
+    fn circle_roundness(b: &BrushSettings, secs: f64, hz: f64) -> (f32, f32) {
+        let mut s = StrokeBuilder::new(b, 8.0, INK, 7);
+        let mut dabs = Vec::new();
+        for i in 0..=(secs * hz).round() as usize {
+            let t = i as f64 / hz;
+            let a = std::f64::consts::TAU * t / secs - std::f64::consts::FRAC_PI_2;
+            let (x, y) = ((500.0 + 200.0 * a.cos()) as f32, (500.0 + 200.0 * a.sin()) as f32);
+            dabs.extend(s.add(Sample { time: Some(t), ..Sample::new(x, y, 1.0) }));
+        }
+        dabs.extend(s.finish());
+        let first = std::f32::consts::TAU / (60.0 * secs as f32);
+        let round = |d: &Dab| (d.y - 500.0).atan2(d.x - 500.0) + std::f32::consts::FRAC_PI_2;
+        dabs.retain(|d| round(d).rem_euclid(std::f32::consts::TAU) >= first);
+        let (mut lo, mut hi) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+        for d in &dabs {
+            (lo, hi) = (Vec2::new(lo.x.min(d.x), lo.y.min(d.y)), Vec2::new(hi.x.max(d.x), hi.y.max(d.y)));
+        }
+        let (w, h, middle) = (hi.x - lo.x, hi.y - lo.y, (lo + hi) * 0.5);
+        let r: Vec<f32> = dabs.iter().map(|d| Vec2::new(d.x, d.y).distance(middle)).collect();
+        let mean = r.iter().sum::<f32>() / r.len() as f32;
+        let (least, most) = r.iter().fold((f32::MAX, f32::MIN), |(a, b), &q| (a.min(q), b.max(q)));
+        (w.min(h) / w.max(h), (most - least) / mean)
+    }
+
+    #[test]
+    fn a_circle_sampled_60_times_a_second_comes_out_as_round_as_at_240() {
+        // unsmoothed and fast (15 samples round at 60), lightly and more smoothed
+        let found: Vec<_> = [(0.0, 0.25), (0.1, 0.8), (0.3, 1.0)]
+            .into_iter()
+            .map(|(smoothing, secs)| {
+                let b = brush(|b| {
+                    b.smoothing = smoothing;
+                    b.adjust_with_speed = true;
+                });
+                (smoothing, circle_roundness(&b, secs, 60.0), circle_roundness(&b, secs, 240.0))
+            })
+            .collect();
+        for (smoothing, (aspect_60, spread_60), (aspect_240, spread_240)) in &found {
+            eprintln!(
+                "smoothing {smoothing}: 60/s {aspect_60:.4} {spread_60:.4}, 240/s {aspect_240:.4} {spread_240:.4}"
+            );
+        }
+        for (smoothing, (aspect_60, spread_60), (aspect_240, spread_240)) in found {
+            assert!(
+                (aspect_60 - aspect_240).abs() < 0.01 && (spread_60 - spread_240).abs() < 0.01,
+                "smoothing {smoothing}: 60/s aspect {aspect_60} spread {spread_60}, 240/s {aspect_240} {spread_240}"
+            );
+        }
     }
 }

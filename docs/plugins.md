@@ -227,6 +227,12 @@ every method.
 | `colour.get` / `colour.set { rgb }` | The colour, `0xRRGGBB`. |
 | `tool.get` / `tool.set { tool }` | `pointer`, `selection`, `brush`, `eraser`, `smudge`, `fill`, `pipette`, `text`, `path` (and `bone`, `mesh` where they can be picked). |
 | `view.get` / `view.set { turn? }` | How far the canvas is turned on the screen, in radians; turned to it. |
+| `effects.list { layer, frame? }` | The effects of a drawing layer or a row (`layer`: either's id), first to last: `{ "id", "name", "kind", "visible", "settings", "keys", "start" }`, and with `frame` (from 1, as `document.info` counts) `values`: the number each keyed channel holds there; `kind` is `gaussian_blur`, `drop_shadow`, `pixelate`, `chroma_key`, `adjustments`, `sharpness`, `halftone`, `turbulent_displace`, `noise`, `stroke`, `spin`, `parallax`, `orient`, `bones`, `warp`, `mesh`, `perspective` or `other`; `settings` and `keys` are as the project file keeps them (a mesh's points `cp` as `[x, y]` pairs, its triangles `i` three point numbers each; each key channel a name, then `{ "f": frames, "v": values, "e": curves, "t": kind }`); `start` is the frame its keys count from. |
+| `effects.set { layer, effect, settings?, keys?, visible?, name? }` | `settings` over the ones it has (a key set to null taken out), `keys` in place of all its keys (a mesh point's channels `cx,i` and `cy,i`): `{ "done" }`. |
+| `effects.key { layer, effect, channel, frame, value? }` | A number keyed on `channel` at `frame` (as its keys count frames), or the key there taken out with no `value`. |
+| `bones.list { layer, frame? }` | The bones on a drawing layer or a row, posed at `frame` (the current one if none) after their keys, limits and IK: `{ "effect", "frame", "start", "bones" }`, each bone `{ "index", "name", "parent", "rest", "rotation", "turn", "world", "length", "head", "tail" }`: `rest` and `rotation` in radians from the parent's, `turn` how far it is turned from rest (within half a turn either way), `world` on the canvas. |
+| `document.data { key }`, `document.set_data { key, value? }`, `document.data_keys` | What the plugin keeps in the project itself (any JSON value, 1 MiB in all): saved in its file, so it travels with it, and changed as part of the message's undo step. No `value` takes the key out. An id kept as `{ "$id": id }` (an object holding only that) names the same row, drawing, layer or effect once the project is reopened and its things have new ids (null once it names none). |
+| `document.join_step` | What the message changes joins the last undo step, so undo takes both back at once: for a change that follows from the person's (told by an event). `{ "joins": false }`, and a step of its own, when the last thing done was an undo. |
 
 ### Events
 
@@ -237,7 +243,7 @@ none cost anything while no plugin listens.
 |---|---|
 | `stroke.end` | |
 | `layer.add` | |
-| `layer.change` | `revision`: rows or layers changed (also by undo) |
+| `layer.change` | `revision`: rows, layers or their settings (keys and effects among them) changed (also by undo) |
 | `document.open` | `width`, `height` |
 | `document.save` | `document` (the project's own id, as `gallery.list` gives it), `name` |
 | `document.close` | `document`: the project was left (saved) for the projects screen |
@@ -575,6 +581,7 @@ them.
 | `interface-look` | An accent colour of your own, and the area round the canvas. | settings, the look |
 | `keyboard-shortcuts` | Ready-made keys for rows, layers and turning the view, and a panel to bind any free key to any command. | keys, commands, panels, settings, storage |
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
+| `smart-bones` | Bones that bend meshes as they turn: poses of the Mesh effects' points kept at a bone's angles (each with its own ease), blended between as the bone turns and written into the meshes' keys across the frames the rig is keyed over, as part of the same undo step. Each bone's turn is read after its keys, limits and IK; several such bones moving the same points add up (in the order they were made smart); the sum moves where the points rest, before the bones bend the layer, so the bones carry the pose. Kept in the project. | menu items, panels, events, effects, bones, project data |
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 | `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
 | `brush-engine` | Brushes from `.brush`, `.brushset` and `.brushlibrary` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |

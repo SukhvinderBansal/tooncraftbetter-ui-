@@ -1164,9 +1164,11 @@ impl ExportJob {
         self.ahead.as_ref().map_or(1, Ahead::worker_count)
     }
 
-    /// Where its frames are smoothed on the GPU, if they are.
-    pub(crate) fn gpu_smoothing(&self) -> Option<Arc<GpuSmoothing>> {
-        self.gpu.clone()
+    /// The count of its frames smoothed on the GPU, if they are smoothed there. (Only the count:
+    /// whoever keeps it past the job's end holds neither the GPU's device nor the textures the
+    /// frames were smoothed in.)
+    pub(crate) fn gpu_smoothing(&self) -> Option<Arc<std::sync::atomic::AtomicU64>> {
+        self.gpu.as_ref().map(|g| Arc::clone(&g.smoothed))
     }
 
     /// Frame step `index` made as `make`: taken from the frames made ahead, else drawn here.

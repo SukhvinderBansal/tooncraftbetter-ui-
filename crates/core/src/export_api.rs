@@ -394,9 +394,9 @@ pub(crate) struct ExportState {
     pub(crate) started: Option<std::time::Instant>,
     /// The page's preview, drawn away from the interface's thread.
     pub(crate) previews: crate::export_preview::Previews,
-    /// Where the last job's frames were smoothed on the GPU, if they were (kept past its end, for
-    /// the count).
-    pub(crate) gpu: Option<std::sync::Arc<crate::export_frames::GpuSmoothing>>,
+    /// How many of the last job's frames were smoothed on the GPU, if they were smoothed there
+    /// (kept past its end; the device and the textures they were smoothed in go with the job).
+    pub(crate) gpu: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 
 impl State {
@@ -1474,7 +1474,7 @@ impl Session {
     /// How many frames the last export smoothed on the GPU (the rest, if any, on the processor).
     pub fn export_smoothed_on_gpu(&self) -> u64 {
         let gpu = self.with(|st| st.export.gpu.clone());
-        gpu.map_or(0, |g| g.smoothed.load(std::sync::atomic::Ordering::Relaxed))
+        gpu.map_or(0, |g| g.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// For the log: `, 230 frames smoothed on the GPU` (nothing where none were).

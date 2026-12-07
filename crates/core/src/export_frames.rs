@@ -133,7 +133,8 @@ pub(crate) struct GpuSmoothing {
     budgets: (u64, u64),
     smoother: Mutex<Option<Smoother>>,
     failed: std::sync::atomic::AtomicBool,
-    pub smoothed: std::sync::atomic::AtomicU64,
+    /// (shared: the count is kept past the job's end, the device and the textures are not)
+    pub smoothed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl GpuSmoothing {
@@ -145,7 +146,7 @@ impl GpuSmoothing {
             budgets: (tooncraft_gpu::layer_budget_for(total) / 2, tooncraft_gpu::nested_budget_for(total)),
             smoother: Mutex::new(None),
             failed: std::sync::atomic::AtomicBool::new(false),
-            smoothed: std::sync::atomic::AtomicU64::new(0),
+            smoothed: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -201,6 +202,17 @@ impl GpuSmoothing {
             }
         }
         render::frame_smoothed(clip, &project.file, frame, canvas, width, height, resampling, cap, aa)
+    }
+}
+
+impl Drop for GpuSmoothing {
+    /// The export is over (ended, called off or failed) and its workers are gone: the textures its
+    /// frames were smoothed in go now, the device asked once for whatever of them it kept until
+    /// its work with them was done (nothing else asks it while the app is out of sight), and then
+    /// this hold on the device goes too.
+    fn drop(&mut self) {
+        drop(self.smoother.get_mut().take());
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
     }
 }
 

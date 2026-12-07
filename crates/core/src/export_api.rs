@@ -1661,10 +1661,90 @@ pub fn export_gallery_folder(result: crate::export::ExportResult) -> String {
     format!("{top}/ToonCraft")
 }
 
+/// A save dialog's file type for an export: what the type is called and its ending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveFileType {
+    pub label: String,
+    pub ending: String,
+}
+
+/// The file type a save dialog offers for an export saved as `file_name` (the name it suggests,
+/// a sequence's folder zipped: "Walk.zip"): none for a name without an ending.
+pub fn export_save_type(file_name: &str) -> Option<SaveFileType> {
+    let ending = std::path::Path::new(file_name).extension()?.to_str()?.to_ascii_lowercase();
+    if ending.is_empty() {
+        return None;
+    }
+    let kind = match ending.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "avi" => "Video",
+        "gif" | "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "psd" => "Image",
+        "zip" => "Archive",
+        _ => "File",
+    };
+    Some(SaveFileType { label: format!("{} {kind}", ending.to_ascii_uppercase()), ending })
+}
+
+/// Where an export of `ending` is saved when a save dialog gave `chosen`: the path as it is when
+/// its name ends so (in any case), else with the ending added, so the file is always of its kind.
+/// What was typed stays (a name's own dots, as in "Take 1.5" or "walk.mov", are part of it); dots
+/// at its end, which Windows drops, go before the ending.
+pub fn export_save_path(chosen: &std::path::Path, ending: &str) -> std::path::PathBuf {
+    let ending = ending.trim_start_matches('.');
+    let ends_so = chosen.extension().is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ending));
+    if ending.is_empty() || ends_so || chosen.file_name().is_none() {
+        return chosen.to_path_buf();
+    }
+    let mut path = match chosen.to_str() {
+        Some(s) => std::ffi::OsString::from(s.trim_end_matches('.')),
+        None => chosen.as_os_str().to_owned(),
+    };
+    path.push(".");
+    path.push(ending);
+    std::path::PathBuf::from(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::export::{ExportJobKind, PSD_MIME, psd_sequence_name};
+
+    #[test]
+    fn the_save_dialog_offers_the_exports_type_and_a_name_typed_without_its_ending_gets_it() {
+        let t = export_save_type("Walk Cycle.mp4").unwrap();
+        assert_eq!(t, SaveFileType { label: "MP4 Video".into(), ending: "mp4".into() });
+        assert_eq!(export_save_type("Walk.gif").unwrap().label, "GIF Image");
+        assert_eq!(export_save_type("Walk.PNG").unwrap().ending, "png");
+        assert_eq!(export_save_type("Walk.zip").unwrap().label, "ZIP Archive");
+        assert_eq!(export_save_type("Walk.mov").unwrap().label, "MOV Video");
+        assert_eq!(export_save_type("Walk"), None);
+        assert_eq!(export_save_type("Walk."), None);
+        let saved = |typed: &str, ending: &str| export_save_path(std::path::Path::new(typed), ending);
+        let p = std::path::PathBuf::from;
+        let dir = std::env::temp_dir();
+        // kept as typed when the name ends so, in any case
+        assert_eq!(saved("C:/Films/walk.mp4", "mp4"), p("C:/Films/walk.mp4"));
+        assert_eq!(saved("C:/Films/walk.MP4", "mp4"), p("C:/Films/walk.MP4"));
+        assert_eq!(saved("C:/Films/walk.mp4", ".mp4"), p("C:/Films/walk.mp4"));
+        // a name typed without it gets it; one with another ending or its own dots keeps them
+        assert_eq!(saved("C:/Films/walk", "mp4"), p("C:/Films/walk.mp4"));
+        assert_eq!(saved("C:/Films/walk.mov", "mp4"), p("C:/Films/walk.mov.mp4"));
+        assert_eq!(saved("C:/Films/Take 1.5", "gif"), p("C:/Films/Take 1.5.gif"));
+        assert_eq!(saved("C:/Films/walk.", "mp4"), p("C:/Films/walk.mp4"));
+        assert_eq!(saved("/home/a/frames", "zip"), p("/home/a/frames.zip"));
+        // no ending to give: as it came
+        assert_eq!(saved("C:/Films/walk", ""), p("C:/Films/walk"));
+        // and what the export copies there is written whole under the name with its ending
+        let from = dir.join(format!("tooncraft-save-type-{}.mp4", std::process::id()));
+        std::fs::write(&from, b"movie").unwrap();
+        let typed = dir.join(format!("tooncraft-save-typed-{}", std::process::id()));
+        let to = export_save_path(&typed, &export_save_type("Walk.mp4").unwrap().ending);
+        assert_eq!(to.extension().unwrap(), "mp4");
+        crate::copy_whole(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"movie");
+        assert!(!typed.exists());
+        let _ = std::fs::remove_file(&from);
+        let _ = std::fs::remove_file(&to);
+    }
 
     #[test]
     fn an_unsaved_picture_or_movie_can_go_to_the_gallery_the_rest_to_a_folder() {

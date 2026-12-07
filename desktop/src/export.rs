@@ -162,8 +162,19 @@ fn save(made: &ExportResult) -> Result<bool, String> {
     } else {
         (made.path.clone(), made.file_name.clone())
     };
-    let Some(to) = rfd::FileDialog::new().set_title("Save Export").set_file_name(&name).save_file() else {
+    // the dialog offers the export's own type (its ending added to a name typed without it), and
+    // the path it gives always ends so: the file saved is of its kind whatever was typed
+    let kind = tooncraft_core::export_save_type(&name);
+    let mut dialog = rfd::FileDialog::new().set_title("Save Export").set_file_name(&name);
+    if let Some(t) = &kind {
+        dialog = dialog.add_filter(&t.label, &[t.ending.as_str()]);
+    }
+    let Some(chosen) = dialog.save_file() else {
         return Ok(false);
+    };
+    let to = match &kind {
+        Some(t) => tooncraft_core::export_save_path(&chosen, &t.ending),
+        None => chosen,
     };
     tooncraft_core::copy_whole(Path::new(&from), &to).map_err(|e| {
         log::error!("saving the export to {}: {e}", to.display());

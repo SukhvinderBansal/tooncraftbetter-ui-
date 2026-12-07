@@ -160,9 +160,9 @@ pub use effects_api::{
 pub use export::{ExportError, ExportJobInfo, ExportJobKind, ExportProgress, ExportResult, ExportTab};
 pub use export_api::{
     ExportBox, ExportCard, ExportChoices, ExportControl, ExportItem, ExportLayout, ExportOverlay, ExportPage,
-    ExportPreviewFrame, ExportPreviewShown, ExportRowKind, ExportSizes, ExportTabInfo, SaveChoice, SaveTarget,
-    export_fits_gallery, export_gallery_folder, export_layout, export_overlay, export_save_choices, export_sizes,
-    export_tabs, zip_folder,
+    ExportPreviewFrame, ExportPreviewShown, ExportRowKind, ExportSizes, ExportTabInfo, SaveChoice, SaveFileType,
+    SaveTarget, export_fits_gallery, export_gallery_folder, export_layout, export_overlay, export_save_choices,
+    export_save_path, export_save_type, export_sizes, export_tabs, zip_folder,
 };
 pub use fonts_api::{
     FontImport, InterfaceFace, TypefaceLooks, TypefacePage, font_import_endings, font_import_types, interface_fallback,

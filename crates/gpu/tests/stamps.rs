@@ -13,8 +13,8 @@ use tooncraft_engine::brush::{BlendMode, BrushSettings, Sample, StrokeBuilder};
 use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::paint::{PaintMode, StampJob, StrokePaint, set_gpu_from, set_stamper};
 use tooncraft_engine::raster::Raster;
-use tooncraft_gpu::Gpu;
-use tooncraft_gpu::stamps::Stamps;
+use tooncraft_gpu::stamps::{STORAGE_BUFFERS, Stamps};
+use tooncraft_gpu::{DeviceWatch, Gpu, wgpu};
 
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
@@ -149,10 +149,86 @@ fn brushes() -> Vec<(&'static str, BrushSettings, f32)> {
     out
 }
 
+/// A device on `backends` taking at most `most` storage buffers in a shader stage (as an OpenGL ES
+/// device may), its errors counted, not panicked on: the device and the count.
+fn short_of_storage_buffers(backends: wgpu::Backends, most: u32) -> Option<(Gpu, Arc<std::sync::atomic::AtomicU64>)> {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = backends;
+    let instance = wgpu::Instance::new(desc);
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .map_err(|e| eprintln!("skipped: no {backends:?} device ({e})"))
+        .ok()?;
+    let mut required_limits = adapter.limits();
+    required_limits.max_storage_buffers_per_shader_stage = most;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits, ..Default::default() }))
+            .map_err(|e| eprintln!("skipped: {e}"))
+            .ok()?;
+    let watch = DeviceWatch::on(&device);
+    let errors = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counted = errors.clone();
+    device.on_uncaptured_error(Arc::new(move |e| {
+        eprintln!("GPU error: {e}");
+        counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }));
+    Some((Gpu { instance, adapter, device, queue, watch }, errors))
+}
+
 #[test]
 fn every_kind_of_stamp_the_gpu_lays_comes_out_within_a_level_of_the_processors() {
     let Some(gpu) = gpu() else { return };
     let stamps = Arc::new(Stamps::new(&gpu).expect("compute shaders"));
+    lays_within_a_level(&stamps);
+}
+
+/// A device that takes four storage buffers in a stage, as OpenGL ES ones do (the stamps once bound
+/// eight: the pipeline was refused, and every batch sent to it with it, each read back as nothing
+/// laid): the pipeline is made with no error and every kind of stamp comes out as on the processor.
+#[test]
+fn a_device_taking_four_storage_buffers_lays_every_kind_of_stamp() {
+    let Some((gpu, errors)) = short_of_storage_buffers(wgpu::Backends::all(), 4) else { return };
+    assert_eq!(STORAGE_BUFFERS, 4);
+    let stamps = Arc::new(Stamps::new(&gpu).expect("the stamps' pipeline within four storage buffers"));
+    lays_within_a_level(&stamps);
+    assert_eq!(errors.load(std::sync::atomic::Ordering::Relaxed), 0, "GPU errors");
+}
+
+/// A device taking fewer storage buffers than the stamps bind leaves them to the processor up front,
+/// with no pipeline made for it to refuse.
+#[test]
+fn a_device_taking_too_few_storage_buffers_leaves_the_stamps_to_the_processor() {
+    let Some((gpu, errors)) = short_of_storage_buffers(wgpu::Backends::all(), STORAGE_BUFFERS - 1) else { return };
+    let why = Stamps::new(&gpu).err().expect("no pipeline");
+    println!("STAMPS on a device taking {} storage buffers: {why}", STORAGE_BUFFERS - 1);
+    assert!(why.contains("storage buffers"), "{why}");
+    assert_eq!(errors.load(std::sync::atomic::Ordering::Relaxed), 0, "GPU errors");
+}
+
+/// Vulkan off (OpenGL ES alone, four storage buffers in a stage, as the canvas's fallback has them
+/// on a tablet): every kind of stamp lays as on the processor, with no GPU error. Skipped where there
+/// is no OpenGL (wgpu is built with it for Android and the Windows and Linux desktop app).
+#[test]
+fn with_vulkan_off_opengl_es_lays_every_kind_of_stamp() {
+    let Some((gl, errors)) = short_of_storage_buffers(wgpu::Backends::GL, 4) else { return };
+    assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
+    let stamps = match Stamps::new(&gl) {
+        Ok(s) => Arc::new(s),
+        Err(why) => {
+            // (an OpenGL without compute shaders: left to the processor)
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    lays_within_a_level(&stamps);
+    assert_eq!(errors.load(std::sync::atomic::Ordering::Relaxed), 0, "GPU errors on OpenGL ES");
+}
+
+/// Every brush of [`brushes`] stroked on the processor and with its batches laid by `stamps`: the
+/// two within a level.
+fn lays_within_a_level(stamps: &Arc<Stamps>) {
+    // (one test at a time: where batches are laid is the whole process's)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // every batch to the GPU, however small
     set_gpu_from(0);
     let laid = Arc::new(std::sync::atomic::AtomicUsize::new(0));

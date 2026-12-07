@@ -19,9 +19,10 @@ struct Look {
     // the shape picture's side
     picture_side: u32,
     tiles: u32,
+    // where the cells' bytes start in `batch`, and the grain's in `pictures` (words)
+    cells_at: u32,
+    grain_at: u32,
     _a: u32,
-    _b: u32,
-    _c: u32,
 }
 
 // a stamp's 24 words (see the engine's `paint::STAMP_WORDS`)
@@ -55,16 +56,14 @@ struct Stamp {
 
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var<storage, read> stamps: array<Stamp>;
-// per tile: its top left pixel
-@group(0) @binding(2) var<storage, read> origins: array<vec2<i32>>;
-// per tile: where its stamps start in `order` and how many
-@group(0) @binding(3) var<storage, read> lists: array<vec2<u32>>;
-@group(0) @binding(4) var<storage, read> order: array<u32>;
-@group(0) @binding(5) var<storage, read_write> masks: array<f32>;
-// bytes, four to a word: the shape's picture, the grain's, the cells' bordered squares
-@group(0) @binding(6) var<storage, read> picture: array<u32>;
-@group(0) @binding(7) var<storage, read> grain: array<u32>;
-@group(0) @binding(8) var<storage, read> cells: array<u32>;
+// four storage buffers in all, the most some devices take in a stage: the batch's words are per
+// tile its top left pixel (two words, from 0), per tile where its stamps start in the order and how
+// many (two words, from twice the tiles), the order (from four times the tiles), then the cells'
+// bordered squares, bytes four to a word (from `look.cells_at`)
+@group(0) @binding(2) var<storage, read> batch: array<u32>;
+@group(0) @binding(3) var<storage, read_write> masks: array<f32>;
+// bytes, four to a word: the shape's picture, then the grain's (from `look.grain_at`)
+@group(0) @binding(4) var<storage, read> pictures: array<u32>;
 
 const TILE: u32 = 64u;
 
@@ -73,15 +72,15 @@ fn byte_of(word: u32, i: u32) -> f32 {
 }
 
 fn picture_at(i: u32) -> f32 {
-    return byte_of(picture[i >> 2u], i);
+    return byte_of(pictures[i >> 2u], i);
 }
 
 fn grain_at_byte(i: u32) -> f32 {
-    return byte_of(grain[i >> 2u], i);
+    return byte_of(pictures[look.grain_at + (i >> 2u)], i);
 }
 
 fn cell_at(i: u32) -> f32 {
-    return byte_of(cells[i >> 2u], i);
+    return byte_of(batch[look.cells_at + (i >> 2u)], i);
 }
 
 // a round stamp's coverage `dist` from its middle, its edge at `radius` (no fall-off)
@@ -275,16 +274,16 @@ fn lay(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) lo
     }
     let row = group.y;
     let col = local.x;
-    let origin = origins[tile];
-    let x = origin.x + i32(col);
-    let y = origin.y + i32(row);
+    let x = bitcast<i32>(batch[2u * tile]) + i32(col);
+    let y = bitcast<i32>(batch[2u * tile + 1u]) + i32(row);
     let px = f32(x) + 0.5;
     let py = f32(y) + 0.5;
     let at = tile * TILE * TILE + row * TILE + col;
     var m = masks[at];
-    let list = lists[tile];
-    for (var k = 0u; k < list.y; k = k + 1u) {
-        let s = stamps[order[list.x + k]];
+    let first = 4u * look.tiles + batch[2u * look.tiles + 2u * tile];
+    let count = batch[2u * look.tiles + 2u * tile + 1u];
+    for (var k = 0u; k < count; k = k + 1u) {
+        let s = stamps[batch[first + k]];
         if (x < s.x0 || x >= s.x1 || y < s.y0 || y >= s.y1) {
             continue;
         }

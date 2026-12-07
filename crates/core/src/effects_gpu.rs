@@ -48,13 +48,16 @@ pub fn blur_effects_off() {
 static STAMPS_TOLD: AtomicBool = AtomicBool::new(false);
 
 /// Large batches of brush stamps are laid on `gpu` from now on (see
-/// `tooncraft_engine::paint::GPU_FROM`; on the processor when it has no compute shaders, and for
-/// any batch it can't lay): big brushes keep up with the pen.
+/// `tooncraft_engine::paint::GPU_FROM`; on the processor when it has no compute shaders or takes
+/// too few storage buffers, and for any batch it can't lay): big brushes keep up with the pen.
 pub fn stamps_on(gpu: &Gpu) {
-    let Some(stamps) = Stamps::new(gpu) else {
-        set_stamper(None);
-        log::info!("brush stamps on the processor (the GPU has no compute shaders)");
-        return;
+    let stamps = match Stamps::new(gpu) {
+        Ok(s) => s,
+        Err(why) => {
+            set_stamper(None);
+            log::info!("brush stamps on the processor ({why})");
+            return;
+        }
     };
     let stamps = Arc::new(stamps);
     set_stamper(Some(Arc::new(move |job: &mut StampJob| match stamps.run(job) {

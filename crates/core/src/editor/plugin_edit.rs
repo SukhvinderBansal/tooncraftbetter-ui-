@@ -2,6 +2,7 @@
 //! changes is one undo step, layers and rows are found by their ids, and pixels move in whole
 //! rectangles of a drawing layer's own picture.
 
+use tooncraft_engine::effects::Effect;
 use tooncraft_engine::geom::IRect;
 use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id};
 use tooncraft_engine::selection::{Selection, Shape};
@@ -18,19 +19,85 @@ impl Editor {
         self.end_stroke();
         self.drop_lift();
         self.merging = None;
-        self.plugin_step = Some((self.snapshot(), 0));
+        self.plugin_step = Some((self.snapshot(), 0, false));
     }
 
     /// The plugin's message ended: what it changed, if anything, is one step (named for the plugin
     /// `_id` in the log).
     pub(crate) fn end_plugin_step(&mut self, id: &str) {
-        let Some((before, taken)) = self.plugin_step.take() else { return };
+        let Some((before, taken, joins)) = self.plugin_step.take() else { return };
         // pixels written in place take no step of their own: what changed decides
         if taken > 0 || before.project != self.project {
+            // joined to the step before it, which undo then takes back with it
+            if joins && self.can_undo() && !self.can_redo() {
+                crate::applog::trail("plugin", &format!("a plugin's change joined the last step: {id}"));
+                self.merging = None;
+                self.changed();
+                return;
+            }
             crate::applog::trail("plugin", &format!("a plugin changed the project: {id}"));
             self.record_step(Step::Plugin, before);
             self.changed();
         }
+    }
+
+    /// What the plugin's message changes joins the last undo step rather than making one of its
+    /// own (`document.join_step`): undo then takes both back at once. Only right after a step of
+    /// the person's (nothing to redo), so it never joins one undone: whether it joins.
+    pub(crate) fn join_plugin_step(&mut self) -> bool {
+        let joins = self.can_undo() && !self.can_redo();
+        if let Some((_, _, j)) = &mut self.plugin_step {
+            *j = joins;
+            return joins;
+        }
+        false
+    }
+
+    /// The effects of row or drawing layer `id` of the open clip, and the frame their keys count
+    /// from (a drawing layer's drawing's first, a row's the clip's).
+    pub(crate) fn plugin_effects(&self, id: Id) -> Option<(&[Effect], u32)> {
+        if let Some((r, d, l)) = self.find_drawing_layer(id) {
+            let drawing = self.clip()?.layers.get(r)?.drawings.get(d)?;
+            return Some((&drawing.layers.get(l)?.effects, drawing.start));
+        }
+        let row = self.clip()?.layers.get(self.row_index(id)?)?;
+        Some((&row.effects, 1))
+    }
+
+    /// Changes the effects of row or drawing layer `id` by `f`, as a step: whether it changed.
+    pub(crate) fn plugin_edit_effects(&mut self, id: Id, f: impl FnOnce(&mut Vec<Effect>) -> bool) -> bool {
+        if self.find_drawing_layer(id).is_some() {
+            return self.plugin_edit_layer(id, |l| f(&mut l.effects));
+        }
+        self.plugin_edit_row(id, |r| f(&mut r.effects))
+    }
+
+    /// Plugin `plugin`'s keys kept in the project.
+    pub(crate) fn plugin_data(&self, plugin: &str) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.project.plugin_data.get(plugin)
+    }
+
+    /// Plugin `plugin`'s key `key` set to `value` (none: deleted), as a step: whether it changed.
+    pub(crate) fn set_plugin_data(&mut self, plugin: &str, key: &str, value: Option<serde_json::Value>) -> bool {
+        let now = self.project.plugin_data.get(plugin).and_then(|m| m.get(key));
+        if now == value.as_ref() {
+            return false;
+        }
+        self.step(Step::Plugin, |e| {
+            let kept = e.project.plugin_data.entry(plugin.to_owned()).or_default();
+            match value {
+                Some(v) => {
+                    kept.insert(key.to_owned(), v);
+                }
+                None => {
+                    kept.remove(key);
+                }
+            }
+            if kept.is_empty() {
+                e.project.plugin_data.remove(plugin);
+            }
+            true
+        })
     }
 
     /// A short notice over the canvas, from a plugin (`ui.notice`).

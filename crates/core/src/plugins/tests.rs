@@ -1394,3 +1394,177 @@ fn manifest_versioned(manifest: &Value, version: &str) -> Value {
     m["version"] = json!(version);
     m
 }
+
+/// A bone (resting straight across, 20 pixels long) and a mesh of four points put on the current
+/// drawing layer of a new drawing: the layer's id, the rig's and the mesh's.
+pub(crate) fn rigged(session: &Session, state: &mut host::HostState) -> (u64, u64, u64) {
+    use tooncraft_engine::bones::{Bone, Bones, NONE};
+    use tooncraft_engine::effects::mesh::Mesh;
+    use tooncraft_engine::effects::{Effect, EffectKind};
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::keyframes::Keyframes;
+    session.add_drawing();
+    let layers = api::call(state, "layers.list", Value::Null).unwrap();
+    let layer = layers.as_array().unwrap().iter().find(|l| l["current"] == true).unwrap()["id"].as_u64().unwrap();
+    let mut bone = Bone::new("B1", NONE, Vec2::new(10.0, 10.0));
+    bone.length = 20.0;
+    let rig = Effect {
+        id: 9001,
+        name: "Bones".into(),
+        visible: true,
+        kind: EffectKind::Bones(Bones { bones: vec![bone], ..Bones::default() }),
+        keyframes: Keyframes::default(),
+    };
+    let points = [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0), (40.0, 40.0)].map(|(x, y)| Vec2::new(x, y)).to_vec();
+    let mesh = Effect {
+        id: 9002,
+        name: "Mesh".into(),
+        visible: true,
+        kind: EffectKind::Mesh(Mesh { points, indices: vec![0, 1, 2, 1, 3, 2], ..Mesh::default() }),
+        keyframes: Keyframes::default(),
+    };
+    assert!(session.shared.state.lock().editor.plugin_edit_effects(layer, |list| {
+        list.extend([rig, mesh]);
+        true
+    }));
+    (layer, 9001, 9002)
+}
+
+#[test]
+fn a_plugin_reads_and_keys_effects_and_bones_and_keeps_its_own_data_in_the_project_as_one_undo_step() {
+    use tooncraft_engine::easing::Easing;
+    use tooncraft_engine::effects::EffectKind;
+    use tooncraft_engine::keyframes::{FLOAT, KeyValue, Keyframes};
+    let (plugins, session, dir) = running("effects", "jane.rig", &module(START_AND_MESSAGE));
+    let host = plugins.host("jane.rig").unwrap();
+    let mut state = host::HostState::bare(Arc::clone(&host));
+    let (layer, rig, mesh) = rigged(&session, &mut state);
+    // listed with their settings as the file keeps them
+    let list = api::call(&mut state, "effects.list", json!({ "layer": layer })).unwrap();
+    let kinds: Vec<&str> = list.as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["bones", "mesh"]);
+    assert_eq!(list[1]["settings"]["cp"].as_array().unwrap().len(), 4);
+    assert_eq!(list[1]["settings"]["i"], json!([0, 1, 2, 1, 3, 2]));
+    let start = list[1]["start"].as_i64().unwrap();
+    // at rest, the bone isn't turned
+    let bones = api::call(&mut state, "bones.list", json!({ "layer": layer })).unwrap();
+    assert_eq!(bones["effect"], json!(rig));
+    assert!(bones["bones"][0]["turn"].as_f64().unwrap().abs() < 1e-5, "{bones}");
+    let steps = session.shared.state.lock().editor.undo_steps();
+    // keyed, set and kept in one message: one step
+    let here = session.shared.state.lock().editor.frame();
+    let local = i64::from(here) - start;
+    let keyed = api::call(
+        &mut state,
+        "effects.key",
+        json!({ "layer": layer, "effect": rig, "channel": "brot,0", "frame": local, "value": 1.0 }),
+    );
+    assert_eq!(keyed.unwrap()["done"], true);
+    let bones = api::call(&mut state, "bones.list", json!({ "layer": layer })).unwrap();
+    assert!((bones["bones"][0]["turn"].as_f64().unwrap() - 1.0).abs() < 1e-5, "{bones}");
+    assert!((bones["bones"][0]["rotation"].as_f64().unwrap() - 1.0).abs() < 1e-5, "{bones}");
+    let mut keys = Keyframes::default();
+    keys.channel_mut("cx,3", FLOAT).unwrap().set(local, KeyValue::Float(50.0), &Easing::default());
+    let set = api::call(
+        &mut state,
+        "effects.set",
+        json!({ "layer": layer, "effect": mesh, "keys": keys.json(), "settings": { "cp": [[0, 0], [40, 0], [0, 40], [44, 40]] } }),
+    );
+    assert_eq!(set.unwrap()["done"], true);
+    let poses = json!([{ "name": "Up", "turn": 1.0 }]);
+    assert_eq!(
+        api::call(&mut state, "document.set_data", json!({ "key": "poses", "value": poses })).unwrap()["done"],
+        true
+    );
+    assert_eq!(api::call(&mut state, "document.data", json!({ "key": "poses" })).unwrap()["value"], poses);
+    assert_eq!(api::call(&mut state, "document.data_keys", Value::Null).unwrap(), json!(["poses"]));
+    state.end_step();
+    let mesh_now = |s: &Session| {
+        let st = s.shared.state.lock();
+        let (list, _) = st.editor.plugin_effects(layer).unwrap();
+        let e = list.iter().find(|e| e.id == mesh).unwrap();
+        let EffectKind::Mesh(m) = &e.kind else { panic!("not a mesh") };
+        (m.points[3].x, e.keyframes.float_at("cx,3", local))
+    };
+    assert_eq!(mesh_now(&session), (44.0, Some(50.0)));
+    assert_eq!(session.shared.state.lock().editor.undo_steps(), steps + 1);
+    // bad arguments and missing things are told apart
+    let bad = api::call(&mut state, "effects.set", json!({ "layer": layer, "effect": mesh, "keys": 4 }));
+    assert_eq!(bad.unwrap_err().code, "bad_arguments");
+    let missing = api::call(&mut state, "effects.list", json!({ "layer": 77_777 }));
+    assert_eq!(missing.unwrap_err().code, "not_found");
+    // one undo takes it all back, what it kept too
+    assert!(session.undo());
+    assert_eq!(mesh_now(&session), (40.0, None));
+    assert_eq!(api::call(&mut state, "document.data", json!({ "key": "poses" })).unwrap()["value"], Value::Null);
+    let bones = api::call(&mut state, "bones.list", json!({ "layer": layer })).unwrap();
+    assert!(bones["bones"][0]["turn"].as_f64().unwrap().abs() < 1e-5, "{bones}");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_change_that_follows_the_persons_joins_their_step_but_never_one_undone() {
+    let (plugins, session, dir) = running("join", "jane.join", &module(START_AND_MESSAGE));
+    let host = plugins.host("jane.join").unwrap();
+    let mut state = host::HostState::bare(Arc::clone(&host));
+    let (layer, rig, _) = rigged(&session, &mut state);
+    let steps = session.shared.state.lock().editor.undo_steps();
+    // the person's step, then the plugin's change joined to it
+    session.shared.state.lock().editor.plugin_edit_effects(layer, |list| {
+        list.iter_mut().find(|e| e.id == rig).unwrap().name = "Arm".into();
+        true
+    });
+    assert_eq!(session.shared.state.lock().editor.undo_steps(), steps + 1);
+    assert_eq!(api::call(&mut state, "document.join_step", Value::Null).unwrap()["joins"], true);
+    api::call(&mut state, "document.set_data", json!({ "key": "baked", "value": "Arm" })).unwrap();
+    state.end_step();
+    assert_eq!(session.shared.state.lock().editor.undo_steps(), steps + 1);
+    let kept = |state: &mut host::HostState| {
+        api::call(state, "document.data", json!({ "key": "baked" })).unwrap()["value"].clone()
+    };
+    assert_eq!(kept(&mut state), json!("Arm"));
+    // undone together
+    assert!(session.undo());
+    assert_eq!(kept(&mut state), Value::Null);
+    let names = api::call(&mut state, "effects.list", json!({ "layer": layer })).unwrap();
+    assert_eq!(names[0]["name"], "Bones");
+    // right after an undo it makes a step of its own, so redo isn't lost into it unseen
+    assert_eq!(api::call(&mut state, "document.join_step", Value::Null).unwrap()["joins"], false);
+    api::call(&mut state, "document.set_data", json!({ "key": "baked", "value": "again" })).unwrap();
+    state.end_step();
+    assert_eq!(session.shared.state.lock().editor.undo_steps(), steps + 1);
+    assert!(session.undo());
+    assert_eq!(kept(&mut state), Value::Null);
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_listening_for_layer_changes_is_told_when_keys_or_effects_change() {
+    let start = [Do::Call("events.subscribe", json!({ "events": ["layer.change"] }))];
+    let (plugins, session, dir) = running("keyevents", "jane.keys", &scripted(&start, &[]));
+    // listening before anything changes
+    assert!(wait_for(Duration::from_secs(5), || plugins.plugins()[0]
+        .adds
+        .iter()
+        .any(|a| a.starts_with("listens for"))));
+    let host = plugins.host("jane.keys").unwrap();
+    let mut state = host::HostState::bare(Arc::clone(&host));
+    let (layer, rig, _) = rigged(&session, &mut state);
+    session.timeline();
+    assert!(wait_for(Duration::from_secs(5), || last_message(&plugins, "jane.keys").is_some()));
+    let told = host.handled.load(std::sync::atomic::Ordering::Relaxed);
+    // a bone's key changed by the person (not a layer added or a stroke): told
+    session.shared.state.lock().editor.plugin_edit_effects(layer, |list| {
+        let e = list.iter_mut().find(|e| e.id == rig).unwrap();
+        let c = e.keyframes.channel_mut("brot,0", tooncraft_engine::keyframes::FLOAT).unwrap();
+        c.set(0, tooncraft_engine::keyframes::KeyValue::Float(0.5), &Default::default());
+        true
+    });
+    session.timeline();
+    assert!(wait_for(Duration::from_secs(5), || host.handled.load(std::sync::atomic::Ordering::Relaxed) > told));
+    assert_eq!(last_message(&plugins, "jane.keys").unwrap()["event"], "layer.change");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}

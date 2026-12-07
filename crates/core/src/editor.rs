@@ -1022,7 +1022,7 @@ pub struct Editor {
     pictures_current: Option<(frame_work::Kept, u64, frame_work::Place)>,
     /// A plugin's message under way: how things were before its first change, and how many steps
     /// it has taken since (they make one step as it ends; see `plugin_edit`).
-    plugin_step: Option<(Snapshot, u32)>,
+    plugin_step: Option<(Snapshot, u32, bool)>,
     /// Strokes kept as steps, counted (for the plugins' `stroke.end`).
     strokes_kept: u64,
     /// The area round the canvas as a plugin colours it (none: the theme's).
@@ -1411,7 +1411,7 @@ impl Editor {
             self.strokes_kept += 1;
         }
         // a plugin's message makes one step of all it does (kept as it ends)
-        if let Some((_, taken)) = &mut self.plugin_step {
+        if let Some((_, taken, _)) = &mut self.plugin_step {
             *taken += 1;
             self.shape_edit = None;
             return;

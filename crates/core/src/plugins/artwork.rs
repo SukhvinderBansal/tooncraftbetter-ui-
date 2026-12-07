@@ -21,6 +21,8 @@ use super::engines::{BRUSH_KEY, Binding};
 use super::host::HostShared;
 use crate::keys::KeyCombo;
 
+mod rig;
+
 /// The longest a plugin's change waits for a stroke being drawn to end, before it goes ahead.
 const MOST_PEN_WAIT: Duration = Duration::from_secs(120);
 
@@ -55,6 +57,14 @@ pub(crate) const METHODS: &[&str] = &[
     "brush.set_data",
     "view.get",
     "view.set",
+    "effects.list",
+    "effects.set",
+    "effects.key",
+    "bones.list",
+    "document.data",
+    "document.set_data",
+    "document.data_keys",
+    "document.join_step",
 ];
 
 /// ToonCraft's side: the session plugins work on.
@@ -198,6 +208,16 @@ impl ArtworkAccess for ToonApp {
         let state = &mut Call { app: self, by, step };
         match method {
             "document.info" => document_info(state),
+            "effects.list" => rig::effects_list(state, args),
+            "effects.set" => rig::effects_set(state, args),
+            "effects.key" => rig::effects_key(state, args),
+            "bones.list" => rig::bones_list(state, args),
+            "document.data" | "document.data_keys" => rig::data(state, method, args),
+            "document.set_data" => rig::set_data(state, args),
+            "document.join_step" => {
+                let joins = state.change(|st| st.editor.join_plugin_step()).ok_or_else(ApiError::no_document)?;
+                Ok(json!({ "joins": joins }))
+            }
             "rows.list" => rows_list(state),
             "rows.add" => rows_add(state, args),
             "rows.select" => with_row(state, args, |e, i, _| {

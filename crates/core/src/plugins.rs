@@ -887,7 +887,8 @@ impl Plugins {
             if now.layers > before.layers {
                 tell.push((PluginEvent::LayerAdd, json!({})));
             }
-            if now.revision != before.revision && (now.layers != before.layers || now.strokes != before.strokes) {
+            // rows, layers or their settings (keys and effects among them) changed, also by undo
+            if now.revision != before.revision {
                 tell.push((PluginEvent::LayerChange, json!({ "revision": now.revision })));
             }
         }

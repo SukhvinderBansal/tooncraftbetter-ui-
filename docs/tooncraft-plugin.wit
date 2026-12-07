@@ -106,6 +106,18 @@ interface document {
     /// `files.copy` names a place), else answered in base64: what it held as it was written (its
     /// revision) and the file's extension. `busy` while it is being saved.
     %export: func(document: option<string>, format: option<string>, to: option<string>) -> result<string, error>;
+
+    /// What the plugin keeps in the project open (any JSON value; 1 MiB in all), saved in its file
+    /// and undone with it; none for a key it hasn't set. An id kept as `{ "$id": id }` names the
+    /// same row, drawing, layer or effect once the project is reopened (null once it names none).
+    data: func(key: string) -> result<option<string>, error>;
+    /// Kept (none: taken out), as part of the message's undo step.
+    set-data: func(key: string, value: option<string>) -> result<bool, error>;
+    data-keys: func() -> result<list<string>, error>;
+    /// What this message changes joins the last undo step, so undo takes both back at once (for a
+    /// change that follows from the person's, told by an event); false, and a step of its own,
+    /// when the last thing done was an undo.
+    join-step: func() -> result<bool, error>;
 }
 
 /// The projects screen's projects: each by the project's own id (its file keeps it through renames
@@ -280,10 +292,36 @@ interface settings {
     get: func() -> result<string, error>;
 }
 
+/// The effects of a drawing layer or a row, first to last. Each: `id`, `name`, `kind` (gaussian-blur,
+/// drop-shadow, pixelate, chroma-key, adjustments, sharpness, halftone, turbulent-displace, noise,
+/// stroke, spin, parallax, orient, bones, warp, mesh, perspective, other: in snake_case), `visible`,
+/// `settings` and `keys` as the project file keeps them, and `start`: the frame its keys count from.
+interface effects {
+    use types.{error, id};
+
+    /// With a frame (from 1), each also has `values`: the number each keyed channel holds there.
+    %list: func(layer: id, frame: option<s64>) -> result<string, error>;
+    /// `settings` over the ones it has (a key set to null taken out), `keys` in place of its keys.
+    set: func(layer: id, effect: id, settings: option<string>, keys: option<string>, visible: option<bool>, name: option<string>) -> result<bool, error>;
+    /// A number keyed on `channel` at `frame` (as its keys count them), or taken out with no value.
+    key: func(layer: id, effect: id, channel: string, frame: s64, value: option<f64>) -> result<bool, error>;
+}
+
+/// The bones on a drawing layer or a row, posed at a frame (the current one if none) after their
+/// keys, limits and IK: `effect`, `frame` (as its keys count them), `start`, and `bones`, each
+/// `index`, `name`, `parent`, `rest` and `rotation` (radians from the parent's), `turn` (from rest,
+/// within a half turn either way), `world` (on the canvas), `length`, `head`, `tail`.
+interface bones {
+    use types.{error, id};
+
+    %list: func(layer: id, frame: option<s64>) -> result<string, error>;
+}
+
 interface events {
     use types.{error};
 
-    /// stroke.end, layer.add, layer.change, document.open, document.save, colour.change,
+    /// stroke.end, layer.add, layer.change (rows, layers or their settings, keys and effects among
+    /// them), document.open, document.save, colour.change,
     /// tool.change, frame.change, export.done, gallery.open, document.close.
     subscribe: func(events: list<string>) -> result<_, error>;
     unsubscribe: func(events: list<string>) -> result<_, error>;
@@ -424,6 +462,8 @@ world plugin {
     import rows;
     import drawings;
     import layers;
+    import effects;
+    import bones;
     import pixels;
     import selection;
     import masks;

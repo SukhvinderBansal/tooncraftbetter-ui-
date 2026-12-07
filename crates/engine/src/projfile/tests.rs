@@ -4140,3 +4140,72 @@ fn pixels_past_the_canvas_are_saved_and_read_back_whole() {
     let r = &again.project.scenes[0].layers[1].drawings[0].layers[1].pixels;
     assert_eq!((r.content_bounds(), r.read_rect_any(want)), (want, pixels));
 }
+
+#[test]
+fn what_plugins_keep_in_a_project_is_written_once_there_is_some_and_read_back() {
+    let (mut p, state) = sample();
+    // nothing kept: no row
+    let bytes = write(&p, &state, NOW).unwrap();
+    let db = tables(&unpack(&bytes).1["data"]);
+    assert!(!db["meta_d"].iter().any(|r| r[0] == Cell::Text("pD".into())));
+    let first = read(&bytes).unwrap();
+    assert!(first.project.plugin_data.is_empty());
+    // kept: written as a new file and over one read, and read back whole
+    let mut kept = serde_json::Map::new();
+    kept.insert("poses".into(), json!([{ "angle": 1.5, "name": "Up" }]));
+    p.plugin_data.insert("jane.rig".into(), kept.clone());
+    let fresh = read(&write(&p, &state, NOW).unwrap()).unwrap();
+    assert_eq!(fresh.project.plugin_data.get("jane.rig"), Some(&kept));
+    let mut over = first.project;
+    over.plugin_data.insert("jane.rig".into(), kept.clone());
+    let bytes = write(&over, &first.state, NOW).unwrap();
+    let mut back = read(&bytes).unwrap();
+    assert_eq!(back.project.plugin_data, over.plugin_data);
+    // changed and written again: one row, the new value; emptied: none
+    back.project.plugin_data.get_mut("jane.rig").unwrap().insert("on".into(), json!(true));
+    let bytes = write(&back.project, &back.state, NOW).unwrap();
+    let db = tables(&unpack(&bytes).1["data"]);
+    assert_eq!(db["meta_d"].iter().filter(|r| r[0] == Cell::Text("pD".into())).count(), 1);
+    let mut again = read(&bytes).unwrap();
+    assert_eq!(again.project.plugin_data["jane.rig"]["on"], json!(true));
+    again.project.plugin_data.clear();
+    let bytes = write(&again.project, &again.state, NOW).unwrap();
+    let db = tables(&unpack(&bytes).1["data"]);
+    assert!(!db["meta_d"].iter().any(|r| r[0] == Cell::Text("pD".into())));
+}
+
+#[test]
+fn ids_marked_in_what_plugins_keep_name_the_same_objects_once_the_project_is_reopened() {
+    let (mut p, state) = sample();
+    // ids the reopened project gives its objects afresh: not those these had
+    for _ in 0..50 {
+        p.new_id();
+    }
+    let (row, layer) = (p.scenes[0].layers[1].id, p.scenes[0].layers[1].drawings[0].layers[0].id);
+    let mut kept = serde_json::Map::new();
+    kept.insert(
+        "rig".into(),
+        json!({ "row": { "$id": row }, "list": [{ "$id": layer }, { "$id": 987_654 }], "plain": 7, "$id": 3 }),
+    );
+    p.plugin_data.insert("jane.rig".into(), kept);
+    let bytes = write(&p, &state, NOW).unwrap();
+    // the file names them by their UUIDs
+    let db = tables(&unpack(&bytes).1["data"]);
+    let row_d = db["meta_d"].iter().find(|r| r[0] == Cell::Text("pD".into())).unwrap();
+    let Cell::Blob(blob) = &row_d[1] else { panic!("{row_d:?}") };
+    let text = String::from_utf8_lossy(blob);
+    assert!(text.contains(&p.file.uuid(super::ids::Kind::Object, layer)), "{text}");
+    // read back as the reopened objects' ids; one naming nothing, null; the rest as it was
+    let back = read(&bytes).unwrap().project;
+    let rig = &back.plugin_data["jane.rig"]["rig"];
+    let (row2, layer2) = (back.scenes[0].layers[1].id, back.scenes[0].layers[1].drawings[0].layers[0].id);
+    assert_eq!(rig["row"], json!({ "$id": row2 }));
+    assert_eq!(rig["list"], json!([{ "$id": layer2 }, { "$id": null }]));
+    assert_eq!((&rig["plain"], &rig["$id"]), (&json!(7), &json!(3)));
+    // and the same once more, written from the reopened project
+    let again = read(&write(&back, &state, NOW).unwrap()).unwrap().project;
+    assert_eq!(
+        again.plugin_data["jane.rig"]["rig"]["list"][0],
+        json!({ "$id": again.scenes[0].layers[1].drawings[0].layers[0].id })
+    );
+}

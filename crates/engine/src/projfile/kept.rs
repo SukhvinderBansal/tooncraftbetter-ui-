@@ -404,6 +404,8 @@ pub enum MetaD {
     /// The drawing guides and ruler (`gS`): the row as read and the guides it read as (written
     /// back as it was while they are unchanged).
     Guides(Vec<Cell>, Option<Box<crate::guides::Guides>>),
+    /// What plugins keep in the project (`pD`), written from the project's.
+    PluginData,
     /// Any other, as it was, in our columns' order.
     Raw(Vec<Cell>),
 }

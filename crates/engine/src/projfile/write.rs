@@ -3019,6 +3019,7 @@ impl<'a> Writer<'a> {
                 ]
                 .into_iter()
                 .chain(p.guides.as_ref().map(|g| vec![text("gS"), blob(&g.json())]))
+                .chain(super::read::plugin_data_json(p).map(|d| vec![text("pD"), blob(&d)]))
                 .collect(),
             ),
             NewTable::new(
@@ -3112,6 +3113,7 @@ impl<'a> Writer<'a> {
         let edit = self.edit_state(pk, &view, scenes);
         let mut meta_d = Vec::new();
         let (mut has_record, mut has_edit, mut has_others, mut has_guides) = (false, false, false, false);
+        let mut has_plugin_data = false;
         for entry in &pk.meta_d {
             match entry {
                 MetaD::Record => {
@@ -3127,6 +3129,12 @@ impl<'a> Writer<'a> {
                         has_guides = true;
                         let unchanged = read.as_deref() == Some(g);
                         meta_d.push(if unchanged { cells.clone() } else { vec![text("gS"), blob(&g.json())] });
+                    }
+                }
+                MetaD::PluginData => {
+                    if let Some(d) = super::read::plugin_data_json(p).filter(|_| !has_plugin_data) {
+                        has_plugin_data = true;
+                        meta_d.push(vec![text("pD"), blob(&d)]);
                     }
                 }
                 MetaD::Raw(cells) => {
@@ -3146,6 +3154,9 @@ impl<'a> Writer<'a> {
         }
         if let Some(g) = p.guides.as_ref().filter(|_| !has_guides) {
             meta_d.push(vec![text("gS"), blob(&g.json())]);
+        }
+        if let Some(d) = super::read::plugin_data_json(p).filter(|_| !has_plugin_data) {
+            meta_d.push(vec![text("pD"), blob(&d)]);
         }
         let mut meta_i = pk.meta_i.clone();
         for (key, value) in [("v", 1), ("sv", 2)] {

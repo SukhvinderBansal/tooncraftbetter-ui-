@@ -100,6 +100,8 @@ struct Head {
     edit: Option<Value>,
     /// The drawing guides' record (`gS`).
     guides: Option<Value>,
+    /// What plugins keep in the project (`pD`).
+    plugin_data: Option<Value>,
     /// The rest of the project's own parts.
     kept: ProjectKept,
 }
@@ -193,6 +195,7 @@ fn head_fields(record: &Value) -> Head {
         folders: Vec::new(),
         edit: None,
         guides: None,
+        plugin_data: None,
         kept: ProjectKept::default(),
     }
 }
@@ -208,7 +211,7 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
     if version > DATABASE_VERSION {
         return Err(Error::Unsupported(format!("project database version {version}")));
     }
-    let (mut record, mut edit, mut guides, mut meta_d) = (None, None, None, Vec::new());
+    let (mut record, mut edit, mut guides, mut plugin_data, mut meta_d) = (None, None, None, None, Vec::new());
     for row in table_rows(&db, "meta_d", &kept::META_D) {
         let key = text_of(&row, 0).map(str::to_owned);
         match key.as_deref() {
@@ -233,6 +236,13 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
                 }
                 None => meta_d.push(MetaD::Raw(row)),
             },
+            Some("pD") if plugin_data.is_none() => match json_of(&row, 1) {
+                Some(v) => {
+                    plugin_data = Some(v);
+                    meta_d.push(MetaD::PluginData);
+                }
+                None => meta_d.push(MetaD::Raw(row)),
+            },
             _ => meta_d.push(MetaD::Raw(row)),
         }
     }
@@ -254,6 +264,7 @@ fn head_from_database(bytes: &[u8]) -> Result<Head, Error> {
     head.folders = table_rows(&db, "folders", &kept::FOLDERS);
     head.edit = edit;
     head.guides = guides;
+    head.plugin_data = plugin_data;
     head.kept = ProjectKept {
         meta_i,
         meta_d,
@@ -2851,6 +2862,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     state.minutes_open = head.minutes_open;
     let mut project = r.project;
     project.guides = head.guides.as_ref().and_then(|g| Guides::read(g, (project.width, project.height)));
+    project.plugin_data = read_plugin_data(head.plugin_data.as_ref(), &r.uuids);
     project.file = FileIds::read(head.id, head.created, r.uuids);
     let mut pk = head.kept;
     // the guides' row is written back as it was while they stay as read
@@ -2873,4 +2885,63 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     project.file = project.file.with_kept(kept);
     project.show_every_symbol();
     Ok(Opened { project, state, skipped: r.skipped.into_iter().collect() })
+}
+
+/// What marks an id in what a plugin keeps: `{ "$id": id }` in the project, `{ "$id": "UUID" }` in
+/// its file, so it names the same object (row, drawing, layer, effect) once the project is reopened
+/// and its objects have new ids; null once it names none.
+pub const ID_MARK: &str = "$id";
+
+/// Each id marked in `v` (an object holding [`ID_MARK`] alone) changed by `to`.
+fn marked_ids(v: &mut Value, to: &dyn Fn(&Value) -> Value) {
+    match v {
+        Value::Object(m) => {
+            if m.len() == 1
+                && let Some(id) = m.get_mut(ID_MARK)
+            {
+                *id = to(id);
+                return;
+            }
+            m.values_mut().for_each(|x| marked_ids(x, to));
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| marked_ids(x, to)),
+        _ => {}
+    }
+}
+
+/// What plugins keep in a project, from its `pD` record: each plugin's object of keys (anything
+/// else in it passed by), the UUIDs marked in it as the ids `uuids` gives the objects read.
+pub(crate) fn read_plugin_data(v: Option<&Value>, uuids: &HashMap<(Kind, Id), String>) -> crate::project::PluginData {
+    let by_uuid: HashMap<&str, Id> =
+        uuids.iter().filter(|((k, _), _)| *k == Kind::Object).map(|((_, id), u)| (u.as_str(), *id)).collect();
+    let to = |u: &Value| u.as_str().and_then(|u| by_uuid.get(u)).map_or(Value::Null, |id| Value::from(*id));
+    v.and_then(Value::as_object)
+        .map(|all| {
+            all.iter()
+                .filter_map(|(id, kept)| Some((id.clone(), kept.as_object()?.clone())))
+                .filter(|(_, kept)| !kept.is_empty())
+                .map(|(id, mut kept)| {
+                    kept.values_mut().for_each(|x| marked_ids(x, &to));
+                    (id, kept)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `pD` record of what plugins keep in project `p`, none while they keep nothing: the ids
+/// marked in it written as the UUIDs their objects have in the file.
+pub(crate) fn plugin_data_json(p: &crate::project::Project) -> Option<Value> {
+    let to = |id: &Value| id.as_u64().map_or(Value::Null, |id| Value::from(p.file.uuid(Kind::Object, id)));
+    let kept: serde_json::Map<String, Value> = p
+        .plugin_data
+        .iter()
+        .filter(|(_, kept)| !kept.is_empty())
+        .map(|(id, kept)| {
+            let mut kept = Value::Object(kept.clone());
+            marked_ids(&mut kept, &to);
+            (id.clone(), kept)
+        })
+        .collect();
+    (!kept.is_empty()).then_some(Value::Object(kept))
 }

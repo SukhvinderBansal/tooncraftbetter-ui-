@@ -925,6 +925,9 @@ impl Symbols {
     }
 }
 
+/// What plugins keep in a project: by plugin id, each key's JSON value.
+pub type PluginData = std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
+
 /// A project: its name, canvas size and scenes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
@@ -943,6 +946,9 @@ pub struct Project {
     /// Its drawing guides and ruler, once read from its file or first changed (none: as a new
     /// project has them, and not written).
     pub guides: Option<crate::guides::Guides>,
+    /// What each plugin keeps in it, by the plugin's id: its keys and their JSON values (travels
+    /// with the file; empty for none).
+    pub plugin_data: PluginData,
     /// Its own UUID and those its objects have in its file.
     pub file: FileIds,
     next_id: Id,
@@ -1026,6 +1032,7 @@ impl Project {
             videos: self.videos.clone(),
             folders: Vec::new(),
             guides: None,
+            plugin_data: PluginData::new(),
             file: self.file.clone(),
             next_id: self.next_id,
         }
@@ -1070,6 +1077,7 @@ impl Project {
             videos: Vec::new(),
             folders: Vec::new(),
             guides: None,
+            plugin_data: PluginData::new(),
             file: FileIds::new(),
             next_id: 1,
         }
@@ -1090,6 +1098,7 @@ impl Project {
             videos: self.videos.clone(),
             folders: self.folders.clone(),
             guides: self.guides.clone(),
+            plugin_data: self.plugin_data.clone(),
             file: self.file.clone(),
             next_id: self.next_id,
         })

@@ -1655,6 +1655,27 @@ pub(crate) struct SaveTimes {
 pub struct SaveTrouble {
     pub title: String,
     pub message: String,
+    /// When leaving the project failed: the alert's other button, which leaves it without saving
+    /// ([`Session::leave_unsaved`]), so a project whose saves keep failing never keeps the user in
+    /// it. The alert's first button (OK) stays.
+    pub leave: Option<String>,
+}
+
+/// The button of a failed leave's alert that leaves the project as it was last saved.
+pub const LEAVE_UNSAVED: &str = "Leave Without Saving";
+
+/// The open project's file let go of as the editor is left: nothing saves over it any more, and
+/// plugins listening are told it was left.
+fn let_go_of_file(st: &mut State) {
+    if st.file.is_some()
+        && let Some(plugins) = &st.plugins
+    {
+        plugins.closed(&st.editor.project.file.project);
+    }
+    st.file = None;
+    st.saved = None;
+    st.backup.close();
+    st.autosave.close();
 }
 
 /// Saves failing, and whether that has been told.
@@ -1663,6 +1684,8 @@ pub(crate) struct SaveWatch {
     /// Why the last save failed, while saves fail.
     failing: Option<String>,
     told: bool,
+    /// The failure to tell came of leaving the project.
+    leaving: bool,
 }
 
 impl SaveWatch {
@@ -1680,24 +1703,37 @@ impl SaveWatch {
             log::info!("the project saves again");
         }
         self.told = false;
+        self.leaving = false;
     }
 
     /// Leaving the project was asked for and its save failed: why is told again, each time (a
-    /// Projects button that seemed to do nothing, its reason told once already).
+    /// Projects button that seemed to do nothing, its reason told once already), with a way out.
     pub(crate) fn leave_failed(&mut self) {
         self.told = false;
+        self.leaving = true;
     }
 
     /// What to tell, once a run of failures (and at each leave that fails).
     pub(crate) fn take(&mut self) -> Option<SaveTrouble> {
         let why = self.failing.as_ref().filter(|_| !self.told)?;
         self.told = true;
-        Some(SaveTrouble {
-            title: "The Project Couldn't Be Saved".to_owned(),
-            message: format!(
+        let leaving = std::mem::take(&mut self.leaving);
+        let message = if leaving {
+            format!(
+                "{why}\n\nYour changes stay open here and are saved again every 30 seconds. If the device is out \
+                 of space, make room for them. {LEAVE_UNSAVED} closes the project as it was last saved: the \
+                 changes since are lost."
+            )
+        } else {
+            format!(
                 "{why}\n\nYour changes stay open here and are saved again every 30 seconds. If the device is out \
                  of space, make room for them."
-            ),
+            )
+        };
+        Some(SaveTrouble {
+            title: "The Project Couldn't Be Saved".to_owned(),
+            message,
+            leave: leaving.then(|| LEAVE_UNSAVED.to_owned()),
         })
     }
 }
@@ -3612,19 +3648,25 @@ impl Session {
             self.shared.state.lock().save_watch.leave_failed();
             return Err(e);
         }
-        self.with(|st| {
-            // plugins listening told it was left (saved)
-            if st.file.is_some()
-                && let Some(plugins) = &st.plugins
-            {
-                plugins.closed(&st.editor.project.file.project);
-            }
-            st.file = None;
-            st.saved = None;
-            st.backup.close();
-            st.autosave.close();
-        });
+        self.with(let_go_of_file);
         Ok(())
+    }
+
+    /// Leave Without Saving, the alert's way out when leaving failed to save the project
+    /// ([`SaveTrouble::leave`]): lets go of its file unsaved, so that it stays as it was last saved
+    /// and nothing saves over it any more. The changes since are lost.
+    pub fn leave_unsaved(&self) {
+        // a Liquify session ended as leaving ends it (only in memory: nothing is written)
+        self.edit(Editor::liquify_finish);
+        let had = self.with(|st| {
+            let had = st.file.is_some();
+            let_go_of_file(st);
+            st.save_watch = SaveWatch::default();
+            had
+        });
+        if had {
+            log::warn!("the project was left without saving: it stays as it was last saved");
+        }
     }
 
     /// What to tell the user when the open project couldn't be saved: once at the first failure
@@ -3880,17 +3922,23 @@ mod tests {
         s.open_project(path.to_string_lossy().into_owned()).unwrap();
         s.with(|st| st.editor.project.name.push('!'));
         std::fs::remove_dir_all(&dir).unwrap();
-        // a save on the clock tells once
+        // a save on the clock tells once, with no way out offered (nothing was left)
         assert!(s.save().is_err());
-        assert!(s.save_trouble().is_some());
+        assert_eq!(s.save_trouble().unwrap().leave, None);
         assert!(s.save().is_err());
         assert_eq!(s.save_trouble(), None);
-        // each leave tells again, and the project stays open on its file
+        // each leave tells again, offering to leave without saving, and the project stays open on
+        // its file
         for _ in 0..3 {
             assert!(s.close_project().is_err());
             let told = s.save_trouble().expect("told at each leave that fails");
             assert!(told.message.contains("Left.tsproj"), "{}", told.message);
+            assert!(told.message.contains(LEAVE_UNSAVED), "{}", told.message);
+            assert_eq!(told.leave.as_deref(), Some(LEAVE_UNSAVED));
             assert!(s.project_path().is_some());
+            // a clock save failing after it offers no leave
+            assert!(s.save().is_err());
+            assert_eq!(s.save_trouble(), None);
         }
         // saved again: it leaves
         std::fs::create_dir_all(&dir).unwrap();
@@ -3898,6 +3946,51 @@ mod tests {
         assert_eq!(s.project_path(), None);
         assert_eq!(s.save_trouble(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project whose saves keep failing (the disk full for good) kept its user in the editor:
+    /// the only way out was ending the app. Leave Without Saving lets go of it as last saved.
+    #[test]
+    fn leaving_is_never_blocked_for_good_by_saves_that_keep_failing() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-leave-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Stuck.tsproj");
+        let bytes = projfile::write(&Project::new("Stuck", 64, 64, 24), &EditState::default(), 0).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        s.with(|st| st.editor.project.name = "Saved".into());
+        assert!(s.save().unwrap());
+        let last_saved = std::fs::read(&path).unwrap();
+        // more work, then the disk fills for good
+        s.with(|st| st.editor.project.name = "Lost".into());
+        NO_SPACE.with(|n| n.set(Some(10)));
+        for _ in 0..3 {
+            assert!(s.close_project().is_err());
+            assert_eq!(s.save_trouble().unwrap().leave.as_deref(), Some(LEAVE_UNSAVED));
+        }
+        // the way out: the project let go of, nothing more saved or told
+        s.leave_unsaved();
+        assert_eq!(s.project_path(), None);
+        assert_eq!(s.autosave_due(), None);
+        assert_eq!(s.save_trouble(), None);
+        assert!(!s.save().unwrap());
+        let kept = std::fs::read(&path).unwrap();
+        let half: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        NO_SPACE.with(|n| n.set(None));
+        // the file as last saved; the next project opened saves and leaves as ever
+        let next = Session::new();
+        next.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let name = next.project_name();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        s.with(|st| st.editor.project.name.push('!'));
+        assert!(s.close_project().is_ok());
+        assert_eq!(s.save_trouble(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(kept == last_saved);
+        assert_eq!(name, "Saved");
+        assert_eq!(half, [std::ffi::OsString::from("Stuck.tsproj")]);
     }
 
     #[test]

@@ -539,8 +539,15 @@ fun EditorScreen(vm: CanvasViewModel) {
             })
         }
         HelpPages(vm, w, h)
-        // a save that failed, told once
-        vm.saveTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.saveTrouble = null } }
+        // leaving waits on the project's save: no input meanwhile, and (a slow save) a notice saying so
+        if (vm.leaving) LeavingBox(vm.leavingShown)
+        // a save that failed, told once; a leave's offers to leave without saving
+        vm.saveTrouble?.let { t ->
+            Alert(w, h, t.title, t.message, listOf("OK" to false) + listOfNotNull(t.leave?.let { it to true })) { picked ->
+                vm.saveTrouble = null
+                if (picked == 1) vm.leaveUnsaved()
+            }
+        }
         // no GPU device for the canvas, either way, told once
         vm.canvasTrouble?.let { t -> Alert(w, h, t.title, t.message, listOf("OK" to false)) { vm.canvasTrouble = null } }
         // Share Log (the Help card's) couldn't make the log ready
@@ -1264,6 +1271,24 @@ private fun Crumb(s: Session, vm: CanvasViewModel, path: SymbolPath) {
 
 /** A notice over the top of the canvas: whole for the core's hold time, then fading over its own
  *  time on the system's ease in and out; [count] tells one notice from the next of the same words. */
+/** Over the editor while leaving it waits on its save: takes every touch; once [shown], says it is saving, where notices show. */
+@Composable
+private fun LeavingBox(shown: Boolean) {
+    val t = Look.theme
+    val z = Look.sizes
+    val text = remember { io.github.artcraftandroid.tooncraft.core.leavingNotice().text }
+    Box(Modifier.fillMaxSize().blockTouches())
+    if (!shown) return
+    Box(Modifier.fillMaxWidth().offset(0.dp, (z.topBar + z.noticeY - z.noticeHeight / 2f).dp), contentAlignment = Alignment.TopCenter) {
+        Box(
+            Modifier.height(z.noticeHeight.dp)
+                .background(rgb(t.background0), RoundedCornerShape(z.noticeRadius.dp))
+                .padding(horizontal = z.noticePadding.dp),
+            contentAlignment = Alignment.Center,
+        ) { Label(text, z.noticeText, rgb(t.foreground)) }
+    }
+}
+
 @Composable
 private fun NoticeBox(n: Notice, count: Int, onGone: () -> Unit) {
     val t = Look.theme

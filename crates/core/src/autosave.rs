@@ -5,7 +5,9 @@
 //! app stops being the one in front, when it goes to the background or closes, and on leaving the
 //! editor. A save due while a pointer is down or the animation plays waits until they end (it is
 //! looked at again every second), so a stroke is never saved half drawn and drawing and playback
-//! are never shared with one. Every save is whole: the file is written beside the project's and
+//! are rarely shared with one; but for [`LONGEST_PUT_OFF_SECONDS`] at most, so an animation left
+//! playing (or a finger left resting on the screen) can't keep the work unsaved until the app is
+//! ended. Every save is whole: the file is written beside the project's and
 //! then moved over it, so a save cut short (the app killed mid-write) leaves the last one as it
 //! was. Saves never overlap: one waits for the one before it to end. The interfaces call
 //! [`crate::Session::autosave`] off their own threads, so packing a big project never holds up the
@@ -17,22 +19,43 @@ use crate::{FileError, Session};
 pub const INTERVAL_SECONDS: f64 = 30.0;
 /// How soon a save put off by a busy screen is looked at again.
 pub const RETRY_SECONDS: f64 = 1.0;
+/// The longest a busy screen puts off a save that is due: then it goes ahead all the same.
+pub const LONGEST_PUT_OFF_SECONDS: f64 = 30.0;
+
+/// What the editor shows while leaving it waits on the project's save: nothing for a quick save,
+/// then (on a slow device, or a big project) `text`, so that the wait never looks like a Projects
+/// button doing nothing; the editor takes no input meanwhile, so nothing done after the save
+/// began is left out of it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct LeavingNotice {
+    /// How long the save goes on before the notice shows.
+    pub after_ms: u64,
+    pub text: String,
+}
+
+/// See [`LeavingNotice`].
+#[uniffi::export]
+pub fn leaving_notice() -> LeavingNotice {
+    LeavingNotice { after_ms: 300, text: "Saving…".to_owned() }
+}
 
 /// The clock: when the next save is due (the session's clock), while a project file is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Autosave {
     next: Option<f64>,
+    /// When a busy screen first put off the save due now.
+    put_off: Option<f64>,
 }
 
 impl Autosave {
     /// A project file opened at `now`: its first save is due a whole interval on.
     pub(crate) fn open(&mut self, now: f64) {
-        self.next = Some(now + INTERVAL_SECONDS);
+        *self = Self { next: Some(now + INTERVAL_SECONDS), put_off: None };
     }
 
     /// The project let go of: nothing more is due.
     pub(crate) fn close(&mut self) {
-        self.next = None;
+        *self = Self::default();
     }
 
     /// A scene opened (which saves the project at once): the next save is due `now`, while a
@@ -49,17 +72,21 @@ impl Autosave {
     }
 
     /// Whether a save goes ahead at `now` (`busy` while a pointer is down or the animation plays):
-    /// when one is due and the screen isn't busy, and the clock moves on a whole interval; a busy
-    /// screen puts it off by [`RETRY_SECONDS`].
+    /// when one is due and the screen isn't busy, and the clock moves on a whole interval. A busy
+    /// screen puts it off by [`RETRY_SECONDS`], for [`LONGEST_PUT_OFF_SECONDS`] at most.
     pub(crate) fn take(&mut self, now: f64, busy: bool) -> bool {
         let Some(next) = self.next else { return false };
         if now < next {
             return false;
         }
         if busy {
-            self.next = Some(now + RETRY_SECONDS);
-            return false;
+            let since = *self.put_off.get_or_insert(now);
+            if now - since < LONGEST_PUT_OFF_SECONDS {
+                self.next = Some(now + RETRY_SECONDS);
+                return false;
+            }
         }
+        self.put_off = None;
         self.next = Some(now + INTERVAL_SECONDS);
         true
     }
@@ -640,5 +667,113 @@ mod tests {
         a.close();
         assert_eq!(a.due(200.0), None);
         assert!(!a.take(200.0, false));
+    }
+
+    /// An animation left playing, or a finger left resting on the screen, kept every save off
+    /// for as long as it lasted: work of many minutes lost when the app was then ended.
+    #[test]
+    fn a_busy_screen_puts_a_save_off_for_30_seconds_at_most() {
+        let mut a = Autosave::default();
+        a.open(0.0);
+        // due at 30; busy from then on, looked at every second
+        let mut saved_at = None;
+        for t in 30..200 {
+            if a.take(f64::from(t), true) {
+                saved_at = Some(t);
+                break;
+            }
+        }
+        assert_eq!(saved_at, Some(60));
+        // the next a whole interval on, and put off afresh
+        assert_eq!(a.due(60.0), Some(30.0));
+        assert!(!a.take(90.0, true));
+        assert!(!a.take(119.0, true));
+        assert!(a.take(120.0, true));
+        // a screen no longer busy between: the put-off starts again at the next due save
+        assert!(!a.take(150.0, true));
+        assert!(a.take(151.0, false));
+        assert!(!a.take(181.0, true));
+        assert!(!a.take(210.0, true));
+        assert!(a.take(211.0, true));
+        // left and opened again: nothing put off carried over
+        a.close();
+        a.open(300.0);
+        assert!(!a.take(330.0, true));
+        assert_eq!(a.put_off, Some(330.0));
+    }
+
+    /// The session's clock moved on `seconds` (as far as saves go).
+    fn age(s: &Session, seconds: f64) {
+        s.with(|st| {
+            st.autosave.next = st.autosave.next.map(|n| n - seconds);
+            st.autosave.put_off = st.autosave.put_off.map(|p| p - seconds);
+        });
+    }
+
+    /// The clock's saves as the interface makes them: a look every second, for `seconds`. The
+    /// seconds from the start at which one wrote the file.
+    fn tick(s: &Session, seconds: u32) -> Vec<u32> {
+        (1..=seconds)
+            .filter(|_| {
+                age(s, 1.0);
+                s.autosave().unwrap()
+            })
+            .collect()
+    }
+
+    /// A new project drawn in, then the app ended with no save of its own (killed from the
+    /// recent apps, or by the system): everything drawn more than a save's interval before is
+    /// there on the next run, playing the animation all the while included.
+    #[test]
+    fn a_new_project_with_strokes_survives_a_kill_once_the_clock_has_had_its_time() {
+        let dir = folder("new-killed");
+        let projects = dir.join("projects").to_string_lossy().into_owned();
+        let library = crate::ProjectLibrary::new(projects.clone());
+        let path = library
+            .create(crate::library::ProjectConfig {
+                name: "First".into(),
+                width: 200,
+                height: 100,
+                fps: 12,
+                keyframing: false,
+            })
+            .unwrap();
+        let s = opened(Path::new(&path));
+        library.settled();
+        // a minute with nothing drawn writes nothing
+        assert!(tick(&s, 60).is_empty());
+        // its first stroke: saved within an interval
+        stroke(&s, 40.0);
+        let first = tick(&s, INTERVAL_SECONDS as u32);
+        assert_eq!(first.len(), 1, "{first:?}");
+        let killed_then = opened(Path::new(&path));
+        assert_eq!(painted(&killed_then.timeline()), 1);
+        drop(killed_then);
+        // more drawn, then the animation played on and on: saved within an interval and the
+        // longest put-off, though it never stops
+        s.add_drawing();
+        stroke(&s, 60.0);
+        s.play_pause();
+        assert!(s.with(|st| st.editor.playing()));
+        let playing = tick(&s, (INTERVAL_SECONDS + LONGEST_PUT_OFF_SECONDS) as u32 + 1);
+        assert_eq!(playing.len(), 1, "{playing:?}");
+        assert!(s.with(|st| st.editor.playing()));
+        // the app ended now: no close, no save of its own
+        std::mem::forget(s);
+        std::mem::forget(library);
+        let next = crate::ProjectLibrary::new(projects);
+        let found = next.reopen();
+        let back = opened(Path::new(&path));
+        let timeline = back.timeline();
+        let left: Vec<_> = std::fs::read_dir(dir.join("projects"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("saved at {first:?} s after the first stroke, {playing:?} s into playing");
+        assert_eq!(found, Some(path));
+        assert_eq!(painted(&timeline), 2);
+        assert!(left.iter().all(|n| !n.ends_with(".saving")), "{left:?}");
     }
 }

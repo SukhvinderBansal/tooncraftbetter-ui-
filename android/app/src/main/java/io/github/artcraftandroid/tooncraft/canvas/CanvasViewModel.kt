@@ -276,7 +276,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             if (session.paste()) changed()
             return
         }
-        saver.execute {
+        // read on a thread of its own: another app's file may be slow to come (or never come), and
+        // the saver's thread must stay free for saves and for leaving the editor
+        Thread {
             val bytes = runCatching { app.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
             main.post {
                 if (bytes != null && session.pastePicture(bytes)) {
@@ -285,7 +287,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                     message = "The picture on the clipboard couldn't be pasted"
                 }
             }
-        }
+        }.apply { name = "tooncraft-paste" }.start()
     }
 
     /** Moves on with each pointer move on the canvas: what follows a drag (the transform tool's gizmo) is read again. */
@@ -405,8 +407,26 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         changed()
     }
 
+    /** Leaving the editor waits on the project's save: the editor takes no input, and Projects asked for again does nothing more. */
+    var leaving by mutableStateOf(false)
+        private set
+
+    /** That save has gone on long enough to say so (see the core's `leavingNotice`): its notice shows. */
+    var leavingShown by mutableStateOf(false)
+        private set
+
     /** Back to the projects screen, once the project is saved and let go of. */
     fun toProjects() {
+        if (leaving) return
+        leaving = true
+        val notice = io.github.artcraftandroid.tooncraft.core.leavingNotice()
+        val show = Runnable {
+            if (leaving) {
+                leavingShown = true
+                changed()
+            }
+        }
+        main.postDelayed(show, notice.afterMs.toLong())
         saver.execute {
             try {
                 session.closeProject()
@@ -416,9 +436,32 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                     changed()
                 }
             } catch (e: FileException) {
-                // never left with changes that couldn't be saved: the editor stays
+                // never left with changes that couldn't be saved: the editor stays, and its alert
+                // offers to leave without saving
                 Log.e(TAG, "saving the project", e)
                 saveFailed()
+            } finally {
+                main.post {
+                    main.removeCallbacks(show)
+                    leaving = false
+                    leavingShown = false
+                    changed()
+                }
+            }
+        }
+    }
+
+    /**
+     * Leave Without Saving (the alert of a leave whose save failed): back to the projects screen, the
+     * project left as it was last saved.
+     */
+    fun leaveUnsaved() {
+        saver.execute {
+            session.leaveUnsaved()
+            main.post {
+                library.closed()
+                showingProjects = true
+                changed()
             }
         }
     }

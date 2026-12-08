@@ -703,14 +703,23 @@ pub fn editor(ui: &mut Ui, session: &Arc<Session>, state: &mut UiState) {
     {
         state.backup_notice = None;
     }
-    // a save that failed (the autosave's thread, or one aside), told once
+    // a save that failed (the autosave's thread, or one aside), told once; a leave's offers to
+    // leave without saving
     if state.save_trouble.is_none() {
         state.save_trouble = session.save_trouble();
     }
-    if let Some(t) = state.save_trouble.clone()
-        && crate::projects::top_alert(ui, screen, &t.title, &t.message, &[("OK", false)]).is_some()
-    {
-        state.save_trouble = None;
+    if let Some(t) = state.save_trouble.clone() {
+        let mut buttons = vec![("OK", false)];
+        if let Some(leave) = &t.leave {
+            buttons.push((leave.as_str(), true));
+        }
+        if let Some(picked) = crate::projects::top_alert(ui, screen, &t.title, &t.message, &buttons) {
+            state.save_trouble = None;
+            if picked == 1 {
+                session.leave_unsaved();
+                state.to_projects = true;
+            }
+        }
     }
     if let Some(m) = state.log_trouble.clone()
         && crate::projects::top_alert(ui, screen, tooncraft_core::projects::SHARE_LOG, &m, &[("OK", false)]).is_some()

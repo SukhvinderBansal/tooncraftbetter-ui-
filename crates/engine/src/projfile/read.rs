@@ -639,6 +639,11 @@ struct Reader {
     /// and which of them are symbols (listed, not scenes).
     clip_ids: HashMap<String, Id>,
     symbol_uuids: HashSet<String>,
+    /// The clips the file holds but doesn't list (another tool's file), by UUID, until a symbol
+    /// layer names one; then it is a symbol, given its id, and waits in `unlisted_named` to be read
+    /// after the listed ones.
+    unlisted: HashSet<String>,
+    unlisted_named: Vec<String>,
     /// Each sound read, by its UUID.
     sound_ids: HashMap<String, Id>,
     /// Each video read, by its UUID, and the sound its clip plays of it (once one does).
@@ -649,6 +654,22 @@ struct Reader {
 impl Reader {
     fn skip(&mut self, what: impl Into<String>) {
         *self.skipped.entry(what.into()).or_default() += 1;
+    }
+
+    /// The id of the clip `uuid` a symbol layer names that the project doesn't list but the file
+    /// holds (see `unlisted`): a symbol from now on, read after the listed ones. None for any other.
+    fn unlisted_symbol(&mut self, uuid: &str) -> Option<Id> {
+        if !self.unlisted.remove(uuid) {
+            return None;
+        }
+        let id = self.project.new_id();
+        if !self.name(Kind::Object, id, Some(uuid)) {
+            return None;
+        }
+        self.clip_ids.insert(uuid.to_owned(), id);
+        self.symbol_uuids.insert(uuid.to_owned());
+        self.unlisted_named.push(uuid.to_owned());
+        Some(id)
     }
 
     /// Gives object `id` the UUID `uuid`; false if there is none or the file named another thing
@@ -1450,11 +1471,14 @@ impl Reader {
                 self.keep_layer(cx, uuid, owner, path, 0);
             }
             4 => {
-                let clip = get(layer, "cl")
-                    .and_then(handle_id)
-                    .filter(|c| self.symbol_uuids.contains(*c))
-                    .and_then(|c| self.clip_ids.get(c))
-                    .copied();
+                let named = get(layer, "cl").and_then(handle_id);
+                let listed =
+                    named.filter(|c| self.symbol_uuids.contains(*c)).and_then(|c| self.clip_ids.get(c)).copied();
+                let clip = match (listed, named) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(c)) => self.unlisted_symbol(c),
+                    (None, None) => None,
+                };
                 match clip {
                     Some(clip) => {
                         self.layers_read += 1;
@@ -2764,6 +2788,8 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
         canvas: (head.size.0.clamp(MIN_SIDE, MAX_SIDE), head.size.1.clamp(MIN_SIDE, MAX_SIDE)),
         clip_ids: HashMap::new(),
         symbol_uuids: HashSet::new(),
+        unlisted: HashSet::new(),
+        unlisted_named: Vec::new(),
         sound_ids: HashMap::new(),
         video_ids: HashMap::new(),
         video_sounds: HashMap::new(),
@@ -2783,6 +2809,15 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
     let symbol_list: Vec<String> =
         head.clips.iter().filter(|c| !head.scenes.contains(c) && r.clip_ids.contains_key(*c)).cloned().collect();
     r.symbol_uuids = symbol_list.iter().cloned().collect();
+    // clips the file holds but doesn't list: read when a symbol layer names one (a file another
+    // tool wrote shows its symbols, where they were left out before and it showed nearly nothing)
+    r.unlisted = src
+        .list()
+        .iter()
+        .filter_map(|n| n.strip_prefix("Animations/")?.strip_suffix(".tsanim"))
+        .filter(|u| is_clip_name(u) && !r.clip_ids.contains_key(*u))
+        .map(str::to_owned)
+        .collect();
     let mut scenes: Vec<String> = Vec::new();
     let mut newer = false;
     for (i, uuid) in head.scenes.iter().enumerate() {
@@ -2819,9 +2854,15 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             Error::Damaged("no scene could be read".into())
         });
     }
-    // the symbols' own clips, each on its own canvas
+    // the symbols' own clips, each on its own canvas: the listed ones, then those named by symbol
+    // layers read meanwhile that the project doesn't list (more may be named as each is read)
+    let mut symbol_list = symbol_list;
+    symbol_list.append(&mut r.unlisted_named);
     let mut symbols_read: Vec<String> = Vec::new();
-    for (i, uuid) in symbol_list.iter().enumerate() {
+    let mut next = 0;
+    while let Some(uuid) = symbol_list.get(next).cloned() {
+        let (i, uuid) = (next, &uuid);
+        next += 1;
         if symbols_read.contains(uuid) {
             continue;
         }
@@ -2848,6 +2889,7 @@ pub(super) fn project(src: &dyn Source) -> Result<Opened, Error> {
             Err(ClipError::Newer) => r.skip("symbol from a newer version"),
             Err(ClipError::Damaged) => r.skip("damaged symbol"),
         }
+        symbol_list.append(&mut r.unlisted_named);
     }
     r.folders(&head);
     // picture rows no layer of ours holds: with the kept layer they belong to, else the project's

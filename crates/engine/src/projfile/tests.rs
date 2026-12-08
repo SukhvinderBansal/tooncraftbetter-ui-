@@ -3311,6 +3311,61 @@ fn a_symbol_made_here_is_written_as_its_own_clip_and_read_back() {
     assert_eq!((u.time, u.looping, u.mode, u.own_rate), (3, false, LoopMode::Boomerang, false));
 }
 
+/// `from` swapped for `to` (as long) throughout `bytes`.
+fn swapped(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (from.as_bytes(), to.as_bytes());
+    assert_eq!(from.len(), to.len());
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i + from.len() <= out.len() {
+        if &out[i..i + from.len()] == from {
+            out[i..i + from.len()].copy_from_slice(to);
+            i += from.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A file another tool wrote whose symbol layer names a clip the file holds but the project
+/// doesn't list: the symbol is read and shown (it was left out, the scene nearly empty), and a save
+/// lists it with the clips.
+#[test]
+fn a_symbol_whose_clip_the_project_doesnt_list_is_read_from_the_file() {
+    let (mut p, state) = sample();
+    let mut clip = p.scenes[0].clone();
+    p.symbol_from_drawing(&mut clip, (p.width, p.height), 0, 0).unwrap();
+    p.scenes[0] = clip;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let (_, mut files) = unpack(&bytes);
+    let sym = p.file.uuid(Kind::Object, p.symbols[0].clip.id);
+    // the project's list names another clip in its place (one the file doesn't hold)
+    let last = sym.chars().last().unwrap();
+    let other = format!("{}{}", &sym[..sym.len() - 1], if last == '0' { '1' } else { '0' });
+    let data = swapped(&files["data"], &sym, &other);
+    files.insert("data".into(), data);
+    let listed: Vec<String> =
+        tables(&files["data"])["res_anim_clips"].iter().filter_map(|r| r[0].as_text().map(str::to_owned)).collect();
+    assert!(!listed.contains(&sym) && listed.contains(&other), "{listed:?}");
+    let back = read(&pack(&files)).unwrap();
+    assert!(!back.skipped.iter().any(|(k, _)| k == "symbol layer of a clip not read"), "{:?}", back.skipped);
+    let q = &back.project;
+    assert_eq!(q.symbols.len(), 1);
+    assert_eq!(q.file.uuid(Kind::Object, q.symbols[0].clip.id), sym);
+    assert_eq!(q.symbols[0].clip.layers.len(), p.symbols[0].clip.layers.len());
+    let l = &q.scenes[0].layers[0].drawings[0].layers[0];
+    assert_eq!(l.symbol.as_ref().map(|u| u.clip), Some(q.symbols[0].clip.id));
+    assert_eq!(l.pixels, p.scenes[0].layers[0].drawings[0].layers[0].pixels);
+    // saved: listed with the clips again
+    let again = write(q, &back.state, NOW).unwrap();
+    let (_, files) = unpack(&again);
+    let listed: Vec<String> =
+        tables(&files["data"])["res_anim_clips"].iter().filter_map(|r| r[0].as_text().map(str::to_owned)).collect();
+    assert!(listed.contains(&sym), "{listed:?}");
+    assert_eq!(read(&again).unwrap().project.symbols.len(), 1);
+}
+
 #[test]
 fn a_new_clip_and_a_symbol_row_put_in_from_the_library_round_trip() {
     let mut p = Project::new("Library", 40, 20, 24);

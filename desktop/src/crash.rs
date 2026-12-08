@@ -70,6 +70,12 @@ pub fn told(text: &str) {
     write_line(SEEN_PREFIX, &[text]);
 }
 
+/// Writes how a start that hung ends (`text`) to the log as a crash's line, taking no memory and
+/// no lock (the hung thread may hold either): the next run's log says how this one ended.
+pub fn hung(text: &str) {
+    write_crash(&[text]);
+}
+
 /// From now on a native crash is written to `log` (this run's log file) before the app goes.
 pub fn watch(log: &File) {
     if let Ok(second) = log.try_clone() {

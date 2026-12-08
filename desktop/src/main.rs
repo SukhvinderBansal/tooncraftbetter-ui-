@@ -527,7 +527,7 @@ impl ApplicationHandler for App {
         }
         // the graphics backend to start on: none left once each has crashed as it started
         let plan = gpu_start::plan();
-        let Some(first_backend) = gpu_start::first(plan) else {
+        let Some(first_backend) = gpu_start::first(plan, &app_folder()) else {
             gpu_start::tell_none("each graphics backend crashed as it started", &app_folder());
             event_loop.exit();
             return;

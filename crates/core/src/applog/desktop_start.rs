@@ -1,9 +1,11 @@
 //! Which graphics backend the desktop's window starts on. Each is tried in an order of its own
 //! for the system (and, on Windows, the GPU); one whose device can't be made gives way to the next
 //! at once, and one the app crashed or hung on before its first frame gives way to the next at the
-//! app's next start (the app starts itself again after such a crash). The GPU start record in the
-//! log's folder keeps the stage the latest start got to, with the build and the GPU's driver it
-//! was kept by: a new build or driver starts from the first again.
+//! app's next start (the app starts itself again after such a crash, and after a hang of
+//! [`HANG_MS`] in a step of the start). The GPU start record in the log's folder keeps the stage
+//! the latest start got to, with the build and the GPU's driver it was kept by: a new build or
+//! driver starts from the first again. Once every backend has stopped a start in turn, the person
+//! is told where the log to send is before they are all tried again.
 
 use tooncraft_gpu::wgpu::{Backend, Backends, DeviceType};
 
@@ -119,15 +121,73 @@ fn read_record<'a>(text: &'a str, key: &str) -> Option<(&'a str, Stage)> {
 pub enum Start {
     /// From the backend at this index of the order; with what to tell the log, if anything.
     At(usize, Option<String>),
+    /// Every backend in the order stopped a start before its first frame, one start after another
+    /// (the last of them the one before this): the person is told where the log to send is, then
+    /// each gets another try from the first; with what to tell the log.
+    AllStopped(String),
     /// Every backend was tried and failed: none is tried again in this start.
     NoneLeft,
 }
 
+/// How long one step of the window's start (a backend's device being made, or its first frame
+/// drawn) may keep the window's thread before the start is taken for hung: the app then starts
+/// again on the next backend, as after a crash. Far past what a slow computer takes (a second or
+/// two), and past the five seconds after which the system greys the window out as not
+/// answering.
+pub const HANG_MS: u64 = 20_000;
+
+/// Whether a step of the start that began at `began` (ms on a clock of the app's, 0: none under
+/// way) has kept the window's thread past `bound` ms at `now`: hung.
+pub fn hung(began: u64, now: u64, bound: u64) -> bool {
+    began != 0 && now.saturating_sub(began) > bound
+}
+
+/// The log's words for a start that hung on `backend` (`made`: its device made, its first frame
+/// not yet shown) for `secs` seconds.
+pub fn hang_words(backend: Backend, made: bool, secs: u64) -> String {
+    let step = if made { "drawing its first frame" } else { "making its device" };
+    format!(
+        "the start hung on {backend:?} for {secs} s ({step}) before the window's first frame: started again on \
+         the next graphics backend"
+    )
+}
+
+/// The file kept beside the logs as the GPUs are listed at the start (on Windows, before the
+/// window opens: listing them loads each one's driver): the build listing them, and whether its
+/// listing ended.
+pub const GPU_LIST_RECORD: &str = "gpu-list.txt";
+
+/// What the listing's record says while build `build` lists the GPUs.
+pub fn listing_text(build: &str) -> String {
+    format!("listing {build}\n")
+}
+
+/// What the listing's record says once build `build` has listed the GPUs.
+pub fn listed_text(build: &str) -> String {
+    format!("listed {build}\n")
+}
+
+/// Whether build `build` lists the GPUs as it starts, the listing's record saying `record`: not
+/// when a start of the same build stopped as it listed them (it crashed or hung in a driver, as
+/// each of its starts would); a build of another version or file tries again.
+pub fn list_gpus(record: &str, build: &str) -> bool {
+    record != listing_text(build)
+}
+
+/// The log's words for a start that hung for `secs` seconds listing the GPUs.
+pub fn list_hang_words(secs: u64) -> String {
+    format!(
+        "the start hung for {secs} s listing the GPUs (loading their drivers) before the window opened: started \
+         again without listing them"
+    )
+}
+
 /// Where this start begins, of `order`: after `tried` backends when the app started itself again
-/// as one crashed; else after the backend the record (`record`, kept with `key`) says the app
-/// crashed or hung on before its first frame; else on the one that drew; else from the first. A
-/// record of another build or driver starts from the first again, as does one that says the last
-/// in the order failed (the next start gives them all another chance).
+/// as one crashed or hung; else after the backend the record (`record`, kept with `key`) says the
+/// app crashed or hung on before its first frame; else on the one that drew; else from the first.
+/// A record of another build or driver starts from the first again. One that says the last in the
+/// order stopped (each having stopped a start in turn) tells the person where the log is, then
+/// gives them all another chance.
 pub fn start_at(record: &str, key: &str, order: &[Backend], tried: Option<usize>) -> Start {
     if let Some(tried) = tried {
         return if tried < order.len() {
@@ -156,10 +216,10 @@ pub fn start_at(record: &str, key: &str, order: &[Backend], tried: Option<usize>
                 "the last start stopped on {backend} before its first frame (a crash or a hang): {next:?} first"
             )),
         ),
-        (_, None) => Start::At(
-            0,
-            Some(format!("the last start stopped on {backend}, the last backend: every one gets another try")),
-        ),
+        (_, None) => Start::AllStopped(format!(
+            "the last start stopped on {backend}, the last backend: the person told where the log is, then every \
+             one gets another try"
+        )),
     }
 }
 
@@ -169,6 +229,17 @@ pub fn no_gpu_text(why: &str, log: &str) -> String {
     format!(
         "ToonCraft couldn't start its graphics on this computer ({why}).\n\nUpdating the graphics driver may \
          help. Please send this log file with your report:\n\n{log}\n\nOpen the folder it's in?"
+    )
+}
+
+/// The message shown when each backend has stopped a start in turn ([`Start::AllStopped`]), with
+/// the full path of the log to send (`log`); it ends asking whether to open the log's folder (its
+/// box's Yes or No). The app then tries them all again.
+pub fn all_stopped_text(log: &str) -> String {
+    format!(
+        "ToonCraft stopped before it could show its window, each time it started, with each of the ways it \
+         has to draw on this computer.\n\nUpdating the graphics driver may help. Please send this log file with \
+         your report:\n\n{log}\n\nToonCraft tries them all again now. Open the folder the log is in?"
     )
 }
 
@@ -244,6 +315,8 @@ mod tests {
         let order = backend_order(System::Windows, None);
         let at = |record: &str| match start_at(record, KEY, &order, None) {
             Start::At(i, _) => Some(i),
+            // (told first, then from the first)
+            Start::AllStopped(_) => Some(0),
             Start::NoneLeft => None,
         };
         // nothing kept: the first
@@ -255,9 +328,10 @@ mod tests {
         // one that drew is kept
         assert_eq!(at(&left(Stage::Drew, Backend::Dx12)), Some(1));
         assert_eq!(at(&left(Stage::Drew, Backend::Gl)), Some(2));
-        // the last failed: all of them again from the first
+        // the last failed: the person told, then all of them again from the first
+        assert!(matches!(start_at(&left(Stage::Made, Backend::Gl), KEY, &order, None), Start::AllStopped(_)));
+        assert!(matches!(start_at(&left(Stage::Trying, Backend::Gl), KEY, &order, None), Start::AllStopped(_)));
         assert_eq!(at(&left(Stage::Made, Backend::Gl)), Some(0));
-        assert_eq!(at(&left(Stage::Trying, Backend::Gl)), Some(0));
         // a new build or driver: from the first, even after one that drew
         let other = record_text(Stage::Drew, Backend::Gl, "A", &record_key("0.0.10", "1-2", "31.0.101.5382"));
         assert_eq!(at(&other), Some(0));
@@ -267,9 +341,10 @@ mod tests {
         let intel = backend_order(System::Windows, Some((INTEL, DeviceType::IntegratedGpu)));
         assert_eq!(
             start_at(&left(Stage::Made, Backend::Vulkan), KEY, &intel, None),
-            Start::At(
-                0,
-                Some("the last start stopped on Vulkan, the last backend: every one gets another try".to_owned())
+            Start::AllStopped(
+                "the last start stopped on Vulkan, the last backend: the person told where the log is, then every \
+                 one gets another try"
+                    .to_owned()
             )
         );
         assert!(matches!(start_at(&left(Stage::Made, Backend::Dx12), KEY, &intel, None), Start::At(1, Some(_))));
@@ -294,5 +369,45 @@ mod tests {
         assert!(text.contains("Please send this log file with your report:"), "{text}");
         // the full path on a line of its own, then the question the box's Yes and No answer
         assert!(text.ends_with(&format!("\n\n{log}\n\nOpen the folder it's in?")), "{text}");
+        // each backend stopped a start in turn: the same log named, the app going on to try again
+        let text = all_stopped_text(log);
+        assert!(text.contains("Please send this log file with your report:"), "{text}");
+        assert!(
+            text.ends_with(&format!("\n\n{log}\n\nToonCraft tries them all again now. Open the folder the log is in?"))
+        );
+    }
+
+    /// A step of the start is hung only once it has kept the window's thread past the bound; none
+    /// under way (0) never is, and a clock read before the step began counts as no time.
+    #[test]
+    fn a_start_that_stopped_listing_the_gpus_lists_none_until_another_build() {
+        let build = "1.2.3 9001-1765000000";
+        assert!(list_gpus("", build), "no record: the first start");
+        assert!(list_gpus(&listed_text(build), build), "listed the last time");
+        assert!(!list_gpus(&listing_text(build), build), "stopped listing them the last time");
+        assert!(list_gpus(&listing_text("1.2.3 9002-1765000100"), build), "another build tries again");
+        assert!(list_gpus("listing 1.2.3 9001-", build), "a record cut short says nothing");
+        assert_eq!(listing_text(build), "listing 1.2.3 9001-1765000000\n");
+        assert_eq!(
+            list_hang_words(20),
+            "the start hung for 20 s listing the GPUs (loading their drivers) before the window opened: started \
+             again without listing them"
+        );
+    }
+
+    #[test]
+    fn a_step_of_the_start_is_hung_past_the_bound_only() {
+        assert!(!hung(0, u64::MAX, HANG_MS), "no step under way");
+        assert!(!hung(1_000, 1_000 + HANG_MS, HANG_MS), "at the bound");
+        assert!(hung(1_000, 1_001 + HANG_MS, HANG_MS));
+        assert!(!hung(5_000, 4_000, HANG_MS), "a clock read before the step");
+        // the bound: past the system's five seconds and many times a slow computer's start
+        assert!((10_000..=30_000).contains(&HANG_MS));
+        assert_eq!(
+            hang_words(Backend::Vulkan, false, 20),
+            "the start hung on Vulkan for 20 s (making its device) before the window's first frame: started again \
+             on the next graphics backend"
+        );
+        assert!(hang_words(Backend::Dx12, true, 21).contains("Dx12 for 21 s (drawing its first frame)"));
     }
 }

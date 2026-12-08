@@ -1,11 +1,16 @@
 //! The window's graphics backend at the start (the core's `applog::desktop_start` decides): the
-//! order to try them in, the GPU start record kept as each gets further, the app started again on
-//! the next backend after a crash before the first frame (a panic, or a crash in a driver), and a
-//! message when none can start, naming the log to send (written then) and offering its folder.
+//! order to try them in, the GPU start record kept as each gets further (from before the backend's
+//! driver is loaded), the app started again on the next backend after a crash before the first
+//! frame (a panic, or a crash in a driver) or a hang there (a watch on a thread of its own ends a
+//! step of the start that keeps the window's thread too long), and a message when none can start
+//! or each has stopped a start in turn, naming the log to send (written then) and offering its
+//! folder. The GPUs listed before the window opens (on Windows) are watched the same way: a start
+//! that stopped listing them is followed by starts of the same build that list none.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tooncraft_core::applog::{
     self,
@@ -20,6 +25,14 @@ const TRIED_ARG: &str = "--gpu-tried=";
 /// made, and those that crash (a panic) once made, before their first frame.
 const FAIL_ENV: &str = "TOONCRAFT_TEST_GPU_FAIL";
 const CRASH_ENV: &str = "TOONCRAFT_TEST_GPU_CRASH";
+/// For tests: the hang bound in ms in place of the core's, and a file the command line of a start
+/// again is written to in place of starting it.
+const HANG_ENV: &str = "TOONCRAFT_TEST_HANG_MS";
+const AGAIN_ENV: &str = "TOONCRAFT_TEST_START_AGAIN";
+/// The exit code of a start ended for hanging.
+const HUNG_EXIT: u32 = 3;
+/// What [`STARTING`] says while the GPUs are listed (no backend is being started).
+const LISTING: usize = usize::MAX;
 
 /// The backends in the order to try them, and the key the record is kept with.
 pub struct Plan {
@@ -27,8 +40,8 @@ pub struct Plan {
     key: String,
 }
 
-/// The backend being started (its index in the order, plus one) while it has shown no frame; 0
-/// once it has, or before any.
+/// The backend being started (its index in the order, plus one) while it has shown no frame
+/// ([`LISTING`] while the GPUs are listed); 0 once it has, or before any.
 static STARTING: AtomicUsize = AtomicUsize::new(0);
 
 /// The command line that starts the app again on the next backend, made as each backend is tried
@@ -36,20 +49,37 @@ static STARTING: AtomicUsize = AtomicUsize::new(0);
 /// is made as it is used.
 static AGAIN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
+/// The backend being started has its device made (its first frame not yet shown).
+static MADE: AtomicBool = AtomicBool::new(false);
+/// A frame has been shown: the start is over, and its watch ends.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+/// When the step of the start under way on the window's thread began (ms on [`clock_ms`]'s
+/// clock), 0 while none is.
+static STEP_BEGAN: AtomicU64 = AtomicU64::new(0);
+/// What the log says if the start hangs, made as each backend is tried (making the device, then
+/// drawing its first frame): nothing is made as it is used, as for [`AGAIN`].
+static HANG_TEXT: Mutex<[String; 2]> = Mutex::new([String::new(), String::new()]);
+
+/// The plan for this start, made once.
+static PLAN: OnceLock<Plan> = OnceLock::new();
+
 /// The plan for this start (made once): on Windows on x86, the GPUs Direct3D 12 lists say which
 /// one draws (an Intel integrated one starts on Direct3D 12) and its driver.
 pub fn plan() -> &'static Plan {
-    static PLAN: OnceLock<Plan> = OnceLock::new();
     PLAN.get_or_init(|| {
         let system = System::this();
+        let build = this_build();
         let gpus: Vec<wgpu::AdapterInfo> = if system == System::Windows {
-            let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-            desc.backends = wgpu::Backends::DX12;
-            let instance = wgpu::Instance::new(desc);
-            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
-                .iter()
-                .map(wgpu::Adapter::get_info)
-                .collect()
+            let listing = format!("{} {build}", env!("TOONCRAFT_VERSION"));
+            listed(applog::log_folder().as_deref(), &listing, || {
+                let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                desc.backends = wgpu::Backends::DX12;
+                let instance = wgpu::Instance::new(desc);
+                pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+                    .iter()
+                    .map(wgpu::Adapter::get_info)
+                    .collect()
+            })
         } else {
             Vec::new()
         };
@@ -66,9 +96,49 @@ pub fn plan() -> &'static Plan {
             );
         }
         let driver = gpu.map_or("", |g| g.driver_info.as_str());
-        let key = desktop_start::record_key(env!("TOONCRAFT_VERSION"), &this_build(), driver);
+        let key = desktop_start::record_key(env!("TOONCRAFT_VERSION"), &build, driver);
         Plan { order, key }
     })
+}
+
+/// The GPUs `list` lists (Direct3D 12's, on Windows) for this build, `build`. Listing them loads
+/// each one's driver before the window opens: the first thing at the start that may crash or hang
+/// in one. So the listing's record beside the logs (in `dir`) says it is under way first, and it is
+/// watched for a hang as the window's start is (the app started again as it was, then). A start of
+/// this build that stopped there leaves the record saying so, and the starts of the same build
+/// after it list none (the backends then go in the order for a GPU not known).
+fn listed(dir: Option<&Path>, build: &str, list: impl FnOnce() -> Vec<wgpu::AdapterInfo>) -> Vec<wgpu::AdapterInfo> {
+    let path = dir.map(|d| d.join(desktop_start::GPU_LIST_RECORD));
+    let record = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    if !desktop_start::list_gpus(&record, build) {
+        log::warn!("the GPUs aren't listed: a start of this build stopped as it listed them");
+        return Vec::new();
+    }
+    let keep = |text: String| {
+        if let Some(p) = &path
+            && let Err(e) = std::fs::write(p, text)
+        {
+            log::warn!("the GPU listing's record: {e}");
+        }
+    };
+    keep(desktop_start::listing_text(build));
+    // a crash or hang as they are listed starts the app again as it was started (listing none)
+    if let Ok(mut line) = AGAIN.lock() {
+        *line = command_line(&args_as_given());
+    }
+    if let Ok(mut texts) = HANG_TEXT.lock() {
+        *texts = [desktop_start::list_hang_words(hang_bound_ms().div_ceil(1000)), String::new()];
+    }
+    MADE.store(false, Ordering::Release);
+    STARTING.store(LISTING, Ordering::Release);
+    watch_for_hangs();
+    let gpus = {
+        let _step = Step::begin();
+        list()
+    };
+    STARTING.store(0, Ordering::Release);
+    keep(desktop_start::listed_text(build));
+    gpus
 }
 
 /// The backends to try on `system` drawing with `picked`, of those this build has.
@@ -93,8 +163,10 @@ fn tried() -> Option<usize> {
 }
 
 /// The backend to start from, of the plan's order (the record left by the run before read for
-/// it); none when every one was tried and crashed.
-pub fn first(plan: &Plan) -> Option<usize> {
+/// it); none when every one was tried and crashed. When each has stopped a start in turn, the
+/// person is told where the log to send is (written beside the logs in `dir`) first, and the
+/// start goes on from the first.
+pub fn first(plan: &Plan, dir: &Path) -> Option<usize> {
     let record = record_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     match desktop_start::start_at(&record, &plan.key, &plan.order, tried()) {
         Start::At(index, why) => {
@@ -102,6 +174,12 @@ pub fn first(plan: &Plan) -> Option<usize> {
                 log::warn!("{why}");
             }
             Some(index)
+        }
+        Start::AllStopped(why) => {
+            log::error!("{why}");
+            log::logger().flush();
+            tell(dir, desktop_start::all_stopped_text);
+            Some(0)
         }
         Start::NoneLeft => None,
     }
@@ -121,17 +199,37 @@ fn keep(stage: Stage, index: usize, name: &str) {
     }
 }
 
+/// Backend `index` of the plan's order is tried and its instance made by `make`: loading the
+/// backend's driver as the instance is made (Vulkan's loader with the layers other programs add to
+/// it, an OpenGL driver) is the first thing that may crash or hang, so it comes after the record
+/// says the backend is trying, and the app starts again on the next if it goes down there. An
+/// error if a test refuses the backend.
+pub fn instance_for(
+    index: usize,
+    backend: Backend,
+    make: impl FnOnce() -> wgpu::Instance,
+) -> Result<wgpu::Instance, String> {
+    trying(index, backend)?;
+    Ok(make())
+}
+
 /// Backend `index` of the plan's order is about to make the window's device: kept as trying, and
-/// the app starts again on the next if it crashes before its first frame. An error if a test
-/// refuses it.
+/// the app starts again on the next if it crashes or hangs before its first frame. An error if a
+/// test refuses it.
 pub fn trying(index: usize, backend: Backend) -> Result<(), String> {
     log::info!("trying graphics backend {backend:?}");
     keep(Stage::Trying, index, "");
+    MADE.store(false, Ordering::Release);
     STARTING.store(index + 1, Ordering::Release);
     let again = command_line(&args_again(index + 1));
     if let Ok(mut line) = AGAIN.lock() {
         *line = again;
     }
+    let secs = hang_bound_ms().div_ceil(1000);
+    if let Ok(mut text) = HANG_TEXT.lock() {
+        *text = [false, true].map(|made| desktop_start::hang_words(backend, made, secs));
+    }
+    watch_for_hangs();
     if named_in(FAIL_ENV, backend) {
         return Err("refused for a test".to_owned());
     }
@@ -143,6 +241,7 @@ pub fn trying(index: usize, backend: Backend) -> Result<(), String> {
 #[allow(clippy::panic)]
 pub fn made(index: usize, gpu: &wgpu::AdapterInfo) {
     keep(Stage::Made, index, &gpu.name);
+    MADE.store(true, Ordering::Release);
     if named_in(CRASH_ENV, gpu.backend) {
         panic!("a test's crash on {:?} before its first frame", gpu.backend);
     }
@@ -151,11 +250,105 @@ pub fn made(index: usize, gpu: &wgpu::AdapterInfo) {
 /// The device of backend `index` has shown a frame: the start is over.
 pub fn drew(index: usize, gpu: &wgpu::AdapterInfo) {
     STARTING.store(0, Ordering::Release);
+    SHOWN.store(true, Ordering::Release);
     keep(Stage::Drew, index, &gpu.name);
+}
+
+/// Milliseconds on the start's watch's clock, from 1 (0 says no step is under way).
+fn clock_ms() -> u64 {
+    static AT: OnceLock<Instant> = OnceLock::new();
+    u64::try_from(AT.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX).saturating_add(1)
+}
+
+/// How long a step of the start may keep the window's thread (a test may say less).
+fn hang_bound_ms() -> u64 {
+    std::env::var(HANG_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(desktop_start::HANG_MS)
+}
+
+/// A step of the window's start under way on its thread (a backend's device being made, its first
+/// frame being drawn): watched for a hang while it lasts. Time the window's thread spends waiting
+/// for the system between steps (a window minimised as it opens) is no part of one.
+pub struct Step(());
+
+impl Step {
+    pub fn begin() -> Step {
+        STEP_BEGAN.store(clock_ms(), Ordering::Release);
+        Step(())
+    }
+}
+
+impl Drop for Step {
+    fn drop(&mut self) {
+        STEP_BEGAN.store(0, Ordering::Release);
+    }
+}
+
+/// Starts the start's watch (once), on a thread of its own: a step of it that keeps the window's
+/// thread past the bound while a backend is being started is a hang, which is written to the log;
+/// the app starts again on the next backend and this one ends. It ends once a frame is shown.
+fn watch_for_hangs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let bound = hang_bound_ms();
+        let look = Duration::from_millis((bound / 20).clamp(10, 250));
+        let spawned = std::thread::Builder::new().name("start watch".into()).spawn(move || {
+            while !SHOWN.load(Ordering::Acquire) {
+                std::thread::sleep(look);
+                let began = STEP_BEGAN.load(Ordering::Acquire);
+                if STARTING.load(Ordering::Acquire) != 0 && desktop_start::hung(began, clock_ms(), bound) {
+                    hung();
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("the start isn't watched for a hang: {e}");
+        }
+    });
+}
+
+/// The start hung: said in the log (straight to its file, taking no lock the window's thread may
+/// hold), the app started again on the next backend, and this run ended.
+fn hung() {
+    let made = MADE.load(Ordering::Acquire);
+    if let Ok(texts) = HANG_TEXT.try_lock()
+        && let Some(text) = texts.get(usize::from(made))
+    {
+        crate::crash::hung(text);
+    }
+    crashed();
+    end_now();
+}
+
+/// Ends this run at once, as it is: nothing it holds is waited for.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn end_now() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: this process, ended with a code of its own
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), HUNG_EXIT) };
+}
+
+/// Ends this run at once, as it is: nothing it holds is waited for.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn end_now() {
+    // SAFETY: ends the process without running anything of its own (no lock is taken)
+    unsafe { libc::_exit(HUNG_EXIT as libc::c_int) };
+}
+
+#[cfg(not(any(windows, unix)))]
+fn end_now() {
+    std::process::exit(HUNG_EXIT as i32);
 }
 
 fn named_in(var: &str, backend: Backend) -> bool {
     std::env::var(var).is_ok_and(|v| v.split(',').any(|n| n.trim().eq_ignore_ascii_case(&format!("{backend:?}"))))
+}
+
+/// The app's arguments as this start was given them, its own path first.
+fn args_as_given() -> Vec<String> {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    std::iter::once(exe).chain(std::env::args().skip(1)).collect()
 }
 
 /// The app's arguments for a start again after `tried` backends: its own (a project or picture to
@@ -212,9 +405,21 @@ pub fn crashed() {
     start_again(&mut line, tried);
 }
 
+/// For tests: the command line of a start again written to the file the test names, in place of
+/// starting it; whether it was.
+fn start_again_for_a_test(line: &str) -> bool {
+    let Some(path) = std::env::var_os(AGAIN_ENV) else { return false };
+    let _ = std::fs::write(path, line);
+    true
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn start_again(line: &mut [u16], _tried: usize) {
+fn start_again(line: &mut [u16], tried: usize) {
+    if std::env::var_os(AGAIN_ENV).is_some() {
+        start_again_for_a_test(&String::from_utf16_lossy(line.strip_suffix(&[0]).unwrap_or(line)));
+        return;
+    }
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
@@ -245,13 +450,20 @@ fn start_again(line: &mut [u16], _tried: usize) {
             let _ = CloseHandle(process.hProcess);
             let _ = CloseHandle(process.hThread);
         }
-        crate::crash::told("the app started again on the next graphics backend");
+        crate::crash::told(if tried == LISTING {
+            "the app started again, its GPUs not listed"
+        } else {
+            "the app started again on the next graphics backend"
+        });
     }
 }
 
 #[cfg(not(windows))]
-fn start_again(_line: &mut [u16], tried: usize) {
-    let args = args_again(tried);
+fn start_again(line: &mut [u16], tried: usize) {
+    if start_again_for_a_test(&String::from_utf16_lossy(line.strip_suffix(&[0]).unwrap_or(line))) {
+        return;
+    }
+    let args = if tried == LISTING { args_as_given() } else { args_again(tried) };
     if let Some((exe, rest)) = args.split_first()
         && std::process::Command::new(exe).args(rest).spawn().is_ok()
     {
@@ -267,7 +479,14 @@ pub fn tell_none(why: &str, dir: &Path) {
     STARTING.store(0, Ordering::Release);
     log::error!("no graphics backend could start the window: {why}");
     log::logger().flush();
-    let (said, log) = none_said(why, dir);
+    tell(dir, |log| desktop_start::no_gpu_text(why, log));
+}
+
+/// Shows the message `text` makes of the log to send's path in the system's message box (no GPU
+/// needed), the log written first beside the logs in `dir`, and shows its folder if the person
+/// asks.
+fn tell(dir: &Path, text: impl Fn(&str) -> String) {
+    let (said, log) = said_with(dir, text);
     log::logger().flush();
     if ask(&said) {
         log::info!("the log to send shown in its folder");
@@ -279,9 +498,16 @@ pub fn tell_none(why: &str, dir: &Path) {
 
 /// What the message says when no backend could start the window (`why`), and the log it names:
 /// the log to send, written first (see [`log_to_send`]).
+#[cfg(test)]
 fn none_said(why: &str, dir: &Path) -> (String, PathBuf) {
+    said_with(dir, |log| desktop_start::no_gpu_text(why, log))
+}
+
+/// The message `text` makes of the log to send's path, and that log, written first (see
+/// [`log_to_send`]).
+fn said_with(dir: &Path, text: impl Fn(&str) -> String) -> (String, PathBuf) {
     let log = log_to_send(dir);
-    (desktop_start::no_gpu_text(why, &log.display().to_string()), log)
+    (text(&log.display().to_string()), log)
 }
 
 /// The log to send when the app can't start: the log to share (both runs', see the core's
@@ -397,6 +623,170 @@ mod tests {
         let (said, log) = none_said("no GPU", &blocked);
         assert_eq!(log, blocked.join("tooncraft.log"));
         assert!(said.contains(&log.display().to_string()), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The child's side of the next tests, in the folder it is given (its logs' folder) with a plan
+    /// of its own (no GPU listed): `hang`, a step of the start that never ends; `quick`, one that
+    /// ends in time, then the window's thread idle past the bound (as with a window minimised as it
+    /// opens); `order`, the record read as the backend's instance is made.
+    #[test]
+    fn start_child() {
+        let Ok(dir) = std::env::var("TOONCRAFT_START_CHILD") else { return };
+        let dir = PathBuf::from(dir);
+        let log = std::fs::File::create(dir.join("child.log")).unwrap();
+        crate::crash::watch(&log);
+        applog::log_kept_in(&dir);
+        let order = vec![Backend::Vulkan, Backend::Dx12, Backend::Gl];
+        let _ = PLAN.set(Plan { order, key: "a test's plan".to_owned() });
+        match std::env::var("TOONCRAFT_START_CHILD_DOES").as_deref() {
+            Ok("hang") => {
+                let _step = Step::begin();
+                trying(0, Backend::Vulkan).unwrap();
+                // a driver that never returns (the test would end the child after a minute)
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            Ok("quick") => {
+                {
+                    let _step = Step::begin();
+                    trying(1, Backend::Dx12).unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            Ok("list_hang") => {
+                // a driver that never returns as the GPUs are listed
+                listed(Some(&dir), "a build", || {
+                    std::thread::sleep(Duration::from_secs(60));
+                    Vec::new()
+                });
+            }
+            Ok("list") => {
+                std::fs::write(dir.join(desktop_start::GPU_LIST_RECORD), desktop_start::listing_text("a build before"))
+                    .unwrap();
+                listed(Some(&dir), "a build", || {
+                    std::fs::write(dir.join("listed.txt"), "listed").unwrap();
+                    Vec::new()
+                });
+            }
+            Ok("order") => {
+                let instance = instance_for(2, Backend::Gl, || {
+                    let record = std::fs::read_to_string(dir.join(applog::GPU_START_RECORD)).unwrap_or_default();
+                    std::fs::write(dir.join("seen.txt"), record).unwrap();
+                    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+                    desc.backends = wgpu::Backends::empty();
+                    wgpu::Instance::new(desc)
+                });
+                assert!(instance.is_ok());
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs [`start_child`] doing `does` in a fresh folder, with a hang bound of 300 ms and a start
+    /// again written to a file: its exit code, how long it ran, and the folder.
+    fn run_child(does: &str) -> (Option<i32>, Duration, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tooncraft-start-{does}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["gpu_start::tests::start_child", "--exact", "--nocapture", "--test-threads", "1"])
+            .env("TOONCRAFT_START_CHILD", &dir)
+            .env("TOONCRAFT_START_CHILD_DOES", does)
+            .env(HANG_ENV, "300")
+            .env(AGAIN_ENV, dir.join("again.txt"))
+            .output()
+            .unwrap();
+        (out.status.code(), started.elapsed(), dir)
+    }
+
+    /// A start that hangs as a backend's device is made is ended by the start's watch soon after
+    /// the bound (here 300 ms; never the child's own minute), its hang written to the log as how
+    /// the run ended, the record left saying the backend was trying, and the app started again on
+    /// the next backend.
+    #[test]
+    fn a_start_that_hangs_is_ended_and_started_again_on_the_next_backend() {
+        let (code, took, dir) = run_child("hang");
+        assert_eq!(code, Some(HUNG_EXIT as i32), "ended by the watch");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        let again = std::fs::read_to_string(dir.join("again.txt")).unwrap();
+        assert!(again.ends_with("\"--gpu-tried=1\""), "{again}");
+        let log = std::fs::read_to_string(dir.join("child.log")).unwrap();
+        assert!(log.contains("the start hung on Vulkan for 1 s (making its device)"), "{log}");
+        assert!(
+            applog::run_end(Some(&log)).starts_with("it crashed: the start hung on Vulkan for 1 s"),
+            "the next run's log says how it ended: {log}"
+        );
+        let record = std::fs::read_to_string(dir.join(applog::GPU_START_RECORD)).unwrap();
+        assert!(record.starts_with("Vulkan trying\n"), "{record}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start that hangs as it lists the GPUs (before the window opens) is ended soon after the
+    /// bound, its hang written to the log as how the run ended, the listing's record left saying it
+    /// was listing them, and the app started again as it was started (no backend counted tried).
+    #[test]
+    fn a_start_that_hangs_listing_the_gpus_is_ended_and_started_again_as_it_was() {
+        let (code, took, dir) = run_child("list_hang");
+        assert_eq!(code, Some(HUNG_EXIT as i32), "ended by the watch");
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        let again = std::fs::read_to_string(dir.join("again.txt")).unwrap();
+        assert!(again.contains("gpu_start::tests::start_child") && !again.contains(TRIED_ARG), "{again}");
+        let log = std::fs::read_to_string(dir.join("child.log")).unwrap();
+        assert!(
+            applog::run_end(Some(&log)).starts_with("it crashed: the start hung for 1 s listing the GPUs"),
+            "the next run's log says how it ended: {log}"
+        );
+        let record = std::fs::read_to_string(dir.join(desktop_start::GPU_LIST_RECORD)).unwrap();
+        assert_eq!(record, desktop_start::listing_text("a build"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The start after one that stopped listing the GPUs lists none (nor touches the record), so
+    /// the same driver can't stop it again; a start of another build lists them, its record then
+    /// saying it did, with nothing started again.
+    #[test]
+    fn the_gpus_are_listed_again_only_by_another_build() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-start-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join(desktop_start::GPU_LIST_RECORD);
+        std::fs::write(&record, desktop_start::listing_text("a build")).unwrap();
+        let gpus = listed(Some(&dir), "a build", || panic!("listed by the build that stopped listing them"));
+        assert!(gpus.is_empty());
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), desktop_start::listing_text("a build"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (code, _, dir) = run_child("list");
+        assert_eq!(code, Some(0));
+        assert_eq!(std::fs::read_to_string(dir.join("listed.txt")).unwrap(), "listed");
+        let record = std::fs::read_to_string(dir.join(desktop_start::GPU_LIST_RECORD)).unwrap();
+        assert_eq!(record, desktop_start::listed_text("a build"));
+        assert!(!dir.join("again.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A step that ends within the bound is no hang, nor is the window's thread waiting between
+    /// steps past it: the child ends as it would, nothing started again.
+    #[test]
+    fn a_start_that_waits_between_its_steps_is_left_alone() {
+        let (code, took, dir) = run_child("quick");
+        assert_eq!(code, Some(0));
+        assert!(took >= Duration::from_millis(1600), "{took:?}");
+        assert!(!dir.join("again.txt").exists());
+        let log = std::fs::read_to_string(dir.join("child.log")).unwrap_or_default();
+        assert!(!log.contains("hung"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The record says a backend is trying before its instance is made (Vulkan's loader and its
+    /// layers, an OpenGL driver: the first things that may take the app down).
+    #[test]
+    fn the_record_says_trying_before_the_backends_driver_is_loaded() {
+        let (code, _, dir) = run_child("order");
+        assert_eq!(code, Some(0));
+        let seen = std::fs::read_to_string(dir.join("seen.txt")).unwrap();
+        assert!(seen.starts_with("Gl trying\n"), "{seen}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

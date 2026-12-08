@@ -46,6 +46,8 @@ impl Screen {
     ) -> Result<Screen, String> {
         let mut failed = Vec::new();
         for (index, backend) in plan.order.iter().copied().enumerate().skip(first) {
+            // (watched for a hang while it keeps the window's thread)
+            let _step = crate::gpu_start::Step::begin();
             match Screen::on(Arc::clone(&window), display, index, backend) {
                 Ok(screen) => return Ok(screen),
                 Err(e) => {
@@ -64,12 +66,14 @@ impl Screen {
         index: usize,
         backend: wgpu::Backend,
     ) -> Result<Screen, String> {
-        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
-        desc.backends = wgpu::Backends::from(backend);
-        let instance = wgpu::Instance::new(desc);
-        // (its errors logged, never a panic: wgpu's own handler panics at the first); the GPU start
-        // record says how far it got, for a driver that takes the app down
-        crate::gpu_start::trying(index, backend)?;
+        // the GPU start record says how far it got, for a driver that takes the app down or hangs
+        // (from before the instance loads the backend's driver)
+        let instance = crate::gpu_start::instance_for(index, backend, || {
+            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display.clone()));
+            desc.backends = wgpu::Backends::from(backend);
+            wgpu::Instance::new(desc)
+        })?;
+        // (its errors logged, never a panic: wgpu's own handler panics at the first)
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("the window's surface: {e}"))?;
         let gpu = Gpu::for_surface(instance, &surface)?;
         crate::gpu_start::made(index, &gpu.adapter.get_info());
@@ -156,6 +160,8 @@ impl Screen {
     pub fn frame(&mut self, session: &Session, canvas: bool, run: impl FnMut(&mut egui::Ui)) {
         let started = std::time::Instant::now();
         let _in_frame = InFrame::begin();
+        // the window's first frame is the start's last step, watched for a hang
+        let _step = (!self.drew).then(crate::gpu_start::Step::begin);
         crate::ui::follow_theme(session);
         // the interface's size for the window as it is now (before its input is taken in points)
         let size = self.window.inner_size();

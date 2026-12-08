@@ -775,12 +775,12 @@ struct Writer<'a> {
 }
 
 /// A layer's picture packed for the file: where its painted part sits, its size, and the picture
-/// file's bytes.
+/// file's bytes (shared with the project's picture they back: see [`Packs::back`]).
 #[derive(Debug, PartialEq)]
 pub struct PackedPicture {
     at: (i32, i32),
     size: (u32, u32),
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
 }
 
 /// The pictures one save packed, by their pictures' stamps (two pictures with one stamp hold the
@@ -809,9 +809,30 @@ impl Packs {
         self.fresh
     }
 
-    /// The bytes its packed pictures take.
+    /// The bytes its packed pictures take that no picture of the project shares (those back a
+    /// picture, and are counted with the packed pictures: see [`crate::unpack::packed_bytes`]).
     pub fn bytes(&self) -> usize {
-        self.by_stamp.values().map(|p| p.bytes.len()).sum()
+        self.by_stamp.values().filter(|p| std::sync::Arc::strong_count(&p.bytes) == 1).map(|p| p.bytes.len()).sum()
+    }
+
+    /// `project`'s pictures of their own that this save packed (drawn on since the file was read)
+    /// made the same pictures backed by their packed bytes (see [`Raster::backed`]): let go of when
+    /// memory is short, and unpacked again when next wanted, as the file's own pictures are.
+    /// `made`: those backed already, by their stamps, so that every copy of a picture (the undo
+    /// history's, the saved state's) shares one. How many of `project`'s changed.
+    ///
+    /// [`Raster::backed`]: crate::raster::Raster::backed
+    pub fn back(&self, project: &mut Project, made: &mut HashMap<u64, crate::raster::Raster>) -> usize {
+        let wants = |r: &crate::raster::Raster| r.packed_part().is_none() && self.by_stamp.contains_key(&r.stamp());
+        let mut changed = 0;
+        project.change_pictures(wants, |r| {
+            let Some(p) = self.by_stamp.get(&r.stamp()) else { return };
+            let source =
+                || crate::raster::PackedSource { bytes: std::sync::Arc::clone(&p.bytes), at: p.at, area: p.size };
+            *r = made.entry(r.stamp()).or_insert_with(|| r.backed(source())).clone();
+            changed += 1;
+        });
+        changed
     }
 
     /// The pictures of `p` a save writes anew, packed: those packed in `before` taken from it, the
@@ -828,6 +849,11 @@ impl Packs {
                 if !l.is_pixel() || stamp == 0 || !wanted.insert(stamp) {
                     continue;
                 }
+                // (packed by the save before: not as read then, nor now; never unpacked to be compared)
+                if let Some(packed) = before.by_stamp.get(&stamp) {
+                    out.by_stamp.insert(stamp, std::sync::Arc::clone(packed));
+                    continue;
+                }
                 let as_read = matches!(
                     kept.records.get(&(Kind::Object, l.id)),
                     Some(Record { snap: Snap::Pixel { pixels, .. }, .. }) if *pixels == l.pixels
@@ -835,12 +861,7 @@ impl Packs {
                 if as_read {
                     continue;
                 }
-                match before.by_stamp.get(&stamp) {
-                    Some(packed) => {
-                        out.by_stamp.insert(stamp, std::sync::Arc::clone(packed));
-                    }
-                    None => todo.push((stamp, &l.pixels)),
-                }
+                todo.push((stamp, &l.pixels));
             }
         }
         out.fresh = todo.len();
@@ -868,7 +889,7 @@ fn pack(pixels: &crate::raster::Raster) -> Option<PackedPicture> {
     let (tw, th) = (u16::try_from(w).ok()?, u16::try_from(h).ok()?);
     swap_red_blue(&mut px);
     let bytes = texture::encode(&Texture { width: tw, height: th, pixels: px })?;
-    Some(PackedPicture { at: (r.x0, r.y0), size: (w, h), bytes })
+    Some(PackedPicture { at: (r.x0, r.y0), size: (w, h), bytes: std::sync::Arc::new(bytes) })
 }
 
 /// The folders of resources named by their UUIDs (a file's name up to its first dot).

@@ -703,6 +703,31 @@ impl Raster {
         Ok(r)
     }
 
+    /// The same picture backed by `source`, its pixels as a save packed them: its tiles kept while
+    /// it is unpacked (it counts as unpacked from now, drawn in the frame shown now), but let go of
+    /// as a file's picture's are when the memory's budget wants (see [`crate::unpack`]) and
+    /// unpacked from `source` when next wanted. Its stamp is kept. A picture packed already comes
+    /// back as it is.
+    pub fn backed(&self, source: PackedSource) -> Raster {
+        if self.packed.is_some() {
+            return self.clone();
+        }
+        let count = self.tiles.iter().flatten().count() + self.beyond.as_ref().map_or(0, |b| b.len());
+        let mut p = Packed::new(Source::File(source), (self.width, self.height));
+        p.tiles = Mutex::new(Some((Arc::clone(&self.tiles), self.beyond.clone())));
+        p.held = AtomicU64::new(count as u64 * TILE_BYTES as u64);
+        p.unpacked = AtomicBool::new(true);
+        let p = Arc::new(p);
+        p.mark_drawn();
+        crate::unpack::unpacked(&p);
+        let mut r = self.clone();
+        r.packed = Some(p);
+        r.tiles = clear_tiles(r.cols, r.rows);
+        r.beyond = None;
+        r.clear = Arc::new(OnceLock::from(false));
+        r
+    }
+
     /// Whether its pixels were moved out of memory into a file of their own (see
     /// [`Raster::stored`]), and haven't been read back.
     pub fn is_stored(&self) -> bool {
@@ -1699,6 +1724,41 @@ mod tests {
             Raster::packed(10, 10, PackedSource { bytes: Arc::new(bytes[..12].to_vec()), at: (0, 0), area: (5, 5) });
         assert_eq!(bad.pixel(1, 1), [0; 4]);
         assert!(bad.is_unpacked() && bad.packed_part().is_some());
+    }
+
+    /// A picture of its own backed by its packed bytes keeps its tiles, stamp and versions until
+    /// it is let go of, then reads alike from the bytes; its copies share it, and one changed
+    /// later is its own again.
+    #[test]
+    fn a_picture_backed_by_its_packed_bytes_can_be_let_go_of_and_reads_alike() {
+        let mut r = Raster::new(300, 200);
+        r.paste_any(-10, 20, 2, 1, &[1, 2, 3, 255, 4, 5, 6, 128]);
+        r.paste(250, 150, 3, 1, &[7, 8, 9, 255, 0, 0, 0, 0, 10, 11, 12, 200]);
+        let (at, mut px) = r.cropped().unwrap();
+        for p in px.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+        }
+        let t = crate::texture::Texture { width: at.width() as u16, height: at.height() as u16, pixels: px };
+        let bytes = Arc::new(crate::texture::encode(&t).unwrap());
+        let source = PackedSource { bytes, at: (at.x0, at.y0), area: (at.width(), at.height()) };
+        let backed = r.backed(source.clone());
+        let copy = backed.clone();
+        let p = backed.packed_part().unwrap();
+        assert!(backed.is_unpacked() && p.unpacked_bytes() == 2 * TILE_BYTES as u64);
+        assert_eq!(backed.stamp(), r.stamp());
+        assert_eq!(backed.tile_version_at(3, 2), r.tile_version_at(3, 2), "the same tiles: nothing sent again");
+        assert!(backed == r && copy.shares_all(&backed) && backed.has_beyond() && !backed.is_clear());
+        assert!(Arc::ptr_eq(&backed.backed(source).packed_part().unwrap(), &p), "packed already: as it is");
+        assert!(p.let_go());
+        assert!(!copy.is_unpacked());
+        assert_eq!(copy.pixel_at(-10, 20), [1, 2, 3, 255]);
+        assert_eq!(copy.pixel_at(-9, 20), [4, 5, 6, 128]);
+        assert_eq!(backed.read_rect(IRect::new(250, 150, 253, 151)), [7, 8, 9, 255, 0, 0, 0, 0, 10, 11, 12, 200]);
+        assert!(backed == r);
+        let mut changed = copy.clone();
+        changed.paste(0, 0, 1, 1, &[1, 1, 1, 255]);
+        assert!(changed.packed_part().is_none() && changed.stamp() != r.stamp());
+        assert_eq!(changed.pixel_at(-10, 20), [1, 2, 3, 255]);
     }
 
     /// A packed picture let go of reads the same when it is unpacked again; one the system had no

@@ -4005,6 +4005,54 @@ fn a_save_reusing_the_last_packs_packs_only_what_changed_and_writes_the_same_fil
     assert!(again_ms < whole_ms * 0.75, "reusing {again_ms:.0} ms against {whole_ms:.0} ms from scratch");
 }
 
+/// After a save the pictures drawn on are backed by the bytes it packed: their copies (the undo
+/// history's) share one, their tiles can be let go of (only the packed bytes stay, shared with
+/// the save's packs), they read alike unpacked again, and the next save takes them as packed
+/// without unpacking them.
+#[test]
+fn pictures_a_save_packed_are_backed_by_its_bytes_and_can_be_let_go_of() {
+    let (w, h) = (640, 480);
+    let mut p = Project::new("Backed", w, h, 24);
+    let mut drawings = Vec::new();
+    for k in 0..3u32 {
+        let mut d = p.new_drawing(1 + k, 1);
+        let px: Vec<u8> = (0..200 * 100).flat_map(|i| [(i % 251) as u8, k as u8 * 40, 9, 255]).collect();
+        d.layers[0].pixels.paste(20 + k as i32 * 100, 30, 200, 100, &px);
+        drawings.push(d);
+    }
+    p.scenes[0].layers[0].drawings = drawings;
+    let painted: Vec<_> = p.scenes[0].layers[0].drawings.iter().map(|d| d.layers[0].pixels.clone()).collect();
+    let state = EditState::default();
+    let (first, packs) = write_reusing(&p, &state, 1_700_000_000, &Packs::default()).unwrap();
+    let mut history = p.clone();
+    let unshared = packs.bytes();
+    let mut made = std::collections::HashMap::new();
+    assert_eq!(packs.back(&mut p, &mut made), 3);
+    assert_eq!(packs.back(&mut history, &mut made), 3);
+    assert_eq!(packs.back(&mut p, &mut made), 0, "backed already");
+    assert!(unshared > 0 && packs.bytes() == 0, "the packed bytes are the pictures' now: {unshared}");
+    for ((d, was), old) in
+        p.scenes[0].layers[0].drawings.iter().zip(&painted).zip(&history.scenes[0].layers[0].drawings)
+    {
+        let r = &d.layers[0].pixels;
+        assert!(r.packed_part().is_some() && r.is_unpacked() && r.stamp() == was.stamp());
+        assert!(r.shares_all(&old.layers[0].pixels), "one picture for both copies");
+        assert!(r.packed_part().unwrap().let_go());
+        assert!(!r.is_unpacked());
+    }
+    // the next save, nothing changed: every picture taken as packed, none unpacked for it
+    let (again, packs) = write_reusing(&p, &state, 1_700_000_000, &packs).unwrap();
+    assert_eq!((packs.len(), packs.fresh()), (3, 0));
+    assert_eq!(again, first);
+    // (the save's thumbnail reads its frame's picture: no more)
+    let unpacked = p.scenes[0].layers[0].drawings.iter().filter(|d| d.layers[0].pixels.is_unpacked()).count();
+    assert!(unpacked <= 1, "{unpacked} pictures unpacked by the save");
+    // unpacked again, each as painted
+    for (d, was) in p.scenes[0].layers[0].drawings.iter().zip(&painted) {
+        assert_eq!(d.layers[0].pixels.cropped(), was.cropped());
+    }
+}
+
 /// A file's pictures stay packed as it opens, and go back into a file written again without being
 /// unpacked; unpacked, each is as painted. Twelve drawings of 1920 × 1080 noise: the open's time
 /// against what unpacking them all (as every open did) adds.

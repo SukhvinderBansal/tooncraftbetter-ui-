@@ -92,8 +92,9 @@ const EXPORTED: u32 = 48;
 const PICTURES: u32 = 8;
 /// The most the session's heap may hold in the background beside what must stay.
 const OTHER_LEFT: u64 = 64 * MB;
-/// The most the tiles of the pictures drawn on this session may take in the background.
-const DRAWN_LEFT: u64 = 96 * MB;
+/// The most picture tiles may take in the background: those drawn on this session are backed by
+/// the save's packed bytes and let go of like the file's own (87 MB stayed before).
+const DRAWN_LEFT: u64 = 16 * MB;
 /// The most an export may leave the GPU holding once it is over, beyond what it held before.
 const EXPORT_LEFT: u64 = 16 * MB;
 /// How long the project is played, seconds.
@@ -611,9 +612,8 @@ fn a_project_left_in_the_background_shrinks_and_comes_back_whole() {
             failed.push(what);
         }
     };
-    // what stays for now: the pictures as the file packed them, the sound (its file and its
-    // samples), the pictures drawn on since the project was opened (unpacked until it is opened
-    // again) and those the last save packed
+    // what stays for now: the pictures as the file and the last save packed them, the sound (its
+    // file and its samples) and whatever tiles are left
     let stays = floor + background.sound_samples + background.tiles + background.save_packs;
     bound(
         background_heap <= stays + OTHER_LEFT,
@@ -653,11 +653,11 @@ fn a_project_left_in_the_background_shrinks_and_comes_back_whole() {
             background.effects / MB
         ),
     );
-    // (the pictures drawn on this session: 40 here; packed only when the project is next opened)
+    // (the pictures drawn on this session, 41 here, backed by what the save packed)
     bound(
         background.tiles <= DRAWN_LEFT,
         format!(
-            "in the background the pictures' tiles (those drawn on this session) take {} MB at most: {} MB",
+            "in the background the pictures' tiles (those drawn on this session among them) take {} MB at most: {} MB",
             DRAWN_LEFT / MB,
             background.tiles / MB
         ),

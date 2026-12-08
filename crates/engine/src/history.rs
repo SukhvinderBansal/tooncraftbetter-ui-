@@ -57,6 +57,11 @@ impl<T> History<T> {
         &self.redo
     }
 
+    /// The steps that can be redone, the next to redo last, to change in place.
+    pub fn redo_steps_mut(&mut self) -> &mut [T] {
+        &mut self.redo
+    }
+
     /// Lets go of the `n` oldest steps that can be undone.
     pub fn forget_oldest(&mut self, n: usize) {
         self.undo.drain(..n.min(self.undo.len()));

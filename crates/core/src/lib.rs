@@ -1724,8 +1724,19 @@ impl Session {
         // (kept whether or not the file is written: they are what those pictures pack to)
         *saving = Some((path.clone(), packs));
         write_whole(&path, &bytes).map_err(|e| FileError::Io { reason: format!("{}: {e}", path.display()) })?;
+        let packs = saving.as_ref().map(|(_, packs)| packs);
+        let mut backed = 0;
         self.with(|st| {
             if st.file.as_ref() == Some(&path) {
+                // the pictures drawn on, now packed in the file: backed by those bytes, so that they
+                // can be let go of when memory is short (as the file's own pictures can) and read
+                // back when next wanted; the state saved shares them
+                let mut project = project;
+                if let Some(packs) = packs {
+                    let mut made = std::collections::HashMap::new();
+                    backed = st.editor.back_pictures(packs, &mut made);
+                    packs.back(&mut project, &mut made);
+                }
                 st.saved = Some((project, state));
             }
             if let Some(plugins) = &st.plugins {
@@ -1738,7 +1749,7 @@ impl Session {
             "save",
             false,
             &format!(
-                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew)",
+                "the project saved: {} KB in {} ms (the session held {} ms; {} pictures packed anew, {backed} backed by them)",
                 times.bytes / 1024,
                 times.whole.as_millis(),
                 times.held.as_millis(),

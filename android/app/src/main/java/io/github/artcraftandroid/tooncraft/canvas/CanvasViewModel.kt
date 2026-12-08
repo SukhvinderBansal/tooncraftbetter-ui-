@@ -595,7 +595,16 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun openShared(context: Context, uri: Uri) {
         val editing = !showingProjects
         saver.execute {
-            if (editing) session.closeProject()
+            if (editing) {
+                try {
+                    session.closeProject()
+                } catch (e: FileException) {
+                    // never left with changes that couldn't be saved: the editor stays, and why is told
+                    Log.e(TAG, "saving the project", e)
+                    saveFailed()
+                    return@execute
+                }
+            }
             val files = copyPicked(context, listOf(uri))
             main.post {
                 if (editing) {

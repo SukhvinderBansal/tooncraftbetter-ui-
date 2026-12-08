@@ -1660,7 +1660,13 @@ impl SaveWatch {
         self.told = false;
     }
 
-    /// What to tell, once a run of failures.
+    /// Leaving the project was asked for and its save failed: why is told again, each time (a
+    /// Projects button that seemed to do nothing, its reason told once already).
+    pub(crate) fn leave_failed(&mut self) {
+        self.told = false;
+    }
+
+    /// What to tell, once a run of failures (and at each leave that fails).
     pub(crate) fn take(&mut self) -> Option<SaveTrouble> {
         let why = self.failing.as_ref().filter(|_| !self.told)?;
         self.told = true;
@@ -3572,7 +3578,10 @@ impl Session {
     pub fn close_project(&self) -> Result<(), FileError> {
         // a Liquify session's work is kept before the project goes
         self.edit(Editor::liquify_finish);
-        self.save()?;
+        if let Err(e) = self.save() {
+            self.shared.state.lock().save_watch.leave_failed();
+            return Err(e);
+        }
         self.with(|st| {
             // plugins listening told it was left (saved)
             if st.file.is_some()
@@ -3823,6 +3832,40 @@ mod tests {
         change(&s);
         assert!(s.save().is_err());
         assert!(s.save_trouble().is_some());
+    }
+
+    /// Projects tapped while the project can't be saved: the editor stays, and why is told at each
+    /// tap, not only at the first failure (the button seemed to do nothing).
+    #[test]
+    fn leaving_a_project_that_cant_be_saved_tells_why_each_time() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-leave-trouble-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Left.tsproj");
+        let bytes = projfile::write(&Project::new("Left", 64, 64, 24), &EditState::default(), 0).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        s.with(|st| st.editor.project.name.push('!'));
+        std::fs::remove_dir_all(&dir).unwrap();
+        // a save on the clock tells once
+        assert!(s.save().is_err());
+        assert!(s.save_trouble().is_some());
+        assert!(s.save().is_err());
+        assert_eq!(s.save_trouble(), None);
+        // each leave tells again, and the project stays open on its file
+        for _ in 0..3 {
+            assert!(s.close_project().is_err());
+            let told = s.save_trouble().expect("told at each leave that fails");
+            assert!(told.message.contains("Left.tsproj"), "{}", told.message);
+            assert!(s.project_path().is_some());
+        }
+        // saved again: it leaves
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(s.close_project().is_ok());
+        assert_eq!(s.project_path(), None);
+        assert_eq!(s.save_trouble(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

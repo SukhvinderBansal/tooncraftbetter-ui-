@@ -237,6 +237,30 @@ impl Session {
         self.edit(|e| e.library_action(action))
     }
 
+    /// The Library's Copy: the checked items and all they need put by, to paste in this project or
+    /// another opened after. False when nothing is checked.
+    pub fn library_copy(&self) -> bool {
+        self.edit(|e| e.library_copy())
+    }
+
+    /// The Library's Cut: Copy, then the checked items deleted, one undo step. The line to tell
+    /// when it is refused (an item is in use; nothing changed); none when done or nothing was
+    /// checked.
+    pub fn library_cut(&self) -> Option<String> {
+        self.edit(|e| e.library_cut().err().filter(|why| !why.is_empty()))
+    }
+
+    /// The Library's Paste: what its Copy or Cut put by brought into the open folder, one undo
+    /// step. False when nothing was.
+    pub fn library_paste(&self) -> bool {
+        self.edit(|e| e.library_paste())
+    }
+
+    /// Whether the Library's Paste has something to paste.
+    pub fn can_paste_library(&self) -> bool {
+        self.edit(|e| e.can_paste_library())
+    }
+
     /// Clip `id`'s name edited in place (no undo step; an empty name keeps the old one), or
     /// folder `id`'s (an undo step; kept as typed).
     pub fn rename_clip(&self, id: u64, name: String) -> bool {
@@ -302,5 +326,32 @@ mod tests {
         // a long folder name ending far right, and numbers that aren't any
         assert_eq!(sheet_tabs(744.0, 400.0), SheetTabs { x: 414.0, width: 300.0 });
         assert_eq!(sheet_tabs(f32::NAN, f32::INFINITY), SheetTabs { x: 0.0, width: 150.0 });
+    }
+
+    #[test]
+    fn the_librarys_copy_cut_and_paste_are_asked_through_the_session() {
+        let s = Session::new();
+        let walk = s.edit(|e| e.project.new_clip("Walk", (64, 48), 24));
+        // nothing checked: nothing to copy, cut or paste
+        assert!(!s.library_copy() && s.library_cut().is_none() && !s.can_paste_library() && !s.library_paste());
+        s.set_library_selecting(true);
+        s.library_tap(walk);
+        assert!(s.library_copy());
+        assert!(s.can_paste_library());
+        assert!(s.library_paste());
+        assert!(s.edit(|e| e.project.symbols.iter().any(|c| c.clip.name == "Walk 1")));
+        // a clip on the stage is in use: Cut is refused with a line to tell
+        assert!(s.edit(|e| e.insert_clip(walk)));
+        s.set_library_selecting(true);
+        s.library_tap(walk);
+        let why = s.library_cut().unwrap();
+        assert!(why.contains("can't be cut"), "{why}");
+        assert!(s.edit(|e| e.project.symbol(walk).is_some()));
+        // the copy pasted is cut: done, nothing to tell
+        let copy = s.edit(|e| e.project.symbols.iter().find(|c| c.clip.name == "Walk 1").map(|c| c.clip.id)).unwrap();
+        s.set_library_selecting(true);
+        s.library_tap(copy);
+        assert_eq!(s.library_cut(), None);
+        assert!(s.edit(|e| e.project.symbol(copy).is_none()));
     }
 }

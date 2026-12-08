@@ -264,7 +264,7 @@ impl Editor {
 
     /// What `id` names in the Library: a folder, a symbol clip, or a video or sound (as folders
     /// hold them, by their file names).
-    fn library_item(&self, id: Id) -> Option<FolderItem> {
+    pub(super) fn library_item(&self, id: Id) -> Option<FolderItem> {
         if self.project.folder(id).is_some() {
             Some(FolderItem::Folder(id))
         } else if self.project.symbol(id).is_some() {
@@ -536,7 +536,7 @@ impl Editor {
     }
 
     /// Clip, video or sound `id` put into the open clip.
-    fn insert_item(&mut self, id: Id) -> bool {
+    pub(super) fn insert_item(&mut self, id: Id) -> bool {
         if self.project.video(id).is_some() {
             self.insert_video(id)
         } else if self.project.symbol(id).is_some() {

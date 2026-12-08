@@ -55,6 +55,7 @@ pub mod guides;
 mod held;
 pub mod hierarchy;
 mod keys;
+mod library_clipboard;
 pub mod liquify;
 pub mod markers;
 mod masks;

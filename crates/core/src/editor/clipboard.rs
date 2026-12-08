@@ -60,6 +60,8 @@ pub(crate) enum Copied {
     Effects(Vec<tooncraft_engine::effects::Effect>),
     /// Keys by property (the key menu's and the property row menu's Copy).
     Keys(Vec<super::keys::CopiedKeys>),
+    /// Library items with all they need (the Library's Copy and Cut; see `library_clipboard`).
+    Library(super::library_clipboard::CopiedItems),
 }
 
 /// The frames drawings span: the first one's first frame and the frames from it to the last end.
@@ -179,7 +181,8 @@ impl Editor {
                 links_of(drawings.iter().flat_map(|(_, d)| d.layers.iter()), &[])
             }
             Some(Copied::Rows(rows)) => links_of(std::iter::empty::<&DrawingLayer>(), &rows.iter().collect::<Vec<_>>()),
-            Some(Copied::Effects(_) | Copied::Keys(_)) => (Vec::new(), Vec::new(), Vec::new()),
+            // library items carry what they need already
+            Some(Copied::Effects(_) | Copied::Keys(_) | Copied::Library(_)) => (Vec::new(), Vec::new(), Vec::new()),
         };
         let part = self.project.needed_by(&clips, &videos, &sounds);
         let empty = part.clips.is_empty() && part.videos.is_empty() && part.sounds.is_empty();
@@ -405,6 +408,10 @@ impl Editor {
     /// The keyboard's Paste: keys into the selected property rows on their own frames, rows above the
     /// selected one, drawings along the rows, or layers as new layers.
     pub fn paste(&mut self) -> bool {
+        // library items: onto the stage, each on a row of its own
+        if self.can_paste_library() && !self.system_picture_first() {
+            return self.library_paste_on_stage();
+        }
         // a picture copied in another app since: the interface reads it in
         if self.system_picture_first() {
             self.system_paste_wanted = true;

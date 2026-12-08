@@ -313,7 +313,7 @@ fun ExportScreen(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: (
         )
         chosen = false
         sharing = true
-        context.startActivity(Intent.createChooser(send, null, back.intentSender))
+        context.startActivity(io.github.artcraftandroid.tooncraft.canvas.ShareSheet.of(context, send, back.intentSender))
     }
 
     fun start() {

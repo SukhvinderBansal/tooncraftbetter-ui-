@@ -496,7 +496,7 @@ private fun shareFile(file: SharedFile?, context: android.content.Context) {
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uri)
         send.type = "application/octet-stream"
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(android.content.Intent.createChooser(send, null))
+        context.startActivity(io.github.artcraftandroid.tooncraft.canvas.ShareSheet.of(context, send))
     } catch (e: Exception) {
         io.github.artcraftandroid.tooncraft.RunLog.failed("sharing brushes", e)
     }
@@ -864,7 +864,7 @@ private fun shareBrush(s: Session, context: android.content.Context) {
         val send = android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uri)
         send.type = "application/octet-stream"
         send.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(android.content.Intent.createChooser(send, null))
+        context.startActivity(io.github.artcraftandroid.tooncraft.canvas.ShareSheet.of(context, send))
     } catch (e: Exception) {
         io.github.artcraftandroid.tooncraft.RunLog.failed("sharing the brush", e)
     }

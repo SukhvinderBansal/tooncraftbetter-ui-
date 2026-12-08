@@ -633,9 +633,19 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
      * A file another app opened with this one or shared to it (a project, PSD, brush, brush
      * collection, palette, another app's brush file or font): taken in as the projects screen's
      * Import takes one picked file (under its progress sheet), the editor's project saved and let go
-     * of first, and a PSD's new project opened.
+     * of first, and a PSD's new project opened. Not a file this app shared out itself (a share
+     * sheet that offered the app as a target despite [ShareSheet]): that came back as a copy of
+     * what was being exported.
      */
     fun openShared(context: Context, uri: Uri) {
+        if (ShareSheet.handedOut(context, uri)) {
+            io.github.artcraftandroid.tooncraft.core.logLine(
+                io.github.artcraftandroid.tooncraft.core.LogLevel.WARNING, "share", "a file the app shared out came back to it: not taken in",
+            )
+            message = "Nothing was added: ${displayName(context, uri)} was shared from this app. To keep it, share it to Files or another app."
+            changed()
+            return
+        }
         val editing = !showingProjects
         saver.execute {
             if (editing) {
@@ -705,7 +715,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
         send.type = "application/octet-stream"
         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(send, null))
+        context.startActivity(ShareSheet.of(context, send))
     }
 
     override fun onCleared() {

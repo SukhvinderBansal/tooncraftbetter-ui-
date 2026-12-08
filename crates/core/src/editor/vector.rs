@@ -224,6 +224,8 @@ impl Editor {
             }
             _ => match tools::enclosed(art, at) {
                 Some((region, lowest)) => {
+                    // (under the lines round it, a pixel past their inner edge: no seam along it)
+                    let region = tools::reaching_under(&region, tools::FILL_UNDER_LINES);
                     let shape = VectorShape::filled(&region, colour);
                     art.shapes.insert(lowest.min(art.shapes.len()), shape);
                     true
@@ -776,5 +778,57 @@ mod tests {
         let before = art(&e);
         tap(&mut e, 80.0, 50.0);
         assert_eq!(art(&e).shapes[0].fill, before.shapes[0].fill);
+    }
+
+    /// A tester filled a ring of a black line with black: a faint light seam showed along the
+    /// line's inner edge, where the fill's soft edge met the line's (each covering part of those
+    /// pixels, the paper showed through). The fill now reaches a pixel under the line.
+    #[test]
+    fn a_fill_inside_a_line_leaves_no_seam_along_its_inner_edge() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorStroke);
+        e.set_brush_size(0.1);
+        e.set_colour(Rgba::BLACK);
+        // a ring round (100.4, 50.2), its line's middle 30.3 out (edges between pixels)
+        let (cx, cy, r) = (100.4f32, 50.2f32, 30.3f32);
+        let ring: Vec<(f32, f32)> = (0..=96)
+            .map(|i| {
+                let t = i as f32 / 96.0 * std::f32::consts::TAU;
+                (cx + r * t.cos(), cy + r * t.sin())
+            })
+            .collect();
+        drag(&mut e, &dense(&ring));
+        e.tap_tool(Tool::Fill);
+        assert!(tap(&mut e, cx, cy));
+        let a = art(&e);
+        assert!(a.shapes.len() == 2 && a.shapes[0].has_fill(), "a fill under the line");
+        let picture = a.render(200, 100);
+        // the line's middle is solid all round (the line is wide enough to say so)
+        for i in 0..24 {
+            let t = i as f32 / 24.0 * std::f32::consts::TAU;
+            let (x, y) = ((cx + r * t.cos()) as u32, (cy + r * t.sin()) as u32);
+            assert!(picture.pixel(x, y)[3] >= 250, "the line at {x}, {y}");
+        }
+        // every pixel inside the line's middle: solid (fill or line or both)
+        let mut thinnest = 255u8;
+        for y in 0..100u32 {
+            for x in 0..200u32 {
+                let d = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+                if d <= r - 0.5 {
+                    thinnest = thinnest.min(picture.pixel(x, y)[3]);
+                }
+            }
+        }
+        eprintln!("the thinnest pixel inside the line: alpha {thinnest}");
+        assert!(thinnest >= 250, "a seam: alpha {thinnest} inside the line");
+        // nothing of the fill past the line's outer edge: the outside as the line alone leaves it
+        let line_alone = tooncraft_engine::vector::VectorArt { shapes: vec![a.shapes[1].clone()] }.render(200, 100);
+        for y in 0..100u32 {
+            for x in 0..200u32 {
+                if (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy) >= r {
+                    assert_eq!(picture.pixel(x, y), line_alone.pixel(x, y), "outside at {x}, {y}");
+                }
+            }
+        }
     }
 }

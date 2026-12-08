@@ -398,19 +398,38 @@ pub fn recolour_reach(art: &VectorArt, index: usize, connected: bool) -> Vec<usi
 /// Outlines with a little width round their edges (so shapes that only touch overlap).
 fn grown(outlines: &[Vec<Vec2>]) -> Vec<Vec<Vec2>> {
     let mut out = outlines.to_vec();
-    for o in outlines {
-        let mut ring = o.clone();
-        if let Some(&f) = ring.first() {
-            ring.push(f);
-        }
-        let knots: Vec<crate::vector::outline::Knot> =
-            ring.iter().map(|p| crate::vector::outline::Knot { at: *p, radius: 0.05 }).collect();
-        let band = crate::vector::outline::outline(&knots, crate::brush::LineCap::Butt, crate::brush::LineJoin::Bevel);
-        if band.len() >= 3 {
-            out.push(band);
-        }
-    }
+    out.extend(outlines.iter().filter_map(|o| band(o, 0.05)));
     out
+}
+
+/// A band `radius` either side of the closed outline `o`; none for one too short.
+fn band(o: &[Vec2], radius: f32) -> Option<Vec<Vec2>> {
+    let ring: Vec<Vec2> = o.iter().chain(o.first()).copied().collect();
+    let knots: Vec<crate::vector::outline::Knot> =
+        ring.iter().map(|p| crate::vector::outline::Knot { at: *p, radius }).collect();
+    let band = crate::vector::outline::outline(&knots, crate::brush::LineCap::Butt, crate::brush::LineJoin::Bevel);
+    (band.len() >= 3).then_some(band)
+}
+
+/// How far a new fill reaches under the lines round its area, pixels: its edge then lies under
+/// them rather than along their soft inner edge, where the two edges' part-covered pixels let what
+/// lies behind show through as a faint seam.
+pub const FILL_UNDER_LINES: f32 = 1.0;
+
+/// `region` (as [`enclosed`] gives it: its edge, then the islands in it) with its edge carried out
+/// `by` pixels, under the lines round it; the islands as they are.
+pub fn reaching_under(region: &[Vec<Vec2>], by: f32) -> Vec<Vec<Vec2>> {
+    let Some(edge) = region.first() else { return Vec::new() };
+    let Some(ring) = band(edge, by) else { return region.to_vec() };
+    let pieces = boolean::joined(std::slice::from_ref(edge), &[ring]);
+    let outer =
+        pieces.iter().filter_map(|p| p.first()).max_by(|a, b| signed_area(a).abs().total_cmp(&signed_area(b).abs()));
+    match outer {
+        Some(o) if signed_area(o).abs() >= signed_area(edge).abs() => {
+            std::iter::once(o.clone()).chain(region.iter().skip(1).cloned()).collect()
+        }
+        _ => region.to_vec(),
+    }
 }
 
 /// Recolours shape `index`: its fill, or a line's stroke.
@@ -485,6 +504,19 @@ mod tests {
     fn ring(x0: f32, y0: f32, x1: f32, y1: f32, w: f32) -> VectorShape {
         let pts = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1), Vec2::new(x0, y0)];
         VectorShape::stroked(&pts, Rgba::BLACK, w, LineCap::Round, LineJoin::Round)
+    }
+
+    #[test]
+    fn a_fill_reaches_a_pixel_under_the_lines_round_it_and_keeps_its_islands() {
+        let region = vec![square(10.0, 10.0, 50.0, 40.0), square(20.0, 20.0, 30.0, 30.0)];
+        let grown = reaching_under(&region, FILL_UNDER_LINES);
+        assert_eq!(grown.len(), 2);
+        assert_eq!(grown[1], region[1]);
+        // 40 x 30 grown a pixel each way: 42 x 32, less at most a pixel at each corner
+        let area = signed_area(&grown[0]).abs();
+        assert!((42.0 * 32.0 - 4.0..=42.0 * 32.0 + 0.01).contains(&area), "{area}");
+        assert!(grown[0].iter().all(|p| p.x >= 8.99 && p.x <= 51.01 && p.y >= 8.99 && p.y <= 41.01));
+        assert!(reaching_under(&[], 1.0).is_empty());
     }
 
     #[test]

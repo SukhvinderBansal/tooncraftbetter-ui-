@@ -62,6 +62,16 @@ pub fn difference(subject: &[Vec<Vec2>], subject_fill: FillRule, cut: &[Vec<Vec2
     back(FloatOverlay::with_subj_and_clip(&clean, &clip).overlay(OverlayRule::Difference, Rule::NonZero))
 }
 
+/// Where `a` or `b` lies, each filled by non-zero on its own (so neither's turning way matters to
+/// the other).
+pub fn joined(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> Pieces {
+    let (s, c) = (points(a), points(b));
+    if s.is_empty() || c.is_empty() {
+        return union(if s.is_empty() { b } else { a }, FillRule::NonZero);
+    }
+    back(FloatOverlay::with_subj_and_clip(&s, &c).overlay(OverlayRule::Union, Rule::NonZero))
+}
+
 /// Where `a` and `b` overlap.
 pub fn intersection(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> Pieces {
     let (s, c) = (points(a), points(b));

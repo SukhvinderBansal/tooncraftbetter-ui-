@@ -31,11 +31,14 @@ pub struct InsertAt {
 pub fn content_bounds(clip: &Clip, frame: u32) -> Option<[f32; 4]> {
     let times = clip.row_times(frame);
     let mut b = None;
-    for (row, time) in clip.layers.iter().zip(times) {
-        let Some(time) = time.filter(|_| row.visible && !row.is_group()) else { continue };
+    for (i, (row, time)) in clip.layers.iter().zip(times).enumerate() {
+        let shows = row.visible && !row.is_group() && !groups::guided(&clip.layers, i);
+        let Some(time) = time.filter(|_| shows) else { continue };
         let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) else { continue };
         let local = i64::from(time.frame) - i64::from(d.start);
-        for l in d.layers.iter().filter(|l| l.visible && !l.is_group()) {
+        let shown =
+            d.layers.iter().enumerate().filter(|&(k, l)| l.visible && !l.is_group() && !groups::guided(&d.layers, k));
+        for (_, l) in shown {
             let painted = l.content_bounds();
             take_in(&mut b, row.world_at(l, &time, local, clip.fps, false), painted);
         }

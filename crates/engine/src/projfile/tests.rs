@@ -1219,6 +1219,63 @@ fn masking_records(files: &HashMap<String, Vec<u8>>) -> Vec<Value> {
         .collect()
 }
 
+/// Every layer record's guide key, across the scenes and symbol clips.
+fn guide_keys(files: &HashMap<String, Vec<u8>>) -> Vec<Value> {
+    files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .flat_map(|(_, v)| records(v).layers.into_values())
+        .filter_map(|(_, j)| j.get(crate::mask::GUIDE).cloned())
+        .collect()
+}
+
+/// Guides are kept in a key of their own on the layer's record, only for a guide (no masking
+/// record for it), read back, taken off again, and kept when something else on the record changes.
+/// A reader that doesn't know the key (an older version) reads the rest as before.
+#[test]
+fn guides_are_kept_in_a_key_of_their_own_only_where_one_is() {
+    use crate::mask::Masking;
+    let guide = Masking { guide: true, ..Masking::default() };
+    let both = Masking { clipped: true, guide: true, ..Masking::default() };
+    let (mut p, state) = sample();
+    p.scenes[0].layers[0].masking = guide;
+    p.scenes[0].layers[1].drawings[0].layers[0].masking = both;
+    let bytes = write(&p, &state, NOW).unwrap();
+    let back = read(&bytes).unwrap().project;
+    assert_eq!(back.scenes[0].layers[0].masking, guide);
+    assert_eq!(back.scenes[0].layers[1].masking, Masking::default());
+    assert_eq!(back.scenes[0].layers[1].drawings[0].layers[0].masking, both);
+    let (_, files) = unpack(&bytes);
+    assert_eq!(guide_keys(&files), vec![json!(true), json!(true)]);
+    // the masking record only for the masked one, its switches as ever (no guide in it)
+    assert_eq!(masking_records(&files), vec![json!({"v": 1, "cl": true, "hM": false, "iv": false})]);
+    // an older reader: the records' other keys read as they were
+    assert!(records_of(&files).iter().all(|j| j.get("Na").is_some() && j.get("Vi").is_some()));
+    // read and changed elsewhere: the key kept; taken off: gone
+    let mut edited = back.clone();
+    edited.scenes[0].layers[0].name = "Renamed".into();
+    edited.scenes[0].layers[1].drawings[0].layers[0].masking.guide = false;
+    let bytes = write(&edited, &state, NOW).unwrap();
+    let again = read(&bytes).unwrap().project;
+    assert_eq!((again.scenes[0].layers[0].name.as_str(), again.scenes[0].layers[0].masking), ("Renamed", guide));
+    assert_eq!(
+        again.scenes[0].layers[1].drawings[0].layers[0].masking,
+        Masking { clipped: true, ..Masking::default() }
+    );
+    let (_, files) = unpack(&bytes);
+    assert_eq!(guide_keys(&files), vec![json!(true)]);
+}
+
+/// Every layer record, across the scenes.
+fn records_of(files: &HashMap<String, Vec<u8>>) -> Vec<Value> {
+    files
+        .iter()
+        .filter(|(k, _)| k.ends_with(".tsanim"))
+        .flat_map(|(_, v)| records(v).layers.into_values())
+        .map(|(_, j)| j)
+        .collect()
+}
+
 #[test]
 fn masks_are_kept_in_the_file_only_where_a_switch_is_on() {
     use crate::mask::Masking;

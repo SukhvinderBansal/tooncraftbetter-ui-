@@ -165,7 +165,8 @@ fn cropped(bounds: [f32; 4], colour: impl Fn(f32, f32) -> [f32; 4]) -> Option<(u
 /// drawn.
 fn take_in_layers(b: &mut Option<[f32; 4]>, d: &Drawing, local: i64, map: impl Fn(&DrawingLayer) -> Affine) {
     for (i, l) in d.layers.iter().enumerate() {
-        if l.is_group() || l.opacity_at(local) <= 0.0 || groups::hidden_by(&d.layers, i, |l| !l.visible) {
+        let hidden = groups::hidden_by(&d.layers, i, |l| !l.visible) || groups::guided(&d.layers, i);
+        if l.is_group() || l.opacity_at(local) <= 0.0 || hidden {
             continue;
         }
         let painted = crate::nested::shown_bounds(l);
@@ -239,7 +240,7 @@ pub fn group_bounds(clip: &Clip, g: usize, frame: u32) -> Option<[f32; 4]> {
     let mut b = None;
     for k in g + 1..end {
         let (Some(row), Some(Some(time))) = (clip.layers.get(k), times.get(k)) else { continue };
-        if row.is_group() || !row.visible || !row.shows_on(time.frame) {
+        if row.is_group() || !row.visible || !row.shows_on(time.frame) || groups::guided(&clip.layers, k) {
             continue;
         }
         let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) else { continue };

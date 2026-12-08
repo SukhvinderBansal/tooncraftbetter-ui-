@@ -24,7 +24,7 @@ use crate::geom::Vec2;
 use crate::groups::Group;
 use crate::guides::Guides;
 use crate::keyframes::{Keyframes, OPACITY};
-use crate::mask::Masking;
+use crate::mask::{GUIDE, Masking};
 use crate::onion::{MAX_COUNT, OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{
@@ -1150,7 +1150,7 @@ impl Reader {
             drawings: Vec::new(),
             effects,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: Blend::PassThrough,
             group: None,
             depth: path.len(),
@@ -1323,7 +1323,7 @@ impl Reader {
             drawings,
             effects,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, Blend::PassThrough),
             group: None,
             depth: path.len(),
@@ -1580,7 +1580,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
@@ -1645,7 +1645,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
@@ -1724,7 +1724,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
@@ -1801,7 +1801,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, blending::NORMAL),
             group: None,
             depth: path.len(),
@@ -1889,7 +1889,7 @@ impl Reader {
             effects: Vec::new(),
             transform,
             groups: Vec::new(),
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, Blend::PassThrough),
             group: None,
             depth: path.len(),
@@ -2050,7 +2050,7 @@ impl Reader {
             keyframes,
             transform,
             effects,
-            masking: Masking::read(get(layer, "MD")),
+            masking: Masking::of(get(layer, "MD"), get(layer, GUIDE)),
             blend: blend_of(layer, Blend::PassThrough),
             collapsed: bool_at(layer, "co").unwrap_or(false),
             start: frame_at(layer, "sF"),
@@ -2321,7 +2321,7 @@ impl Reader {
         row.name = str_at(layer, "Na").unwrap_or(crate::video::ROW_NAME).to_owned();
         row.visible = bool_at(layer, "Vi").unwrap_or(true);
         row.locked = bool_at(layer, "Lo").unwrap_or(false);
-        row.masking = Masking::read(get(layer, "MD"));
+        row.masking = Masking::of(get(layer, "MD"), get(layer, GUIDE));
         row.depth = path.len();
         if named {
             let snap = Snap::VideoRow {

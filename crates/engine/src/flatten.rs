@@ -109,6 +109,8 @@ pub fn layers_picture(
         .iter()
         .map(|l| {
             let mut l = l.clone();
+            // merged as the canvas shows it: guides too
+            l.masking.guide = false;
             l.depth -= base;
             l.groups = l.groups.get(base..).unwrap_or_default().to_vec();
             if cap.is_none() {
@@ -138,6 +140,11 @@ pub fn rows_picture(
         let base = block.first().map_or(0, |r| r.depth);
         rows.extend(block.iter().map(|r| {
             let mut r = r.clone();
+            // merged as the canvas shows it: guides too
+            r.masking.guide = false;
+            for l in r.drawings.iter_mut().flat_map(|d| d.layers.iter_mut()) {
+                l.masking.guide = false;
+            }
             r.depth = r.depth.saturating_sub(base);
             if cap.is_none() {
                 r.effects.clear();

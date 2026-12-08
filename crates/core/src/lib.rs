@@ -432,6 +432,9 @@ pub enum RowAction {
     UnlockTransparency,
     SetAsFillReference,
     RemoveFillReference,
+    /// Made a guide (shown while working, never rendered), or made an ordinary row again.
+    SetAsGuide,
+    RemoveGuide,
     CreateSymbol,
     Rasterize,
     /// The row and the one under it made one (see `Editor::merge_rows_down`).
@@ -500,6 +503,16 @@ fn row_actions(
     groups
 }
 
+/// Puts a guide's item (`set`, or `remove` when it is one already: `guide`) last in the group of
+/// `groups` holding either of the fill reference's items (`fill`); none offered when `guide` is
+/// none.
+fn with_guide<T: Copy + PartialEq>(groups: &mut [Vec<T>], fill: [T; 2], guide: Option<bool>, [set, remove]: [T; 2]) {
+    let Some(on) = guide else { return };
+    if let Some(g) = groups.iter_mut().find(|g| g.iter().any(|a| fill.contains(a))) {
+        g.push(if on { remove } else { set });
+    }
+}
+
 /// A menu's mask items in order (`items`: Toggle, Hide, Show and Invert Mask), as `masks` offers
 /// them.
 fn mask_items<T: Copy>(masks: MaskMenu, [toggle, hide, show, invert]: [T; 4]) -> Vec<T> {
@@ -534,6 +547,8 @@ pub fn row_action_label(action: RowAction) -> String {
         RowAction::UnlockTransparency => "Unlock Transparency",
         RowAction::SetAsFillReference => "Set as Fill Reference",
         RowAction::RemoveFillReference => "Remove Fill Reference",
+        RowAction::SetAsGuide => "Set as Guide",
+        RowAction::RemoveGuide => "Remove Guide",
         RowAction::CreateSymbol => "Create Symbol",
         RowAction::Rasterize => "Rasterize",
         RowAction::MergeDown => "Merge Down",
@@ -563,6 +578,7 @@ pub fn row_action_icon(action: RowAction) -> icons::Icon {
         RowAction::Focus => Icon::Focus,
         RowAction::LockTransparency | RowAction::UnlockTransparency => Icon::AlphaLock,
         RowAction::SetAsFillReference | RowAction::RemoveFillReference => Icon::Fill,
+        RowAction::SetAsGuide | RowAction::RemoveGuide => Icon::Guides,
         RowAction::CreateSymbol => Icon::BadgeSymbol,
         RowAction::Rasterize => Icon::BadgePixel,
         RowAction::MergeDown => Icon::MergeDown,
@@ -642,6 +658,9 @@ pub enum LayerAction {
     UnlockTransparency,
     SetAsFillReference,
     RemoveFillReference,
+    /// Made a guide (shown while working, never rendered), or made an ordinary layer again.
+    SetAsGuide,
+    RemoveGuide,
     Clear,
     Delete,
     ToggleMask,
@@ -734,6 +753,8 @@ pub fn layer_action_label(action: LayerAction) -> String {
         LayerAction::UnlockTransparency => "Unlock Transparency",
         LayerAction::SetAsFillReference => "Set as Fill Reference",
         LayerAction::RemoveFillReference => "Remove Fill Reference",
+        LayerAction::SetAsGuide => "Set as Guide",
+        LayerAction::RemoveGuide => "Remove Guide",
         LayerAction::Clear => "Clear",
         LayerAction::Delete => "Delete",
         LayerAction::ToggleMask => "Toggle Mask",
@@ -764,6 +785,7 @@ pub fn layer_action_icon(action: LayerAction) -> icons::Icon {
         LayerAction::Duplicate => Icon::ActionDuplicate,
         LayerAction::LockTransparency | LayerAction::UnlockTransparency => Icon::AlphaLock,
         LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => Icon::Fill,
+        LayerAction::SetAsGuide | LayerAction::RemoveGuide => Icon::Guides,
         LayerAction::Clear => Icon::ClearLayer,
         LayerAction::Delete => Icon::Trash,
         LayerAction::ToggleMask => Icon::ClippingMask,
@@ -2857,6 +2879,7 @@ impl Session {
             LayerAction::Rasterize => e.rasterize_layer(i),
             LayerAction::MergeAllVisible => e.merge_all_visible(i),
             LayerAction::SetAsFillReference | LayerAction::RemoveFillReference => e.toggle_layer_fill_reference(i),
+            LayerAction::SetAsGuide | LayerAction::RemoveGuide => e.toggle_layer_guide(i),
             LayerAction::LockTransparency | LayerAction::UnlockTransparency => e.toggle_layer_alpha_lock(i),
             LayerAction::ToggleMask => e.toggle_layer_mask(i),
             LayerAction::HideMask => e.set_layer_mask_hidden(i, true),
@@ -2879,6 +2902,7 @@ impl Session {
             // only a pixel layer's transparency can be locked
             let symbol = layer.as_ref().is_some_and(|l| l.symbol);
             let untyped = layer.as_ref().is_some_and(|l| l.untyped);
+            let guide = layer.as_ref().map(|l| l.guide);
             let alpha_lock =
                 layer.filter(|l| !l.vector && !l.group && !l.symbol && !l.path && !l.untyped).map(|l| l.alpha_lock);
             let paste = e.can_paste_layers();
@@ -2891,6 +2915,9 @@ impl Session {
             };
             let mut groups =
                 layer_actions(locked, alpha_lock, fill_reference, e.layer_mask_menu(i), merges, paste, symbol);
+            use LayerAction as LA;
+            let fill = [LA::SetAsFillReference, LA::RemoveFillReference];
+            with_guide(&mut groups, fill, guide, [LA::SetAsGuide, LA::RemoveGuide]);
             // a layer of no kind yet holds nothing to clear
             if untyped {
                 for g in &mut groups {
@@ -2925,6 +2952,8 @@ impl Session {
                 e.can_paste_rows(),
                 e.can_merge_rows_down(i),
             );
+            let fill = [RowAction::SetAsFillReference, RowAction::RemoveFillReference];
+            with_guide(&mut groups, fill, e.row_guide(i), [RowAction::SetAsGuide, RowAction::RemoveGuide]);
             // a transform layer draws nothing: no fill reference, symbol, rasterizing or masks
             if placed {
                 use RowAction as A;
@@ -2970,6 +2999,7 @@ impl Session {
             RowAction::Clear => e.clear_chosen_rows(i),
             RowAction::Delete => e.delete_chosen(list, i),
             RowAction::SetAsFillReference | RowAction::RemoveFillReference => e.toggle_row_fill_reference(i),
+            RowAction::SetAsGuide | RowAction::RemoveGuide => e.toggle_row_guide(i),
             RowAction::LockTransparency | RowAction::UnlockTransparency => e.toggle_row_alpha_lock(i),
             RowAction::ToggleMask => e.toggle_row_mask(i),
             RowAction::HideMask => e.set_row_mask_hidden(i, true),
@@ -3763,7 +3793,7 @@ mod tests {
         let rows: Vec<RowAction> = [false, true]
             .into_iter()
             .flat_map(|on| row_actions(on, on, on, on, masks, false, true, true).into_iter().flatten())
-            .chain([RowAction::ShowMask, RowAction::ShowAllProperties])
+            .chain([RowAction::ShowMask, RowAction::ShowAllProperties, RowAction::SetAsGuide, RowAction::RemoveGuide])
             .collect();
         for a in &rows {
             assert!(!icons::icon_shapes(row_action_icon(*a)).is_empty(), "{a:?}");
@@ -3788,6 +3818,8 @@ mod tests {
             (RowAction::SetAsFillReference, LayerAction::SetAsFillReference),
             (RowAction::Rasterize, LayerAction::Rasterize),
             (RowAction::ToggleMask, LayerAction::ToggleMask),
+            (RowAction::SetAsGuide, LayerAction::SetAsGuide),
+            (RowAction::RemoveGuide, LayerAction::RemoveGuide),
             (RowAction::Clear, LayerAction::Clear),
             (RowAction::Delete, LayerAction::Delete),
         ] {

@@ -115,18 +115,24 @@ impl<T> Layered<T> {
 type Entry<T> = (Masking, BlendMode, Vec<Layered<T>>);
 
 /// The entries of `list` from `from` up to `to` (the top one first) laid out with their masks, each
-/// by `entry` (given its place and, for a group, what is in it laid out).
+/// by `entry` (given its place and, for a group, what is in it laid out). Guides (and what a guide
+/// group holds) are left out altogether, masks and all, unless `guides` says they show.
 fn nest<'a, E: Nested, T>(
     list: &'a [E],
     from: usize,
     to: usize,
+    guides: bool,
     entry: &mut dyn FnMut(usize, &'a E, Option<Vec<Layered<T>>>) -> Entry<T>,
 ) -> Vec<Layered<T>> {
     let mut level = Vec::new();
     let mut i = from;
     while let Some(e) = list.get(i).filter(|_| i < to) {
         let end = block_end(list, i).min(to);
-        let inner = e.is_group().then(|| nest(list, i + 1, end, entry));
+        if e.is_guide() && !guides {
+            i = end.max(i + 1);
+            continue;
+        }
+        let inner = e.is_group().then(|| nest(list, i + 1, end, guides, entry));
         level.push(entry(i, e, inner));
         i = end.max(i + 1);
     }
@@ -158,14 +164,37 @@ pub fn drawing_items<'a, T>(
 /// As [`drawing_items`], only the layers in `range` (what a group just before it holds), a group
 /// laying what `group` gives for it at its opacity there (its effects' picture) in place of what
 /// it holds, when it gives anything.
+/// Guides are left out (see [`drawing_part_with_guides`]).
 pub fn drawing_part<'a, T>(
     d: &'a Drawing,
     local: i64,
     range: Range<usize>,
+    leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
+    group: impl FnMut(&'a DrawingLayer, f32) -> Option<Vec<Layered<T>>>,
+) -> Vec<Layered<T>> {
+    drawing_part_as(d, local, range, false, leaf, group)
+}
+
+/// As [`drawing_part`], guide layers shown too (as the canvas shows them while working).
+pub fn drawing_part_with_guides<'a, T>(
+    d: &'a Drawing,
+    local: i64,
+    range: Range<usize>,
+    leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
+    group: impl FnMut(&'a DrawingLayer, f32) -> Option<Vec<Layered<T>>>,
+) -> Vec<Layered<T>> {
+    drawing_part_as(d, local, range, true, leaf, group)
+}
+
+fn drawing_part_as<'a, T>(
+    d: &'a Drawing,
+    local: i64,
+    range: Range<usize>,
+    guides: bool,
     mut leaf: impl FnMut(&'a DrawingLayer) -> Vec<Layered<T>>,
     mut group: impl FnMut(&'a DrawingLayer, f32) -> Option<Vec<Layered<T>>>,
 ) -> Vec<Layered<T>> {
-    nest(&d.layers, range.start, range.end, &mut |_, l: &'a DrawingLayer, inner| {
+    nest(&d.layers, range.start, range.end, guides, &mut |_, l: &'a DrawingLayer, inner| {
         let items = match inner {
             _ if !l.visible => Vec::new(),
             Some(content) => {
@@ -200,15 +229,38 @@ pub fn clip_items<'a, T>(
 /// As [`clip_items`], only the rows in `range` (what a group just before it holds), a group of
 /// rows laying what `group` gives for it at its opacity there (its effects' picture) in place of
 /// what it holds, when it gives anything.
+/// Guide rows are left out (see [`clip_part_with_guides`]).
 pub fn clip_part<'a, T>(
     clip: &'a Clip,
     frame: u32,
     range: Range<usize>,
+    items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
+    group: impl FnMut(&'a AnimationLayer, f32) -> Option<Vec<Layered<T>>>,
+) -> Vec<Layered<T>> {
+    clip_part_as(clip, frame, range, false, items, group)
+}
+
+/// As [`clip_part`], guide rows shown too (as the canvas shows them while working).
+pub fn clip_part_with_guides<'a, T>(
+    clip: &'a Clip,
+    frame: u32,
+    range: Range<usize>,
+    items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
+    group: impl FnMut(&'a AnimationLayer, f32) -> Option<Vec<Layered<T>>>,
+) -> Vec<Layered<T>> {
+    clip_part_as(clip, frame, range, true, items, group)
+}
+
+fn clip_part_as<'a, T>(
+    clip: &'a Clip,
+    frame: u32,
+    range: Range<usize>,
+    guides: bool,
     mut items: impl FnMut(&'a AnimationLayer, &RowTime) -> Vec<Layered<T>>,
     mut group: impl FnMut(&'a AnimationLayer, f32) -> Option<Vec<Layered<T>>>,
 ) -> Vec<Layered<T>> {
     let times = clip.row_times(frame);
-    nest(&clip.layers, range.start, range.end, &mut |i, r: &'a AnimationLayer, inner| {
+    nest(&clip.layers, range.start, range.end, guides, &mut |i, r: &'a AnimationLayer, inner| {
         let time = times.get(i).and_then(Option::as_ref);
         let opacity = time.map_or(0.0, |t| r.opacity_at(t.frame));
         let items = match (inner, time) {
@@ -512,6 +564,51 @@ mod tests {
         assert_eq!(base, &[Layered::One("#2".to_owned())]);
         assert_eq!(members, &[Layered::One("#3".to_owned()), Layered::One("#4".to_owned())]);
         assert_eq!(mapped.leaves().len(), laid.leaves().len());
+    }
+
+    #[test]
+    fn guides_show_only_when_asked_and_never_take_part_in_masks() {
+        let mut p = Project::new("g", 4, 4, 24);
+        // top first: a (clipped), b (a guide), c; then G (a guide group) holding e
+        let mut a = p.new_drawing_layer("a");
+        let mut b = p.new_drawing_layer("b");
+        let c = p.new_drawing_layer("c");
+        let mut g = p.new_layer_group("G");
+        let mut e = p.new_drawing_layer("e");
+        a.masking.clipped = true;
+        b.masking.guide = true;
+        g.masking.guide = true;
+        e.depth = 1;
+        let ids = [a.id, b.id, c.id, g.id, e.id];
+        let name = |l: &DrawingLayer| ids.iter().position(|i| *i == l.id).unwrap_or(9) as u32;
+        let mut d = p.new_drawing(1, 1);
+        d.layers = vec![a, b, c, g, e];
+        // what the work renders: no guide, a masked by c (the guide b between them takes no part)
+        let rendered = drawing_items(&d, 0, |l| one(name(l)));
+        let by_c = Layered::Masked {
+            base: one(2),
+            show_base: true,
+            inverted: false,
+            members: one(0),
+            blend: BlendMode::Normal,
+        };
+        assert_eq!(rendered, vec![by_c]);
+        // on the canvas while working: every guide shown, a masked by the guide b under it
+        let shown = drawing_part_with_guides(&d, 0, 0..d.layers.len(), |l| one(name(l)), |_, _| None);
+        let names: Vec<u32> = shown.iter().flat_map(Layered::leaves).copied().collect();
+        assert_eq!(names, vec![4, 2, 1, 0]);
+        // rows the same: a guide row lays nothing in what is rendered, everything on the canvas
+        let mut p = Project::new("r", 4, 4, 24);
+        let mut guide = p.new_animation_layer("guide");
+        guide.drawings.push(p.new_drawing(1, 1));
+        guide.masking.guide = true;
+        p.scenes[0].layers.insert(0, guide);
+        let c = &p.scenes[0];
+        let rows: Vec<u64> = c.layers.iter().map(|r| r.id).collect();
+        let named = |r: &AnimationLayer, _: &RowTime| one(rows.iter().position(|i| *i == r.id).unwrap_or(9) as u32);
+        assert_eq!(clip_items(c, 1, named), one(1));
+        let shown = clip_part_with_guides(c, 1, 0..c.layers.len(), named, |_, _| None);
+        assert_eq!(shown, vec![Layered::One(1), Layered::One(0)]);
     }
 
     #[test]

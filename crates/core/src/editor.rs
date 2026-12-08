@@ -11,7 +11,7 @@ use tooncraft_engine::colour::Rgba;
 use tooncraft_engine::fill::{self, FillBlend, FillSettings, Pour};
 use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::history::History;
-use tooncraft_engine::layered::{Layered, clip_part, drawing_items, drawing_part, row_items};
+use tooncraft_engine::layered::{Layered, clip_part_with_guides, drawing_items, drawing_part_with_guides, row_items};
 use tooncraft_engine::mask::Masking;
 use tooncraft_engine::onion::{Ghost, OnionOrder, OnionSkin};
 use tooncraft_engine::paint::{PaintMode, StrokePaint};
@@ -576,6 +576,8 @@ pub struct RowInfo {
     pub alpha_lock: bool,
     /// Masked by the row under it (its row shows the mask's arrow).
     pub clipped: bool,
+    /// A guide row: shown while working, never rendered (its row shows the guide's marker).
+    pub guide: bool,
     pub selected: bool,
     pub cells: Vec<CellInfo>,
     /// The lines keyframe mode's property rows take under it (their headers counted; none while
@@ -600,6 +602,8 @@ pub struct DrawingLayerInfo {
     pub alpha_lock: bool,
     /// Masked by the layer under it (its row shows the mask's arrow).
     pub clipped: bool,
+    /// A guide layer: shown while working, never rendered (its row shows the guide's marker).
+    pub guide: bool,
     pub selected: bool,
     /// Changes whenever its thumbnail would.
     pub version: u64,
@@ -4541,6 +4545,7 @@ impl Editor {
                     fill_reference: l.fill_reference,
                     alpha_lock: l.alpha_lock,
                     clipped: l.masking.clipped,
+                    guide: l.masking.guide,
                     selected: i == sel,
                     version: self.layer_thumbnail_version(d, i),
                     vector: l.is_vector(),
@@ -5522,6 +5527,7 @@ impl Editor {
                     fill_reference: row.fill_reference,
                     alpha_lock: row.alpha_lock,
                     clipped: row.masking.clipped,
+                    guide: row.masking.guide,
                     selected: i == self.layer,
                     cells: row
                         .drawings
@@ -5692,7 +5698,8 @@ impl Editor {
                 blend,
             })])
         };
-        let rows = clip_part(
+        // (guides show on the canvas while working, never in what the work renders)
+        let rows = clip_part_with_guides(
             clip,
             frame,
             0..clip.layers.len(),
@@ -5722,7 +5729,7 @@ impl Editor {
                 } else if let Some(d) = row.drawing_at(time.frame).and_then(|j| row.drawings.get(j)) {
                     let local = i64::from(time.frame) - i64::from(d.start);
                     let shown = 0..d.layers.len();
-                    let content = drawing_part(
+                    let content = drawing_part_with_guides(
                         d,
                         local,
                         shown,

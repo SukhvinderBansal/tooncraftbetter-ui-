@@ -19,6 +19,10 @@ pub trait Nested {
     fn is_group(&self) -> bool;
     /// A group whose members are folded away in the lists.
     fn is_collapsed(&self) -> bool;
+    /// A guide: shown while working, never rendered (see `mask`); nothing is one unless it says so.
+    fn is_guide(&self) -> bool {
+        false
+    }
 }
 
 /// A group's own state, beyond what every layer has.
@@ -51,6 +55,12 @@ pub fn parent<T: Nested>(list: &[T], i: usize) -> Option<usize> {
 }
 
 /// The groups entry `i` is in, outermost first.
+/// Whether entry `i` of `list` is a guide or inside a guide group: never rendered (see `mask`).
+pub fn guided<T: Nested>(list: &[T], i: usize) -> bool {
+    let guide = |k: usize| list.get(k).is_some_and(Nested::is_guide);
+    guide(i) || ancestors(list, i).into_iter().any(guide)
+}
+
 pub fn ancestors<T: Nested>(list: &[T], i: usize) -> Vec<usize> {
     let mut out = Vec::new();
     let mut at = i;

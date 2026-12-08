@@ -658,9 +658,9 @@ private fun RowCell(
     }
     val visible = row?.visible ?: tl.backgroundVisible
     if (row != null) {
-        RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, z.rowEyeX, row.visible, ground)
+        RowMarkers(0f, 0f, z.timelineRow, row.locked, row.alphaLock, row.fillReference, row.guide, z.rowEyeX, row.visible, ground)
     } else {
-        RowMarkers(0f, 0f, z.timelineRow, tl.paperLocked, false, false, z.rowEyeX, visible, ground)
+        RowMarkers(0f, 0f, z.timelineRow, tl.paperLocked, false, false, false, z.rowEyeX, visible, ground)
     }
     // a sound row's speaker stands where the eye is
     val sound = row?.sound == true

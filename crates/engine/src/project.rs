@@ -106,6 +106,9 @@ impl Nested for DrawingLayer {
     fn is_collapsed(&self) -> bool {
         self.group.is_some_and(|g| g.collapsed)
     }
+    fn is_guide(&self) -> bool {
+        self.masking.guide
+    }
 }
 
 impl Nested for AnimationLayer {
@@ -120,6 +123,9 @@ impl Nested for AnimationLayer {
     }
     fn is_collapsed(&self) -> bool {
         self.group.is_some_and(|g| g.collapsed)
+    }
+    fn is_guide(&self) -> bool {
+        self.masking.guide
     }
 }
 

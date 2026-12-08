@@ -310,10 +310,10 @@ pub fn video_psd(
     Ok(job.write(&all, canvas, Some(composite), PsdTimeline::Video { total, fps }))
 }
 
-/// Whether row `row` has a place in a PSD: a camera, a sound row and a video row have none (a
-/// symbol showing a video's clip keeps its picture).
+/// Whether row `row` has a place in a PSD: a camera, a sound row, a video row and a guide (with
+/// what a guide group holds) have none (a symbol showing a video's clip keeps its picture).
 fn pictured(row: &AnimationLayer) -> bool {
-    !(row.is_camera() || row.sound || row.video.is_some())
+    !(row.is_camera() || row.sound || row.video.is_some() || row.masking.guide)
 }
 
 /// The paper's record: an opaque layer of its colour at frame `frame`, named after its row, shown
@@ -463,6 +463,11 @@ impl Walk<'_> {
         let mut i = range.start;
         while let Some(l) = d.layers.get(i).filter(|_| i < range.end) {
             let end = block_end(&d.layers, i).min(range.end);
+            // a guide layer (and what a guide group holds) is never in what is made
+            if l.masking.guide {
+                i = end.max(i + 1);
+                continue;
+            }
             let entry = |part, blend| Entry {
                 name: name.unwrap_or(&l.name).to_owned(),
                 part,

@@ -583,7 +583,8 @@ fn row_cell(
     // the markers and the eye stay at the row's right
     let row_rect = full;
     let visible = row.map_or(tl.background_visible, |r| r.visible);
-    let flags = row.map_or((tl.paper_locked, false, false), |r| (r.locked, r.alpha_lock, r.fill_reference));
+    let flags =
+        row.map_or((tl.paper_locked, false, false, false), |r| (r.locked, r.alpha_lock, r.fill_reference, r.guide));
     crate::layers::markers(p, row_rect, flags, chrome::ROW_EYE_X, visible, selected);
     let eye = eye_rect(row_rect);
     // a sound row's speaker stands where the eye is

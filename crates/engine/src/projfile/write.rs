@@ -30,7 +30,7 @@ use crate::folders::FolderItem;
 use crate::geom::{Affine, Vec2};
 use crate::groups::{self, Nested};
 use crate::keyframes::Keyframes;
-use crate::mask::Masking;
+use crate::mask::{GUIDE, Masking};
 use crate::onion::{OnionMode, OnionOrder, OnionSkin};
 use crate::playback::{Loop, LoopMode};
 use crate::project::{AnimationLayer, Clip, Drawing, DrawingLayer, Id, Project};
@@ -222,6 +222,9 @@ fn base(
     if masking.any() {
         m.insert("MD".into(), masking.json());
     }
+    if masking.guide {
+        m.insert(GUIDE.into(), json!(true));
+    }
     m.insert("LD".into(), json!(now));
     m
 }
@@ -234,9 +237,16 @@ fn with(mut m: Map<String, Value>, more: Value) -> Value {
 }
 
 /// A layer's masking switches written over its record's masking record, its other keys kept; none
-/// kept once every switch is off (as files keep them).
+/// kept once every switch is off (as files keep them). Its guide key the same: kept only for a guide.
 fn set_masking(patch: &mut Patch, was: Masking, now: Masking) {
-    if was == now {
+    if was.guide != now.guide {
+        if now.guide {
+            patch.set(GUIDE, json!(true));
+        } else {
+            patch.remove(GUIDE);
+        }
+    }
+    if (Masking { guide: now.guide, ..was }) == now {
         return;
     }
     if !now.any() {

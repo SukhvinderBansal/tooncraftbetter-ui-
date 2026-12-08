@@ -229,7 +229,7 @@ mod tests {
             ink.fill_reference = true;
             ink.opacity = 0.75;
             ink.alpha_lock = true;
-            ink.masking = Masking { clipped: true, hidden: true, inverted: true };
+            ink.masking = Masking { clipped: true, hidden: true, inverted: true, guide: false };
             ink.blend = Blend::Mode(BlendMode::Multiply);
             key(&mut ink.keyframes, 1, 0.5);
             ink.effects = vec![blur];
@@ -238,7 +238,7 @@ mod tests {
         p.separate_drawing(&mut clip, 1, 1).unwrap();
         let row = &clip.layers[1];
         assert_eq!((row.name.as_str(), row.visible, row.locked, row.fill_reference), ("Ink", false, true, true));
-        assert_eq!(row.masking, Masking { clipped: true, hidden: true, inverted: true });
+        assert_eq!(row.masking, Masking { clipped: true, hidden: true, inverted: true, guide: false });
         assert_eq!(row.blend, Blend::Mode(BlendMode::Multiply));
         assert_eq!((row.opacity, row.alpha_lock), (1.0, false));
         assert!(row.keyframes.is_empty(), "the row has no keys");

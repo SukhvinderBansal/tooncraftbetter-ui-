@@ -10,6 +10,12 @@
 //! base masks everything away (or nothing, inverted).
 //!
 //! The same holds for a drawing's layers and for a scene's rows.
+//!
+//! Beside the three switches a layer or row keeps whether it is a *guide*: shown on the canvas while
+//! the work is made, but never in what the work renders (exports, thumbnails, the symbols that show
+//! it, the picture a project file keeps), where it takes no part at all, its masks included. Files
+//! keep it in a key of its own on the layer's record ([`GUIDE`]), written only for a guide, which
+//! readers that don't know it pass over.
 
 use serde_json::{Value, json};
 
@@ -18,7 +24,10 @@ use crate::layered::Layered;
 use crate::projfile::json::bool_at;
 use crate::raster::Raster;
 
-/// A layer's or row's masking switches, as project files keep them.
+/// The key a layer's record keeps `true` in when it is a guide (none otherwise).
+pub const GUIDE: &str = "guideLayer";
+
+/// A layer's or row's masking switches, as project files keep them, and whether it is a guide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Masking {
     /// Masked by the layer under it (the nearest one under it that isn't).
@@ -27,13 +36,21 @@ pub struct Masking {
     pub hidden: bool,
     /// Used as a mask, it keeps what is over it where it isn't painted.
     pub inverted: bool,
+    /// A guide: shown on the canvas while working, never rendered (see the module's notes).
+    pub guide: bool,
 }
 
 impl Masking {
     /// The switches from a layer record's masking record (each off when missing).
     pub fn read(v: Option<&Value>) -> Masking {
         let on = |key: &str| v.and_then(|m| bool_at(m, key)).unwrap_or(false);
-        Masking { clipped: on("cl"), hidden: on("hM"), inverted: on("iv") }
+        Masking { clipped: on("cl"), hidden: on("hM"), inverted: on("iv"), guide: false }
+    }
+
+    /// The switches from a layer record's masking record (`md`) and its guide key (`guide`, see
+    /// [`GUIDE`]); each off when missing.
+    pub fn of(md: Option<&Value>, guide: Option<&Value>) -> Masking {
+        Masking { guide: guide.and_then(Value::as_bool).unwrap_or(false), ..Masking::read(md) }
     }
 
     /// The masking record a layer record keeps (files keep one only when a switch is on).
@@ -41,7 +58,7 @@ impl Masking {
         json!({"v": 1, "cl": self.clipped, "hM": self.hidden, "iv": self.inverted})
     }
 
-    /// Whether any switch is on.
+    /// Whether any mask switch is on (being a guide isn't one: files keep it apart).
     pub fn any(self) -> bool {
         self.clipped || self.hidden || self.inverted
     }
@@ -129,7 +146,7 @@ mod tests {
     #[test]
     fn the_switches_are_read_and_written_as_files_keep_them() {
         let m = Masking::read(Some(&json!({"v": 1, "cl": true, "hM": false, "iv": true})));
-        assert_eq!(m, Masking { clipped: true, hidden: false, inverted: true });
+        assert_eq!(m, Masking { clipped: true, hidden: false, inverted: true, guide: false });
         assert_eq!(m.json(), json!({"v": 1, "cl": true, "hM": false, "iv": true}));
         assert!(m.any() && !Masking::default().any());
         assert_eq!(Masking::read(None), Masking::default());

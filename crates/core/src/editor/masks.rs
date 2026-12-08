@@ -1,5 +1,6 @@
 //! Layer masks in the editor: the layer and row menus' Toggle Mask, Hide Mask (Show Mask) and
-//! Invert Mask, and the selection's Create Mask. Each is one undo step.
+//! Invert Mask, and the selection's Create Mask; and guides, the menus' Set as Guide (Remove
+//! Guide). Each is one undo step.
 
 use crate::editor::Step;
 use tooncraft_engine::keyframes::Keyframes;
@@ -61,6 +62,35 @@ impl Editor {
     /// Invert Mask on row `index`.
     pub fn invert_row_mask(&mut self, index: usize) -> bool {
         self.edit_row_masking(index, |m| m.inverted = !m.inverted)
+    }
+
+    /// Set as Guide or Remove Guide on layer `index` of the current drawing: shown on the canvas
+    /// while working, never rendered (see `tooncraft_engine::mask`), or an ordinary layer again.
+    pub fn toggle_layer_guide(&mut self, index: usize) -> bool {
+        self.edit_drawing_layer(Step::Guide, index, |l| {
+            l.masking.guide = !l.masking.guide;
+            true
+        })
+    }
+
+    /// Set as Guide or Remove Guide on row `index` (see [`Editor::row_guide`] for the rows that
+    /// can be one).
+    pub fn toggle_row_guide(&mut self, index: usize) -> bool {
+        if self.row_guide(index).is_none() {
+            return false;
+        }
+        self.edit_row(Step::Guide, index, |r| {
+            r.masking.guide = !r.masking.guide;
+            true
+        })
+    }
+
+    /// Whether row `index` is a guide; none for a row that can't be one: the paper's, the camera,
+    /// a sound row and a transform layer (they draw nothing of their own to guide by).
+    pub fn row_guide(&self, index: usize) -> Option<bool> {
+        let r = self.clip()?.layers.get(index)?;
+        let drawn = !(r.is_camera() || r.sound || r.transform_layer.is_some());
+        drawn.then_some(r.masking.guide)
     }
 
     /// What the menu of layer `index` of the current drawing (from the top) offers about masks.
@@ -216,6 +246,106 @@ mod tests {
         e.current_drawing().unwrap().layers.iter().map(|l| l.masking).collect()
     }
 
+    /// A layer guide: one undo step from either menu; the canvas shows it, what the work renders
+    /// (the frame the pipette, exports and the file's picture read) never does.
+    #[test]
+    fn a_guide_layer_shows_on_the_canvas_and_never_in_what_is_rendered() {
+        use tooncraft_engine::layered::{colour_at, frame_stack};
+        let mut e = editor();
+        assert!(e.toggle_layer_guide(0));
+        assert!(masking(&e)[0].guide && e.drawing_layers()[0].guide);
+        let f = e.render_frame();
+        assert_eq!(f.layers.iter().flat_map(Layered::leaves).count(), 2, "both on the canvas");
+        let clip = e.clip().unwrap();
+        let stack = frame_stack(clip, 1, None, false);
+        assert_eq!(colour_at(&stack, [0.0; 4], 10.0, 10.0), [0.0; 4], "the red guide left out");
+        assert_eq!(colour_at(&stack, [0.0; 4], 50.0, 50.0), [0.0, 0.0, 0.0, 1.0]);
+        let size = e.canvas_size();
+        let px = tooncraft_engine::export::render::frame(
+            clip,
+            &e.project.file,
+            1,
+            size,
+            size.0,
+            size.1,
+            tooncraft_engine::export::render::Resampling::Standard,
+            4096,
+        );
+        let at = |x: usize, y: usize| px[(y * 200 + x) * 4..][..4].to_vec();
+        // (the paper, white, where the guide was)
+        assert_eq!((at(10, 10), at(50, 50)), (vec![255; 4], BLACK.to_vec()), "exported without it");
+        // one undo step, either way
+        assert!(e.undo());
+        assert!(!masking(&e)[0].guide);
+    }
+
+    /// Rows can be guides and masks on every timeline: the scene's, and inside a symbol's clip (an
+    /// animation clip opened with Edit Clip). The row menus offer them there, and the symbol
+    /// showing the clip leaves the guide row out while the clip's own canvas shows it.
+    #[test]
+    fn rows_are_guides_and_masks_on_every_timeline_level() {
+        use crate::{LayerAction, RowAction, Session};
+        let has = |groups: Vec<Vec<RowAction>>, a: RowAction| groups.iter().flatten().any(|x| *x == a);
+        let s = Session::with_canvas(200, 100, 12);
+        // the scene's timeline: Set as Guide, then Remove Guide
+        assert!(has(s.row_menu(0), RowAction::SetAsGuide));
+        assert!(s.row_action(0, RowAction::SetAsGuide));
+        assert!(s.timeline().rows[0].guide);
+        assert!(has(s.row_menu(0), RowAction::RemoveGuide) && !has(s.row_menu(0), RowAction::SetAsGuide));
+        assert!(s.row_action(0, RowAction::RemoveGuide));
+        assert!(!s.timeline().rows[0].guide);
+        // the layer menu the same
+        let layer = |s: &Session| s.layer_menu(0).into_iter().flatten().collect::<Vec<_>>();
+        assert!(layer(&s).contains(&LayerAction::SetAsGuide));
+        assert!(s.layer_action(0, LayerAction::SetAsGuide));
+        assert!(layer(&s).contains(&LayerAction::RemoveGuide));
+        assert!(s.layer_action(0, LayerAction::RemoveGuide));
+        // inside a symbol's clip: red over a black square on two rows of the clip
+        let sym = s.with(|st| {
+            let e = &mut st.editor;
+            if let Some(d) = e.current_drawing_mut() {
+                d.layers[0].pixels.paste(40, 40, 20, 20, &BLACK.repeat(20 * 20));
+            }
+            assert!(e.create_symbol_from_rows(0));
+            let sym = e.project.symbols.iter().next().map(|s| s.clip.id).unwrap();
+            assert!(e.edit_clip(0));
+            assert!(e.add_layer());
+            if let Some(d) = e.current_drawing_mut() {
+                d.layers[0].pixels.paste(0, 0, 200, 100, &[255, 0, 0, 255].repeat(200 * 100));
+            }
+            assert_eq!(e.clip().map(|c| c.id), Some(sym));
+            sym
+        });
+        let rows = s.timeline().rows;
+        assert_eq!(rows.len(), 2, "the clip's own rows");
+        let menu = s.row_menu(0);
+        assert!(has(menu.clone(), RowAction::ToggleMask) && has(menu, RowAction::SetAsGuide));
+        assert!(s.row_action(0, RowAction::SetAsGuide));
+        assert!(s.timeline().rows[0].guide);
+        s.with(|st| {
+            let e = &mut st.editor;
+            let f = e.render_frame();
+            // (beside the faint picture of the clip it was entered from)
+            let own = f.layers.iter().flat_map(Layered::leaves).filter(|l| l.id != super::super::symbols::CONTEXT_ID);
+            assert_eq!(own.count(), 2, "the clip's canvas shows its guide");
+            // the symbol showing the clip: the square alone
+            let picture = e.project.symbol_picture(sym, 1).unwrap();
+            assert_eq!(picture.pixel(10, 10), [0; 4]);
+            assert_eq!(picture.pixel(50, 50), BLACK);
+        });
+        // a mask among the clip's rows: the red row kept to the square (shown again, as a mask)
+        assert!(s.row_action(0, RowAction::RemoveGuide));
+        assert!(s.row_action(0, RowAction::ToggleMask));
+        assert!(s.timeline().rows[0].clipped);
+        s.with(|st| {
+            let picture = st.editor.project.symbol_picture(sym, 1).unwrap();
+            assert_eq!(picture.pixel(10, 10), [0; 4]);
+            assert_eq!(picture.pixel(50, 50), [255, 0, 0, 255]);
+        });
+        assert!(s.leave_symbol());
+        assert_eq!(s.timeline().rows.len(), 1, "back on the scene's timeline");
+    }
+
     #[test]
     fn toggle_hide_show_and_invert_change_the_switches_one_step_each() {
         let mut e = editor();
@@ -230,12 +360,12 @@ mod tests {
         assert!(e.set_layer_mask_hidden(1, true));
         assert_eq!(e.layer_mask_menu(1), MaskMenu { toggle: false, hide: Some(true), invert: true });
         assert!(e.invert_layer_mask(1));
-        assert_eq!(masking(&e)[1], Masking { clipped: false, hidden: true, inverted: true });
+        assert_eq!(masking(&e)[1], Masking { clipped: false, hidden: true, inverted: true, guide: false });
         // Show Mask turns it the right way out too, in one step
         assert!(e.set_layer_mask_hidden(1, false));
         assert_eq!(masking(&e)[1], Masking::default());
         e.undo();
-        assert_eq!(masking(&e)[1], Masking { clipped: false, hidden: true, inverted: true });
+        assert_eq!(masking(&e)[1], Masking { clipped: false, hidden: true, inverted: true, guide: false });
         // rows: the paper's row under the bottom one
         assert_eq!(e.row_mask_menu(0), MaskMenu { toggle: true, ..MaskMenu::default() });
         assert!(e.toggle_row_mask(0) && e.clip().unwrap().layers[0].masking.clipped);

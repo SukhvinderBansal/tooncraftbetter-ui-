@@ -273,7 +273,7 @@ fn layer_row(
     }
     // the markers and the eye stay at the row's right
     let row = row.translate(vec2(-indent, 0.0));
-    let flags = (layer.locked, layer.alpha_lock, layer.fill_reference);
+    let flags = (layer.locked, layer.alpha_lock, layer.fill_reference, layer.guide);
     markers_on(p, row, flags, chrome::LAYER_EYE_X, layer.visible, under);
     let eye = eye_rect(row);
     let icon = if layer.visible { Icon::Eye } else { Icon::EyeClosed };
@@ -505,18 +505,22 @@ fn clicked_outside(ui: &Ui, card: Rect) -> bool {
 }
 
 /// A timeline row's markers (a locked row's padlock, a locked transparency's, a fill reference's
-/// bucket) before its eye; `flags`: locked, transparency locked, fill reference.
-pub fn markers(p: &egui::Painter, row: Rect, flags: (bool, bool, bool), eye_x: f32, visible: bool, selected: bool) {
+/// bucket, a guide's lines) before its eye; `flags`: locked, transparency locked, fill reference,
+/// guide.
+pub fn markers(p: &egui::Painter, row: Rect, flags: Flags, eye_x: f32, visible: bool, selected: bool) {
     let under = if selected { theme().row_selected } else { theme().row };
     markers_on(p, row, flags, eye_x, visible, under);
 }
 
 /// The markers of a row whose eye is at `eye_x`, drawn on `under`; faded while it is hidden.
-fn markers_on(p: &egui::Painter, row: Rect, flags: (bool, bool, bool), eye_x: f32, visible: bool, under: u32) {
+/// A row's marked states: locked, transparency locked, fill reference, guide.
+pub type Flags = (bool, bool, bool, bool);
+
+fn markers_on(p: &egui::Painter, row: Rect, flags: Flags, eye_x: f32, visible: bool, under: u32) {
     let ink = c(crate::ui::ink_on(under));
     let colour = if visible { ink } else { ink.gamma_multiply(0.4) };
-    let (locked, alpha_lock, fill_reference) = flags;
-    for m in tooncraft_core::chrome::row_markers(locked, alpha_lock, fill_reference, eye_x) {
+    let (locked, alpha_lock, fill_reference, guide) = flags;
+    for m in tooncraft_core::chrome::row_markers(locked, alpha_lock, fill_reference, guide, eye_x) {
         let at = Rect::from_min_size(
             pos2(row.left() + m.x, row.center().y - tooncraft_core::chrome::MARKER / 2.0),
             vec2(tooncraft_core::chrome::MARKER, tooncraft_core::chrome::MARKER),

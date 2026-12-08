@@ -316,7 +316,7 @@ private fun LayerRow(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { Label(layer.name, 15f, ink) }
         }
     }
-    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, z.layerEyeX, layer.visible, ground)
+    RowMarkers(0f, 0f, z.panelRow, layer.locked, layer.alphaLock, layer.fillReference, layer.guide, z.layerEyeX, layer.visible, ground)
     val eye = if (layer.visible) Icon.EYE else Icon.EYE_CLOSED
     // the eye is a quick button in the row's text colour
     val eyeColour = ink
@@ -457,7 +457,7 @@ private fun <T> Menu(at: MenuPlace, kind: PanelMenuKind, source: Bounds, groups:
 }
 
 /**
- * A row's markers (a locked row's padlock, a locked transparency's, a fill reference's bucket) before its eye at
+ * A row's markers (a locked row's padlock, a locked transparency's, a fill reference's bucket, a guide's lines) before its eye at
  * [eyeX], on the row's ground [under]; faded while it is hidden.
  */
 @Composable
@@ -468,6 +468,7 @@ fun RowMarkers(
     locked: Boolean,
     alphaLock: Boolean,
     fillReference: Boolean,
+    guide: Boolean,
     eyeX: Float,
     visible: Boolean,
     under: UInt,
@@ -476,7 +477,7 @@ fun RowMarkers(
     val colour = if (visible) ink else ink.copy(alpha = 0.4f)
     val ground = rgb(under)
     val side = Look.sizes.marker
-    for (m in rowMarkers(locked, alphaLock, fillReference, eyeX)) {
+    for (m in rowMarkers(locked, alphaLock, fillReference, guide, eyeX)) {
         At(left + m.x, top + (rowH - side) / 2f, side, side) {
             Canvas(Modifier.fillMaxSize()) { drawIcon(m.icon, colour, ground) }
         }

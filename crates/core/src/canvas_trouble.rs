@@ -92,16 +92,17 @@ pub(crate) const USUAL_WAY_CRASHES: &str =
 
 /// Whether the canvas's devices on the GPU named `name` are made with OpenGL ES, not the usual way
 /// (`vulkan`: the usual way picked is Vulkan): a PowerVR Rogue GE8xxx (GE8100, GE8300, GE8320 and
-/// the like), whose Vulkan driver took the app down a few seconds after a project opened on every
-/// phone with one seen, before the canvas drew, a new version's first run too.
+/// the like) or a B-Series BXM (BXM-8-256), whose Vulkan driver took the app down a few seconds
+/// after a project opened on every phone with one seen, before the canvas drew, a new version's
+/// first run too.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn usual_way_crashes(vulkan: bool, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    let ge8xxx =
+        |word: &str| word.strip_prefix("ge8").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()));
     vulkan
         && name.contains("powervr")
-        && name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word.strip_prefix("ge8").is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit())))
+        && name.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| ge8xxx(word) || word == "bxm")
 }
 
 /// How long a device may go without its first frame shown before the log says so (once).
@@ -291,14 +292,23 @@ mod tests {
     /// canvas black, on each phone seen with one (the 32-bit library on Android 13 and 14): its
     /// canvas is drawn with OpenGL ES. Other GPUs, and its OpenGL ES, keep their way.
     #[test]
-    fn a_powervr_ge8xxx_draws_the_canvas_with_opengl_es_and_other_gpus_the_usual_way() {
-        for name in ["PowerVR Rogue GE8320", "PowerVR Rogue GE8322", "PowerVR Rogue GE8100", "powervr rogue ge8300"] {
+    fn a_powervr_ge8xxx_or_bxm_draws_the_canvas_with_opengl_es_and_other_gpus_the_usual_way() {
+        for name in [
+            "PowerVR Rogue GE8320",
+            "PowerVR Rogue GE8322",
+            "PowerVR Rogue GE8100",
+            "powervr rogue ge8300",
+            // a phone whose Vulkan driver crashed at each project opened (2026-12-07)
+            "PowerVR BXM-8-256",
+            "PowerVR B-Series BXM-8-256",
+        ] {
             assert!(usual_way_crashes(true, name), "{name}");
             assert!(!usual_way_crashes(false, name), "{name} with OpenGL ES");
         }
         for name in [
             "PowerVR Rogue GM9446",
-            "PowerVR B-Series BXM-8-256",
+            "PowerVR B-Series BXE-4-32",
+            "PowerVR BXMX-8-256",
             "PowerVR Rogue GE9115",
             "PowerVR Rogue GE83200",
             "Adreno (TM) 740",

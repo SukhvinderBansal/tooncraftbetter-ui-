@@ -34,14 +34,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.ArrowPoints
 import io.github.artcraftandroid.tooncraft.core.Bounds
 import io.github.artcraftandroid.tooncraft.core.EasingSetting
+import io.github.artcraftandroid.tooncraft.core.EasingView
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.LayerList
 import io.github.artcraftandroid.tooncraft.core.LoopSettings
@@ -58,6 +61,7 @@ import io.github.artcraftandroid.tooncraft.core.easingValueAt
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
 import io.github.artcraftandroid.tooncraft.core.popoverAbove
+import io.github.artcraftandroid.tooncraft.core.popoverOverFit
 import io.github.artcraftandroid.tooncraft.core.sideMenuCard
 import io.github.artcraftandroid.tooncraft.core.timelineMenu
 import kotlin.math.roundToInt
@@ -587,21 +591,35 @@ fun LoopPopover(s: Session, vm: CanvasViewModel, screenW: Float, anchorX: Float,
  *  graph with the custom curve's points, the mode segments and the settings card. */
 @Composable
 fun EasingPopover(s: Session, vm: CanvasViewModel, w: Float, ax: Float, ay: Float, onClose: () -> Unit) {
-    val t = Look.theme
     val view = remember(vm.version) { s.easing() }
     Scrim(onClose)
     if (view == null) {
         LaunchedEffect(Unit) { onClose() }
         return
     }
+    val width = easingListW + (if (view.hasGraph) easingGraphW else 0f) + easingCardW
+    // drawn smaller where the screen is narrower than it (a phone held upright), else whole
+    val place = popoverOverFit(ax, ay, width, easingHeight, 14f, w)
+    val k = place.scale
+    Box(Modifier.fillMaxSize().graphicsLayer { scaleX = k; scaleY = k; transformOrigin = TransformOrigin(0f, 0f) }) {
+        EasingCard(s, vm, view, place.left / k, place.top / k)
+    }
+}
+
+private const val easingListW = 148f
+private const val easingGraphW = 335f
+private const val easingCardW = 235f
+private const val easingHeight = 321f
+
+/** The easing popover's card and all on it, its top left at ([left], [top]). */
+@Composable
+private fun EasingCard(s: Session, vm: CanvasViewModel, view: EasingView, left: Float, top: Float) {
+    val t = Look.theme
     val looks = remember(view) { easingLooks(view) }
-    val listW = 148f
-    val graphW = if (view.hasGraph) 335f else 0f
-    val cardW = 235f
-    val width = listW + graphW + cardW
-    val height = 321f
-    val left = (ax - width / 2f).coerceIn(10f, maxOf(10f, w - 10f - width))
-    val top = ay - height - 14f
+    val listW = easingListW
+    val graphW = if (view.hasGraph) easingGraphW else 0f
+    val width = listW + graphW + easingCardW
+    val height = easingHeight
     Box(Modifier.offset(left.dp, top.dp).size(width.dp, height.dp).popoverCard().blockTouches())
     At(left + 26f, top + 14f, 160f, 25f) { Label("Easing Curve", 20f, rgb(t.foreground), semibold = true) }
     // the kinds (a tap on the chosen one opens its menu: Set as Default, Copy, Paste)

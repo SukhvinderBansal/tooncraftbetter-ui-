@@ -971,6 +971,28 @@ pub fn popover_above(x: f32, y: f32, width: f32, height: f32, screen_width: f32,
     place_popover(point, width, height, (screen_width, screen_height), &[ArrowPoints::Down])
 }
 
+/// Where a popover stands and how big it is drawn: its left and top on the screen, and the scale
+/// it is drawn at (1 whole; less on a screen too narrow for it).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct FitPlace {
+    pub left: f32,
+    pub top: f32,
+    pub scale: f32,
+}
+
+/// A popover `width` × `height` over the point (`x`, `y`), `gap` above it, on a screen
+/// `screen_width` wide: its middle over the point, kept [`POPOVER_MARGIN`] from the screen's sides;
+/// drawn whole where it fits between them, else shrunk to fit (a phone held upright is narrower
+/// than the widest popovers, whose right part was off the screen).
+#[uniffi::export]
+pub fn popover_over_fit(x: f32, y: f32, width: f32, height: f32, gap: f32, screen_width: f32) -> FitPlace {
+    let room = (screen_width - 2.0 * POPOVER_MARGIN).max(1.0);
+    let scale = if width > room && width > 0.0 { room / width } else { 1.0 };
+    let (w, h) = (width * scale, height * scale);
+    let left = (x - w / 2.0).clamp(POPOVER_MARGIN, (screen_width - POPOVER_MARGIN - w).max(POPOVER_MARGIN));
+    FitPlace { left, top: y - h - gap, scale }
+}
+
 /// The editor's menu (the top bar's burger; on a wide screen the bar's Actions): its card's width,
 /// its arrow's depth and half its base, each row's icon (a box this big, its middle this far in)
 /// and label (this far in, this big). The card hangs under the button by its arrow, centred on it
@@ -2078,6 +2100,26 @@ mod tests {
         assert!(timeline_follow(u32::MAX, fw, 0.0, width, length, false) <= most);
     }
 
+    /// A popover wider than the screen (the easing curve's, 718 wide, on a phone 500 wide) is
+    /// shrunk to fit between the margins; one that fits is drawn whole, centred on its point and
+    /// kept off the sides.
+    #[test]
+    fn a_popover_wider_than_the_screen_is_drawn_smaller_to_fit() {
+        let p = popover_over_fit(250.0, 1000.0, 718.0, 321.0, 14.0, 500.0);
+        assert!((p.scale - 480.0 / 718.0).abs() < 1e-5, "{p:?}");
+        assert_eq!(p.left, POPOVER_MARGIN);
+        assert!((p.left + 718.0 * p.scale - (500.0 - POPOVER_MARGIN)).abs() < 1e-3, "its right edge on the margin");
+        assert!((p.top - (1000.0 - 321.0 * p.scale - 14.0)).abs() < 1e-3, "{p:?}");
+        // a tablet: whole, centred on the point, as before
+        let p = popover_over_fit(600.0, 700.0, 718.0, 321.0, 14.0, 1194.0);
+        assert_eq!(p, FitPlace { left: 600.0 - 359.0, top: 700.0 - 321.0 - 14.0, scale: 1.0 });
+        // near a side: kept off it
+        assert_eq!(popover_over_fit(50.0, 700.0, 300.0, 100.0, 14.0, 1194.0).left, POPOVER_MARGIN);
+        assert_eq!(popover_over_fit(1190.0, 700.0, 300.0, 100.0, 14.0, 1194.0).left, 1194.0 - POPOVER_MARGIN - 300.0);
+        // nothing breaks on a screen with no room
+        let p = popover_over_fit(0.0, 0.0, 718.0, 321.0, 14.0, 0.0);
+        assert!(p.scale > 0.0 && p.scale.is_finite() && p.left.is_finite(), "{p:?}");
+    }
     #[test]
     fn a_list_let_go_while_moving_glides_on_and_slows_to_a_stop_as_a_scroll_view_does() {
         use super::{FLING_MOST, FLING_STOP, fling_step, fling_velocity};

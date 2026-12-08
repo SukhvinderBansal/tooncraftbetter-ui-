@@ -3519,8 +3519,11 @@ fn the_new_project_sheet_fits_short_and_narrow_windows_scrolling_its_rows_to_rea
 
 /// On a short window the row menu opens right of the row's header and stays on the window, so its
 /// first item, Rename, takes a click at once (it ran off the window's top, opened above the row).
+/// Taller than the window, it fits it and its rows scroll, so its last items take clicks too (they
+/// ran past the window's bottom), and it opens at its top again each time.
 #[test]
 fn on_a_short_window_the_row_menu_opens_beside_its_row_and_rename_takes_a_click() {
+    use tooncraft_core::RowAction;
     use tooncraft_core::chrome;
     let ctx = context();
     let session = Session::new();
@@ -3533,20 +3536,41 @@ fn on_a_short_window_the_row_menu_opens_beside_its_row_and_rename_takes_a_click(
     let rows_top = screen.1 - h + chrome::TIMELINE_HEADER + chrome::markers::ruler_height(false);
     // the selected row's header: a click opens its menu
     let header = egui::pos2(60.0, rows_top + 25.0);
-    feed_at(&ctx, screen, click_at(header), |ui| ui::editor(ui, &session, &mut state));
-    assert_eq!(state.popover, Some(Popover::RowMenu));
-    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
-    // where the core lays it: right of the header, wholly on the window
+    let open = |state: &mut UiState| {
+        feed_at(&ctx, screen, click_at(header), |ui| ui::editor(ui, &session, state));
+        assert_eq!(state.popover, Some(Popover::RowMenu));
+        frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, state));
+    };
+    open(&mut state);
+    // where the core lays it: right of the header, wholly on the window within its margins
     let groups = session.row_menu(state.menu_row as u32);
     let rows: usize = groups.iter().map(Vec::len).sum();
     let height = 16.0 + rows as f32 * 38.0 + groups.len().saturating_sub(1) as f32 * 9.0;
     let source = tooncraft_core::alert::Bounds { x: 0.0, y: rows_top, width: chrome::LAYER_COLUMN, height: 50.0 };
     let m = chrome::timeline_menu(chrome::TimelineMenuKind::Row, source, 230.0, height, screen.0, screen.1);
     assert!(m.card.x >= chrome::LAYER_COLUMN && m.card.y >= chrome::POPOVER_MARGIN, "{m:?}");
-    assert!(m.card.bottom() <= screen.1, "{m:?}");
+    assert!(m.card.bottom() <= screen.1 - chrome::POPOVER_MARGIN, "{m:?}");
     assert_eq!(m.arrow, chrome::ArrowPoints::Left);
-    // its first row, Rename: renaming the row starts
-    assert_eq!(groups.first().and_then(|g| g.first()), Some(&tooncraft_core::RowAction::Rename));
+    // the menu is taller than this window: the rows scroll by what the card can't show
+    let hidden = height - m.card.height;
+    assert!(hidden > 0.0, "{height} against {m:?}");
+    let first: Vec<RowAction> = groups.first().cloned().unwrap_or_default();
+    assert_eq!(first.get(..2), Some(&[RowAction::Rename, RowAction::Lock][..]));
+    // scrolled to their end: the second row, Lock, is where it was less what scrolled, and takes a
+    // click (the menu closes and the row is locked)
+    let middle = egui::pos2(m.card.x + 100.0, m.card.y + m.card.height / 2.0);
+    feed_at(&ctx, screen, wheel_at(middle, -900.0), |ui| ui::editor(ui, &session, &mut state));
+    feed_at(&ctx, screen, vec![egui::Event::PointerMoved(middle); 30], |ui| ui::editor(ui, &session, &mut state));
+    let lock = egui::pos2(m.card.x + 100.0, m.card.y + 8.0 + 38.0 + 19.0 - hidden);
+    assert!(lock.y > m.card.y, "{lock:?} {m:?}");
+    feed_at(&ctx, screen, click_at(lock), |ui| ui::editor(ui, &session, &mut state));
+    frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(state.popover, None);
+    let row = session.timeline().rows.into_iter().find(|r| r.index as usize == state.menu_row);
+    assert!(row.is_some_and(|r| r.locked), "the scrolled menu's Lock took the click");
+    assert!(state.renaming_row.is_none());
+    // opened again: at its top, its first row, Rename, takes a click and renaming the row starts
+    open(&mut state);
     let rename = egui::pos2(m.card.x + 100.0, m.card.y + 8.0 + 19.0);
     feed_at(&ctx, screen, click_at(rename), |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.popover, None);

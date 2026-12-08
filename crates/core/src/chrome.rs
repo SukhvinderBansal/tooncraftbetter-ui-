@@ -941,7 +941,8 @@ pub enum TimelineMenuKind {
 /// (see [`place_popover`]): a row's right of the row's header (its source the header's first
 /// [`TIMELINE_ROW`] down), its middle on the row's, moved up or down to stay on the screen; a
 /// cell's above the cell, moved down to stay on it (over the cell, without its arrow, when there's
-/// no room above).
+/// no room above). A menu taller than the screen less its [`POPOVER_MARGIN`]s has a card that
+/// tall, its rows scrolling in it (a short window's row menu ran past its bottom, out of reach).
 #[uniffi::export]
 pub fn timeline_menu(
     kind: TimelineMenuKind,
@@ -952,6 +953,7 @@ pub fn timeline_menu(
     screen_height: f32,
 ) -> PopoverPlace {
     let screen = (screen_width, screen_height);
+    let height = height.min((screen_height - 2.0 * POPOVER_MARGIN).max(1.0));
     match kind {
         TimelineMenuKind::Row => {
             let header = Bounds { height: TIMELINE_ROW, ..source };
@@ -2760,13 +2762,15 @@ mod tests {
 
     /// A row's menu opens right of its header, its middle on the row's, and stays on a short window
     /// (its first row, Rename, on it), as a cell's menu does above its cell: never past the window's
-    /// top, where a menu over the timeline's bottom row ran off a short desktop window.
+    /// top, where a menu over the timeline's bottom row ran off a short desktop window, nor past its
+    /// bottom, where a menu taller than the window ran off out of reach (its card fits the window
+    /// now, its rows scrolling in it).
     #[test]
     fn timeline_menus_open_beside_the_row_or_above_the_cell_and_stay_on_a_short_window() {
         let b = |x, y, w, h| Bounds { x, y, width: w, height: h };
-        // the row menu's thirteen items in six groups
-        let height = 2.0 * MENU_PAD + 13.0 * MENU_ROW + 5.0 * (2.0 * MENU_GAP + 1.0);
-        assert_eq!(height, 555.0);
+        // the row menu's fourteen items in six groups
+        let height = 2.0 * MENU_PAD + 14.0 * MENU_ROW + 5.0 * (2.0 * MENU_GAP + 1.0);
+        assert_eq!(height, 593.0);
         // a tall window: right of the header, the arrow pointing left at its middle
         let header = b(0.0, 700.0, LAYER_COLUMN, TIMELINE_ROW);
         let m = timeline_menu(TimelineMenuKind::Row, header, MENU_WIDTH, height, 1440.0, 1000.0);
@@ -2777,10 +2781,16 @@ mod tests {
         let tall = b(0.0, 300.0, LAYER_COLUMN, 200.0);
         let m = timeline_menu(TimelineMenuKind::Row, tall, MENU_WIDTH, 100.0, 1440.0, 1000.0);
         assert_eq!((m.card.y, m.tip_y), (325.0 - 50.0, 325.0));
-        // a short window (570 high, its bottom row at 520): the whole menu on it, its top at the margin
+        // a short window (570 high, its bottom row at 520), shorter than the menu: the card between
+        // its margins, the arrow still pointing at the row
         let m =
             timeline_menu(TimelineMenuKind::Row, b(0.0, 520.0, LAYER_COLUMN, 50.0), MENU_WIDTH, height, 900.0, 570.0);
-        assert_eq!((m.card.y, m.card.bottom(), m.arrow), (POPOVER_MARGIN, 565.0, ArrowPoints::Left));
+        assert_eq!((m.card.y, m.card.height, m.arrow), (POPOVER_MARGIN, 550.0, ArrowPoints::Left));
+        assert_eq!((m.card.x, m.tip_y), (LAYER_COLUMN + POPOVER_ARROW, 545.0));
+        // a menu that fits keeps its height
+        let fits = 2.0 * MENU_PAD + 13.0 * MENU_ROW + 5.0 * (2.0 * MENU_GAP + 1.0);
+        let m = timeline_menu(TimelineMenuKind::Row, b(0.0, 520.0, LAYER_COLUMN, 50.0), MENU_WIDTH, fits, 900.0, 600.0);
+        assert_eq!((m.card.y, m.card.height), (600.0 - POPOVER_MARGIN - fits, fits));
         // a cell's menu above it, moved down over it when there's no room above (no arrow then)
         let cell = b(400.0, 520.0, 80.0, 50.0);
         let m = timeline_menu(TimelineMenuKind::Cell, cell, MENU_WIDTH, 300.0, 900.0, 900.0);
@@ -2795,14 +2805,18 @@ mod tests {
         );
         let m = popover_above(300.0, 300.0, 230.0, 555.0, 1000.0, 570.0);
         assert_eq!((m.card.y, m.arrow), (POPOVER_MARGIN, ArrowPoints::Nowhere));
-        // every place on every window: within the margins when the menu fits
+        // every place on every window: within the margins, whether the menu fits or not
         for (w, h) in [(640.0, 480.0), (900.0, 600.0), (1440.0, 900.0)] {
             for y in [0.0, 100.0, h / 2.0, h - 50.0, h + 20.0] {
                 for kind in [TimelineMenuKind::Row, TimelineMenuKind::Cell] {
-                    let m = timeline_menu(kind, b(0.0, y, LAYER_COLUMN, 50.0), MENU_WIDTH, 400.0, w, h);
-                    let c = m.card;
-                    assert!(c.y >= POPOVER_MARGIN && c.bottom() <= h - POPOVER_MARGIN, "{w}x{h} {y} {kind:?}: {c:?}");
-                    assert!(c.x >= POPOVER_MARGIN && c.right() <= w - POPOVER_MARGIN, "{w}x{h} {y} {kind:?}: {c:?}");
+                    for menu in [400.0, 2000.0] {
+                        let m = timeline_menu(kind, b(0.0, y, LAYER_COLUMN, 50.0), MENU_WIDTH, menu, w, h);
+                        let c = m.card;
+                        let at = format!("{w}x{h} {y} {kind:?} {menu}: {c:?}");
+                        assert!(c.y >= POPOVER_MARGIN && c.bottom() <= h - POPOVER_MARGIN, "{at}");
+                        assert!(c.x >= POPOVER_MARGIN && c.right() <= w - POPOVER_MARGIN, "{at}");
+                        assert_eq!(c.height, menu.min(h - 2.0 * POPOVER_MARGIN), "{at}");
+                    }
                 }
             }
         }

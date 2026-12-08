@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -369,6 +370,8 @@ private fun <T> menuHeight(groups: List<List<T>>, pad: Float): Float =
 /**
  * A menu's card where the core placed it: [groups] of items and labels, [pad] at its ends, its labels
  * [labelX] in, each item's [icon] (if it has one) in its box before the label, as the editor menu's.
+ * A menu taller than its card (the core fits the card to a short screen) scrolls its rows in it,
+ * from its top each time it opens.
  */
 @Composable
 private fun <T> MenuPlaced(
@@ -383,26 +386,33 @@ private fun <T> MenuPlaced(
     val t = Look.theme
     val z = Look.sizes
     val width = place.card.width
+    val whole = menuHeight(groups, pad)
     CardPlaced(place, onClose) { left, top ->
-        var y = top + pad
-        groups.forEachIndexed { g, items ->
-            if (g > 0) {
-                Box(Modifier.offset(left.dp, (y + 4f).dp).size(width.dp, 1.dp).background(rgb(t.separator)))
-                y += 9f
-            }
-            for ((item, text) in items) {
-                At(left, y, width, 38f) {
-                    Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = labelX.dp), contentAlignment = Alignment.CenterStart) {
-                        Label(text, 16.5f, rgb(t.menuLabel))
+        val scroll = rememberScrollState()
+        val card = Modifier.offset(left.dp, top.dp).size(width.dp, place.card.height.dp).clipToBounds()
+        Box(card.verticalScroll(scroll, enabled = whole > place.card.height + 0.5f)) {
+            Box(Modifier.size(width.dp, whole.dp)) {
+                var y = pad
+                groups.forEachIndexed { g, items ->
+                    if (g > 0) {
+                        Box(Modifier.offset(0.dp, (y + 4f).dp).size(width.dp, 1.dp).background(rgb(t.separator)))
+                        y += 9f
+                    }
+                    for ((item, text) in items) {
+                        At(0f, y, width, 38f) {
+                            Box(Modifier.fillMaxSize().clickable { onPick(item) }.padding(start = labelX.dp), contentAlignment = Alignment.CenterStart) {
+                                Label(text, 16.5f, rgb(t.menuLabel))
+                            }
+                        }
+                        icon(item)?.let { drawn ->
+                            val side = z.editorMenuIcon
+                            At(z.editorMenuIconX - side / 2f, y + 19f - side / 2f, side, side) {
+                                Canvas(Modifier.fillMaxSize()) { drawIcon(drawn, rgb(t.menuLabel), rgb(t.background3)) }
+                            }
+                        }
+                        y += 38f
                     }
                 }
-                icon(item)?.let { drawn ->
-                    val side = z.editorMenuIcon
-                    At(left + z.editorMenuIconX - side / 2f, y + 19f - side / 2f, side, side) {
-                        Canvas(Modifier.fillMaxSize()) { drawIcon(drawn, rgb(t.menuLabel), rgb(t.background3)) }
-                    }
-                }
-                y += 38f
             }
         }
     }

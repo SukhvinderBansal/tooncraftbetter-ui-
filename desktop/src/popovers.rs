@@ -389,7 +389,9 @@ fn menu_above_laid<T: Copy>(
 }
 
 /// A menu's card where the core placed it, `pad` at its ends and its labels `label_x` in, each
-/// item's `icon` (if it has one) in its box before the label (as the editor menu's rows).
+/// item's `icon` (if it has one) in its box before the label (as the editor menu's rows). A menu
+/// taller than its card (the core fits the card to a short window) scrolls its rows in it, from
+/// its top each time it opens.
 fn menu_laid<T: Copy>(
     ui: &mut Ui,
     id: &str,
@@ -399,39 +401,79 @@ fn menu_laid<T: Copy>(
     label_x: f32,
     icon: impl Fn(T) -> Option<Icon>,
 ) -> (Option<T>, Rect) {
-    use tooncraft_core::chrome::{EDITOR_MENU_ICON, EDITOR_MENU_ICON_X};
     let mut picked = None;
+    let whole = menu_height(groups, pad);
+    // it opens now when it wasn't shown in the pass before this one
+    let shown = ui.scope_id().with((id, "shown in"));
+    let pass = ui.ctx().cumulative_pass_nr();
+    let opens = ui.ctx().data_mut(|d| {
+        let before = d.get_temp::<u64>(shown);
+        d.insert_temp(shown, pass);
+        before.is_none_or(|b| b + 1 < pass)
+    });
     let card = card_placed(ui, id, place, |ui, r| {
-        let p = ui.painter().clone();
-        let mut y = r.top() + pad;
-        for (g, group) in groups.iter().enumerate() {
-            if g > 0 {
-                y += 4.0;
-                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, c(theme().separator)));
-                y += 5.0;
-            }
-            for (k, (item, text)) in group.iter().enumerate() {
-                let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
-                if let Some(icon) = icon(*item) {
-                    let side = vec2(EDITOR_MENU_ICON, EDITOR_MENU_ICON);
-                    let at = Rect::from_center_size(pos2(row.left() + EDITOR_MENU_ICON_X, row.center().y), side);
-                    icons::draw_on(&p, at, icon, c(theme().menu_label), c(theme().background3));
-                }
-                p.text(
-                    pos2(row.left() + label_x, row.center().y),
-                    Align2::LEFT_CENTER,
-                    text,
-                    FontId::proportional(16.5),
-                    c(theme().menu_label),
-                );
-                if ui.interact(row, ui.scope_id().with((id, g, k)), Sense::click()).clicked() {
-                    picked = Some(*item);
-                }
-                y += 38.0;
-            }
+        if whole <= r.height() + 0.5 {
+            picked = menu_rows(ui, r, id, groups, pad, label_x, &icon);
+            return;
         }
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(r));
+        let mut rows = egui::ScrollArea::vertical()
+            .id_salt((id, "rows"))
+            .max_height(r.height())
+            .auto_shrink([false; 2])
+            .content_margin(egui::Margin::ZERO);
+        if opens {
+            rows = rows.vertical_scroll_offset(0.0);
+        }
+        rows.show(&mut inner, |ui| {
+            let (all, _) = ui.allocate_exact_size(vec2(r.width(), whole), Sense::hover());
+            picked = menu_rows(ui, all, id, groups, pad, label_x, &icon);
+        });
     });
     (picked, card)
+}
+
+/// A menu's rows down from `r`'s top (see [`menu_laid`]): returns the item clicked.
+fn menu_rows<T: Copy>(
+    ui: &mut Ui,
+    r: Rect,
+    id: &str,
+    groups: &[Vec<(T, String)>],
+    pad: f32,
+    label_x: f32,
+    icon: &impl Fn(T) -> Option<Icon>,
+) -> Option<T> {
+    use tooncraft_core::chrome::{EDITOR_MENU_ICON, EDITOR_MENU_ICON_X};
+    let mut picked = None;
+    let p = ui.painter().clone();
+    let mut y = r.top() + pad;
+    for (g, group) in groups.iter().enumerate() {
+        if g > 0 {
+            y += 4.0;
+            p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, c(theme().separator)));
+            y += 5.0;
+        }
+        for (k, (item, text)) in group.iter().enumerate() {
+            let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 38.0));
+            if let Some(icon) = icon(*item) {
+                let side = vec2(EDITOR_MENU_ICON, EDITOR_MENU_ICON);
+                let at = Rect::from_center_size(pos2(row.left() + EDITOR_MENU_ICON_X, row.center().y), side);
+                icons::draw_on(&p, at, icon, c(theme().menu_label), c(theme().background3));
+            }
+            p.text(
+                pos2(row.left() + label_x, row.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(16.5),
+                c(theme().menu_label),
+            );
+            if ui.interact(row, ui.scope_id().with((id, g, k)), Sense::click()).clicked() {
+                picked = Some(*item);
+            }
+            y += 38.0;
+        }
+    }
+    picked
 }
 
 /// A popover card at `card`, with no arrow.

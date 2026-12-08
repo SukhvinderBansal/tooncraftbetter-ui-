@@ -442,3 +442,40 @@ fn the_first_window_fits_the_screen() {
     // never below the least room
     assert_eq!(first_window(Some((800.0, 500.0))), (LEAST_ROOM_LONG, LEAST_ROOM_SHORT));
 }
+
+fn room(left: f32, top: f32, right: f32, bottom: f32) -> SideRoom {
+    SideRoom { left, top, right, bottom }
+}
+
+/// A phone whose camera's hole is at the top of its screen: the hole covered the top bar's
+/// buttons, and nothing moved it out of the way. The numbers are what such a phone's system says
+/// (a 1080 × 2400 screen at 2.75 pixels a dp, its hole's band 34 dp tall; the status and
+/// navigation bars 34 and 16 dp, hidden as the app keeps them).
+#[test]
+fn the_interface_keeps_clear_of_a_camera_hole_in_both_orientations() {
+    let none = SideRoom::default();
+    // portrait: the hole's band at the top
+    let portrait = interface_margins(room(0.0, 94.0, 0.0, 0.0), none);
+    assert_eq!(portrait, room(0.0, 94.0, 0.0, 0.0));
+    // turned either way: the band on the side the hole went to, nothing at the top
+    assert_eq!(interface_margins(room(94.0, 0.0, 0.0, 0.0), none), room(94.0, 0.0, 0.0, 0.0));
+    assert_eq!(interface_margins(room(0.0, 0.0, 94.0, 0.0), none), room(0.0, 0.0, 94.0, 0.0));
+    // upside down
+    assert_eq!(interface_margins(room(0.0, 0.0, 0.0, 94.0), none), room(0.0, 0.0, 0.0, 94.0));
+    // a tablet with no cutout and its bars hidden: the window whole, as ever
+    assert_eq!(interface_margins(none, none), none);
+}
+
+/// Bars the system keeps showing (a split or floating window) take their room; where a bar and the
+/// cutout share a side, the larger keeps it, never both added.
+#[test]
+fn bars_that_stay_take_their_room_and_share_a_side_with_the_cutout() {
+    let bars = room(0.0, 94.0, 0.0, 44.0);
+    assert_eq!(interface_margins(room(0.0, 80.0, 0.0, 0.0), bars), room(0.0, 94.0, 0.0, 44.0));
+    assert_eq!(interface_margins(room(0.0, 120.0, 0.0, 0.0), bars), room(0.0, 120.0, 0.0, 44.0));
+    // landscape: the hole at the left, the navigation bar at the right
+    assert_eq!(interface_margins(room(94.0, 0.0, 0.0, 0.0), room(0.0, 0.0, 132.0, 0.0)), room(94.0, 0.0, 132.0, 0.0));
+    // nonsense from the system takes no room
+    let odd = room(f32::NAN, -5.0, f32::INFINITY, f32::NEG_INFINITY);
+    assert_eq!(interface_margins(odd, odd), SideRoom::default());
+}

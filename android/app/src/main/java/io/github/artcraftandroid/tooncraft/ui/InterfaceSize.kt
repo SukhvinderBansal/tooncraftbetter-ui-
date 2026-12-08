@@ -1,7 +1,11 @@
 package io.github.artcraftandroid.tooncraft.ui
 
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -14,6 +18,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import io.github.artcraftandroid.tooncraft.core.SideRoom
+import io.github.artcraftandroid.tooncraft.core.interfaceMargins
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
 import io.github.artcraftandroid.tooncraft.core.screenPpi
 import io.github.artcraftandroid.tooncraft.core.touchDeviceKind
@@ -38,11 +45,24 @@ fun scaledDensity(base: Density, density: Float): Density =
  * The app's screens drawn at the interface's size: every dp in them (the core's interface units) is
  * drawn at the density the core works out for the window, the device and the size picked, so the
  * bars, panels, popovers, menus, cards and the timeline all scale together and the screens lay
- * themselves out in the window's units at that size. The canvas keeps its pixels.
+ * themselves out in the window's units at that size. The canvas keeps its pixels. The screens keep
+ * clear of the display's cutout (a camera's hole) and of system bars that take room, by the core's
+ * margins ([interfaceMargins]).
  */
 @Composable
 fun InterfaceSized(model: CanvasViewModel, content: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val system = LocalDensity.current
+    val cutout = WindowInsets.displayCutout
+    val bars = WindowInsets.systemBars
+    fun room(i: WindowInsets) = SideRoom(
+        i.getLeft(system, LayoutDirection.Ltr).toFloat(),
+        i.getTop(system).toFloat(),
+        i.getRight(system, LayoutDirection.Ltr).toFloat(),
+        i.getBottom(system).toFloat(),
+    )
+    val margins = interfaceMargins(room(cutout), room(bars))
+    val pad = with(system) { Modifier.padding(margins.left.toDp(), margins.top.toDp(), margins.right.toDp(), margins.bottom.toDp()) }
+    BoxWithConstraints(Modifier.fillMaxSize().then(pad)) {
         val base = LocalDensity.current
         // a phone or a tablet by the screen's shorter side (not the window's)
         val kind = touchDeviceKind(LocalConfiguration.current.smallestScreenWidthDp.toFloat())

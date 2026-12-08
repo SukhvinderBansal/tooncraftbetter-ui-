@@ -255,6 +255,35 @@ fn index_of_size(p: u32) -> u32 {
     SIZES.iter().position(|s| *s == p).map_or(0, |i| i as u32 + 1)
 }
 
+/// Room on each side of a window (pixels).
+#[derive(Clone, Copy, Debug, Default, PartialEq, uniffi::Record)]
+pub struct SideRoom {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// The margins the interface keeps on each side of its window (pixels), drawn in nothing but the
+/// window's own black: what the display's cutout takes there (a camera's hole or notch, on that
+/// side in either orientation), and what the system's bars take while they do take room (hidden,
+/// as the app keeps them, they take none: swiped in, they only lie over it for a moment; a window
+/// they can't be hidden from keeps them). Every bar, panel and the canvas then lie where they can
+/// all be seen and touched. The keyboard is left to the screens.
+#[uniffi::export]
+pub fn interface_margins(cutout: SideRoom, bars: SideRoom) -> SideRoom {
+    let side = |a: f32, b: f32| {
+        let at_least = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        at_least(a).max(at_least(b))
+    };
+    SideRoom {
+        left: side(cutout.left, bars.left),
+        top: side(cutout.top, bars.top),
+        right: side(cutout.right, bars.right),
+        bottom: side(cutout.bottom, bars.bottom),
+    }
+}
+
 /// The next size up (`larger`) or down from `now` percent, staying at the ends.
 pub fn next_size(now: u32, larger: bool) -> u32 {
     if larger {

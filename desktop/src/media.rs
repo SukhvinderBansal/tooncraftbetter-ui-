@@ -119,7 +119,8 @@ fn import_video(session: &Session) {
 }
 
 fn import_image(session: &Session, st: &mut MediaUi) {
-    let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &picture_endings()).pick_file() else { return };
+    let endings = tooncraft_core::image_import_endings();
+    let Some(path) = rfd::FileDialog::new().add_filter("Pictures", &endings).pick_file() else { return };
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ok = std::fs::read(&path).is_ok_and(|bytes| session.import_image(name, bytes));
     if !ok {

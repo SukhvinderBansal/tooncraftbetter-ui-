@@ -88,7 +88,15 @@ pub fn brush_import_endings() -> Vec<String> {
     BRUSH_ENDINGS.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The pictures' endings alone, SVG files with them (Add Layer › Image and Image Sequence).
+/// Add Layer › Image's: the pictures', SVG files' and PSDs' (a PSD comes in with its layers).
+#[uniffi::export]
+pub fn image_import_endings() -> Vec<String> {
+    let mut endings = picture_import_endings();
+    endings.extend(crate::psd_import::PSD_ENDINGS.iter().map(|s| (*s).to_owned()));
+    endings
+}
+
+/// The pictures' endings alone, SVG files with them (Add Layer › Image Sequence).
 #[uniffi::export]
 pub fn picture_import_endings() -> Vec<String> {
     PICTURE_ENDINGS.iter().chain(&crate::editor::svg_import::SVG_ENDINGS).map(|s| (*s).to_owned()).collect()

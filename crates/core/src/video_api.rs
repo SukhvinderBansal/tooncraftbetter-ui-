@@ -160,11 +160,16 @@ impl Session {
 impl Session {
     /// Add Layer › Image: picture `bytes` (named `name`) put into the open clip, as Settings'
     /// Import Images as Symbols says; an SVG file's shapes as path layers in the selected row's
-    /// drawing (see `editor::svg_import`). False when it isn't a picture or an SVG read.
+    /// drawing (see `editor::svg_import`); a PSD (the system's picture pickers offer them) as the
+    /// Library's Import takes one, its layers kept as Settings' Import › PSD says. False when it
+    /// isn't a picture, an SVG or a PSD read.
     pub fn import_image(&self, name: String, bytes: Vec<u8>) -> bool {
         let what = format!("a {} picture ({} KB)", crate::applog::work::kind_of(&name), bytes.len() / 1024);
         let done = if crate::editor::svg_import::is_svg(&name, &bytes) {
             self.edit(|e| e.import_svg(&name, &bytes).is_ok())
+        } else if crate::psd_import::is_psd(&name, &bytes) {
+            let options = self.psd_options();
+            self.edit(|e| e.import_psd(&name, &bytes, options).is_ok())
         } else {
             match decode_picture(&bytes) {
                 Ok(picture) => self.with(|st| {

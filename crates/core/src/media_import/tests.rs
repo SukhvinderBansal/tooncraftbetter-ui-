@@ -311,6 +311,35 @@ fn a_psd_from_the_library_goes_into_the_open_clip_as_one_undo_step() {
 }
 
 #[test]
+fn a_psd_picked_for_add_layer_image_comes_in_with_its_layers() {
+    // the system's picture pickers offer PSDs (they have a picture's media type): Add Layer › Image
+    // takes one as the Library does, its layers kept, one undo step
+    let s = session(Arc::new(Fake::default()));
+    let before = row_names(&s);
+    assert!(s.import_image("Poster.psd".into(), psd_file()));
+    let layers: Vec<String> =
+        s.edit(|e| e.clip().unwrap().layers[0].drawings[0].layers.iter().map(|l| l.name.clone()).collect());
+    assert_eq!(layers, ["Red", "Background"]);
+    assert_eq!(row_names(&s).len(), before.len() + 1);
+    assert!(s.edit(|e| e.undo()));
+    assert_eq!(row_names(&s), before);
+    // a PSD without its ending, known by how it starts
+    assert!(s.import_image("Poster".into(), psd_file()));
+    assert_eq!(row_names(&s).len(), before.len() + 1);
+    // one that can't be read: refused, nothing put in
+    assert!(!s.import_image("Bad.psd".into(), b"8BPS\x00\x01 not really".to_vec()));
+    assert_eq!(row_names(&s).len(), before.len() + 1);
+    // the desktop's dialog for it offers PSDs; Image Sequence's doesn't
+    let endings = crate::library_import::image_import_endings();
+    assert!(
+        endings.contains(&"psd".to_owned())
+            && endings.contains(&"psb".to_owned())
+            && endings.contains(&"png".to_owned())
+    );
+    assert!(!crate::library_import::picture_import_endings().contains(&"psd".to_owned()));
+}
+
+#[test]
 fn a_project_file_comes_into_the_open_project_whole_and_the_library_stays_open() {
     let s = session(Arc::new(Fake::default()));
     let dir = folder("project");
@@ -483,4 +512,23 @@ fn a_second_copy_of_a_pack_on_the_projects_screen_is_read_again_only_within_the_
     }
     s.with(|st| st.memory.available = Some(len * crate::OPEN_SHARE));
     assert!(library.import_file(s.clone(), "Pack.tsproj".into(), pack, 1).is_ok());
+}
+
+#[test]
+fn the_android_app_is_offered_every_file_the_projects_screen_takes_by_its_ending() {
+    // a file opened with the app from a file manager that gives its path: each ending the
+    // projects screen's Import takes is in the manifest's list (a renamed project comes as a zip,
+    // by its media type)
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/app/src/main/AndroidManifest.xml"),
+    )
+    .unwrap();
+    for ending in crate::library::projects_import_endings() {
+        if ending == crate::library_import::PROJECT_RENAMED_ENDING {
+            assert!(manifest.contains(r#"android:mimeType="application/zip""#));
+            continue;
+        }
+        let pattern = format!(r#"android:pathPattern=".*\\.{ending}""#);
+        assert!(manifest.contains(&pattern), "{ending} isn't offered");
+    }
 }

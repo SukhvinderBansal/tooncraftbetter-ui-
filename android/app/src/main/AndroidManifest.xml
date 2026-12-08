@@ -116,6 +116,10 @@
                 <data android:pathPattern=".*\\.ttf" />
                 <data android:pathPattern=".*\\.otf" />
                 <data android:pathPattern=".*\\.ttc" />
+                <data android:pathPattern=".*\\.psd" />
+                <data android:pathPattern=".*\\..*\\.psd" />
+                <data android:pathPattern=".*\\.psb" />
+                <data android:pathPattern=".*\\..*\\.psb" />
             </intent-filter>
         </activity>
 

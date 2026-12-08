@@ -181,7 +181,7 @@ pub use library::{
     ProjectImport, ProjectLibrary, SelectActions, SortOrder, TapOutcome, ViewMode,
 };
 pub use library_import::{
-    ImportFile, ImportReport, brush_import_endings, library_import_endings, library_import_types,
+    ImportFile, ImportReport, brush_import_endings, image_import_endings, library_import_endings, library_import_types,
     picture_import_endings,
 };
 pub use liquify_api::{LiquifyButton, LiquifyLooks, liquify_looks, liquify_popover_height};

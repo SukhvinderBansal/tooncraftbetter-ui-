@@ -325,20 +325,21 @@ pub fn hold_in(after: &mut Raster, before: &Raster, mask: &Raster, rect: IRect) 
     {
         return;
     }
-    for (tx, ty) in after.tiles_in(rect) {
+    // (past the canvas too: a stroke may reach there, and nothing there is selected)
+    for (tx, ty) in crate::raster::tiles_over(rect.intersect(after.reach())) {
         // nothing selected here: as it was
-        let Some(m) = mask.tile(tx, ty) else {
-            after.set_tile(tx, ty, before.tile(tx, ty));
+        let Some(m) = mask.tile_at(tx, ty) else {
+            after.set_tile_at(tx, ty, before.tile_at(tx, ty));
             continue;
         };
         if m.px.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             continue;
         }
-        let was = before.tile(tx, ty);
-        if after.tile(tx, ty).is_none() && was.is_none() {
+        let was = before.tile_at(tx, ty);
+        if after.tile_at(tx, ty).is_none() && was.is_none() {
             continue;
         }
-        let Some(tile) = after.tile_mut(tx, ty) else { continue };
+        let Some(tile) = after.tile_mut_at(tx, ty) else { continue };
         let was = was.as_ref().map(|t| t.px.as_chunks::<4>().0);
         for (i, (p, k)) in tile.px.as_chunks_mut::<4>().0.iter_mut().zip(m.px.as_chunks::<4>().0).enumerate() {
             let k = i32::from(k[3]);
@@ -477,5 +478,14 @@ mod tests {
         // where the mask is clear, or has no tile at all: as before
         assert_eq!(after.pixel(40, 5), [0, 0, 255, 255]);
         assert_eq!(after.pixel(70, 5), [0, 0, 255, 255]);
+        // past the canvas nothing is selected: an edit there (a stroke going on past the page)
+        // is taken back too
+        let before = after.clone();
+        let mut past = after.clone();
+        past.paste_any(-30, 0, 40, 10, &[0, 255, 0, 255].repeat(400));
+        assert_eq!(past.pixel_at(-20, 5), [0, 255, 0, 255]);
+        hold_in(&mut past, &before, &mask, IRect::new(-30, 0, 10, 10));
+        assert_eq!(past.pixel_at(-20, 5), [0; 4]);
+        assert_eq!(past.pixel(5, 5), [0, 255, 0, 255]);
     }
 }

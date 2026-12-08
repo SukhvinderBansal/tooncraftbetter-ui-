@@ -108,7 +108,8 @@ pub fn line_points(pts: &[Vec2], smoothing: f32, spacing: f32) -> Vec<PathPoint>
 /// The outlines of where `picture`'s alpha reaches `threshold` (between pixel centres, so edges
 /// fall between pixels), each closed run with the inside on its right on the page.
 pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
-    let r = picture.painted_bounds();
+    // (past the canvas too, as far as the picture holds pixels)
+    let r = picture.content_bounds();
     if r.is_empty() {
         return Vec::new();
     }
@@ -116,14 +117,12 @@ pub fn trace(picture: &Raster, threshold: u8) -> Vec<Vec<Vec2>> {
     let (x0, y0) = (r.x0 - 1, r.y0 - 1);
     let (w, h) = (r.width() as usize + 2, r.height() as usize + 2);
     let mut v = vec![0.0f32; w * h];
-    for j in 0..h {
-        for i in 0..w {
+    let pixels = picture.reader();
+    for j in 1..h.saturating_sub(1) {
+        for i in 1..w.saturating_sub(1) {
             let (x, y) = (x0 + i as i32, y0 + j as i32);
-            if x >= 0
-                && y >= 0
-                && let Some(s) = v.get_mut(j * w + i)
-            {
-                *s = f32::from(picture.pixel(x as u32, y as u32)[3]);
+            if let Some(s) = v.get_mut(j * w + i) {
+                *s = f32::from(pixels.at(i64::from(x), i64::from(y))[3]);
             }
         }
     }
@@ -531,6 +530,20 @@ mod tests {
         assert_eq!(back.pixel(50, 50)[3], 0);
         assert_eq!(back.pixel(50, 32)[3], 255);
         assert!(trace(&Raster::new(10, 10), TRACE_THRESHOLD).is_empty());
+    }
+
+    /// A stamped stroke lying across the canvas's edge traces whole: its part past the edge too
+    /// (a Vector Shape stroke drawn past the page keeps going there).
+    #[test]
+    fn a_stroke_across_the_canvas_edge_traces_whole() {
+        let mut r = Raster::new(100, 100);
+        r.paste_any(-30, 40, 160, 20, &[0, 0, 0, 255].repeat(160 * 20));
+        let runs = trace(&r, TRACE_THRESHOLD);
+        assert_eq!(runs.len(), 1);
+        let (lo, hi) = runs[0].iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+        assert!((lo + 30.0).abs() <= 1.0 && (hi - 130.0).abs() <= 1.0, "{lo} {hi}");
+        let area = signed_area(&runs[0]).abs();
+        assert!((area - 3200.0).abs() < 40.0, "{area}");
     }
 
     #[test]

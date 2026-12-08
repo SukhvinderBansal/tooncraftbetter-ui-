@@ -7382,11 +7382,15 @@ mod tests {
         assert!(!e.stroke_begin(v.apply(Vec2::new(55.0, 50.0)), 1.0));
     }
 
-    /// A stroke wholly past its layer's area (the canvas, where the layer's transform puts it)
-    /// lays nothing and the notice says so, fading over half a second; one on it says nothing.
+    /// A stroke past the page keeps what it lays there as far as a quarter of the page past each
+    /// edge (the 200 × 100 canvas: 50 left and right, 25 above and below), is cut there and the
+    /// page itself is left untouched, through undo and redo; one wholly past that (where the
+    /// layer's transform puts it) lays nothing and the notice says so, fading over half a second;
+    /// one on the page says nothing.
     #[test]
-    fn a_stroke_wholly_past_the_layers_area_says_so() {
+    fn a_stroke_past_the_page_is_kept_and_one_past_the_layers_area_says_so() {
         let mut e = editor();
+        e.set_brush_size_px(10.0);
         let named = |e: &mut Editor| e.take_timed_notice().map(|(t, fade)| (t.into_owned(), fade));
         let line = |e: &mut Editor, y: f32| {
             let v = e.view().to_screen();
@@ -7394,21 +7398,52 @@ mod tests {
             e.stroke_to(v.apply(Vec2::new(160.0, y)), 1.0);
             e.stroke_end();
         };
+        let layer = |e: &Editor| e.current_drawing().map(|d| d.layers[0].pixels.clone()).unwrap();
+        line(&mut e, -15.0);
+        assert_eq!(named(&mut e), None);
+        let kept = layer(&e);
+        assert_eq!(kept.stroke_area(), tooncraft_engine::geom::IRect::new(-50, -25, 250, 125));
+        assert!(kept.pixel_at(100, -15)[3] > 200, "{:?}", kept.pixel_at(100, -15));
+        assert!(kept.read_rect(kept.bounds()).iter().all(|&v| v == 0));
+        // one along the area's top edge: cut there
+        line(&mut e, -24.0);
+        assert_eq!(named(&mut e), None);
+        let cut = layer(&e);
+        assert!(cut.pixel_at(100, -25)[3] > 200, "{:?}", cut.pixel_at(100, -25));
+        assert_eq!(cut.pixel_at(100, -26), [0; 4]);
+        assert_eq!(cut.content_bounds().y0, -25);
+        // undone and done again
+        e.undo();
+        assert_eq!(layer(&e).pixel_at(100, -25), [0; 4]);
+        assert!(layer(&e).pixel_at(100, -15)[3] > 200);
+        e.redo();
+        assert!(layer(&e).pixel_at(100, -25)[3] > 200);
+        // wholly past the area: nothing laid, and told
         line(&mut e, -60.0);
         assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), 0.5)));
-        assert!(!painted(&e));
+        assert_eq!(layer(&e).pixel_at(100, -60), [0; 4]);
         line(&mut e, 50.0);
         assert_eq!(named(&mut e), None);
         assert!(painted(&e));
-        // the layer moved 300 to the right: the canvas's middle is past its area
+        // the layer moved 60 to the right: the line (x 40 to 160 on the page) starts past the
+        // layer's canvas, within its area, and says nothing; moved 300, it is past the area (the
+        // notice is told for a pen sample whose stamps all lie past it)
         assert!(e.add_drawing_layer());
         let i = e.selected_drawing_layer();
-        if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
-            l.transform = tooncraft_engine::transform::Transform {
-                position: Vec2::new(300.0, 0.0),
-                ..tooncraft_engine::transform::Transform::default()
-            };
-        }
+        let moved = |e: &mut Editor, x: f32| {
+            if let Some(l) = e.current_drawing_mut().and_then(|d| d.layers.get_mut(i)) {
+                l.transform = tooncraft_engine::transform::Transform {
+                    position: Vec2::new(x, 0.0),
+                    ..tooncraft_engine::transform::Transform::default()
+                };
+            }
+        };
+        moved(&mut e, 60.0);
+        line(&mut e, 50.0);
+        assert_eq!(named(&mut e), None);
+        let on = e.current_drawing().map(|d| d.layers[i].pixels.clone()).unwrap();
+        assert!(on.pixel_at(-10, 50)[3] > 200, "{:?}", on.pixel_at(-10, 50));
+        moved(&mut e, 300.0);
         line(&mut e, 50.0);
         assert_eq!(named(&mut e), Some((OUTSIDE_LAYER.to_owned(), crate::chrome::OUTSIDE_NOTICE_FADE)));
     }

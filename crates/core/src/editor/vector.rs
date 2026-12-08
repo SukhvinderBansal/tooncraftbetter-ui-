@@ -692,6 +692,44 @@ mod tests {
         assert!(d.layers[1].is_vector() && d.layers[1].depth == 1);
     }
 
+    /// Vector Shape strokes keep their parts past the page (they were cut at its edge), so lines
+    /// meeting past the page close an area the fill then fills; the shape's part past the page
+    /// shows on the layer's picture there.
+    #[test]
+    fn vector_shapes_drawn_past_the_page_close_an_area_there() {
+        let mut e = editor();
+        with_mode(&mut e, BrushMode::VectorShape);
+        e.set_brush_size(0.01);
+        // a U: two lines down past the page's bottom (100), joined 15 below it (a stroke is kept
+        // as far as a quarter of the page past its edge, 25 here)
+        drag(&mut e, &dense(&[(60.0, 20.0), (60.0, 115.0), (140.0, 115.0), (140.0, 20.0)]));
+        let a = art(&e);
+        assert_eq!(a.shapes.len(), 1);
+        let b = a.bounds();
+        assert!(b.y1 >= 116 && b.y1 <= 122, "{b:?}");
+        let pixels = e.current_drawing().map(|d| d.layers[0].pixels.clone()).unwrap();
+        assert!(pixels.pixel_at(100, 115)[3] > 200, "{:?}", pixels.pixel_at(100, 115));
+        // closed along the top: filled
+        drag(&mut e, &dense(&[(50.0, 20.0), (150.0, 20.0)]));
+        e.set_colour(Rgba::new(1.0, 0.0, 0.0, 1.0));
+        e.tap_tool(Tool::Fill);
+        assert!(tap(&mut e, 100.0, 60.0));
+        assert_eq!(e.take_notice(), None);
+        let filled = art(&e);
+        assert!(
+            filled
+                .shapes
+                .iter()
+                .any(|s| s.fill == tooncraft_engine::vector::Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0)))
+        );
+        // the area reaches past the page, under the line there
+        let fill = filled
+            .shapes
+            .iter()
+            .find(|s| s.fill == tooncraft_engine::vector::Paint::Colour(Rgba::new(1.0, 0.0, 0.0, 1.0)));
+        assert!(fill.is_some_and(|s| s.bounds().y1 > 108), "{:?}", fill.map(|s| s.bounds()));
+    }
+
     #[test]
     fn the_fill_tool_recolours_shapes_and_fills_closed_areas() {
         let mut e = editor();

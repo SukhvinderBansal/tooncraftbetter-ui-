@@ -308,10 +308,59 @@ pub(crate) const ROUND_DRAWN_MOST: f32 = 32.0;
 type Mask = Vec<Option<Box<[f32]>>>;
 type ColourTiles = Vec<Option<Box<[[f32; 3]]>>>;
 
+/// The tiles a stroke may paint: the layer's stroke area (its canvas and a quarter of it past each
+/// edge, see [`Raster::stroke_area`]), as a grid whose first tile is (`x0`, `y0`), either negative
+/// as the area goes past the canvas's top left.
+#[derive(Clone, Copy, Debug)]
+struct Grid {
+    x0: i32,
+    y0: i32,
+    cols: u32,
+    rows: u32,
+    /// The pixels it may paint.
+    area: IRect,
+}
+
+impl Grid {
+    fn of(picture: &Raster) -> Grid {
+        let area = picture.stroke_area();
+        let t = TILE as i32;
+        let (x0, y0) = (area.x0.div_euclid(t), area.y0.div_euclid(t));
+        let (x1, y1) = ((area.x1 - 1).div_euclid(t) + 1, (area.y1 - 1).div_euclid(t) + 1);
+        Grid { x0, y0, cols: (x1 - x0).max(1) as u32, rows: (y1 - y0).max(1) as u32, area }
+    }
+
+    fn len(&self) -> usize {
+        self.cols as usize * self.rows as usize
+    }
+
+    /// Tile (`tx`, `ty`)'s place in the grid, none outside it.
+    fn index(&self, tx: i32, ty: i32) -> Option<usize> {
+        let (i, j) = (i64::from(tx) - i64::from(self.x0), i64::from(ty) - i64::from(self.y0));
+        (i >= 0 && j >= 0 && i < i64::from(self.cols) && j < i64::from(self.rows))
+            .then(|| j as usize * self.cols as usize + i as usize)
+    }
+
+    /// The tile at `index`.
+    fn tile(&self, index: usize) -> (i32, i32) {
+        let c = self.cols.max(1) as usize;
+        (self.x0 + (index % c) as i32, self.y0 + (index / c) as i32)
+    }
+
+    /// The tiles `rect` touches within the grid's area, with their places.
+    fn tiles_in(&self, rect: IRect) -> impl Iterator<Item = (usize, i32, i32)> + use<> {
+        let g = *self;
+        crate::raster::tiles_over(rect.intersect(self.area))
+            .filter_map(move |(tx, ty)| g.index(tx, ty).map(|i| (i, tx, ty)))
+    }
+}
+
 /// A stroke being painted on one pixel layer.
 #[derive(Clone, Debug)]
 pub struct StrokePaint {
     before: Raster,
+    /// The tiles it may paint (its masks' places).
+    grid: Grid,
     /// Coverage 0..1 per pixel, by tile (row by row), for the tiles a stamp touched.
     mask: Mask,
     /// The second brush's mask, when there is one, its look, and how it combines with the first.
@@ -352,8 +401,8 @@ impl StrokePaint {
     /// A stroke of `brush` on a layer whose picture is `before`, laid at the brush's least opacity
     /// and as far toward its greatest as `strength` says.
     pub fn new(before: &Raster, colour: Rgba, strength: f32, brush: &BrushSettings, mode: PaintMode) -> StrokePaint {
-        let (cols, rows) = before.grid();
-        let tiles = (cols * rows) as usize;
+        let grid = Grid::of(before);
+        let tiles = grid.len();
         let varies = brush.colour_jitter > 0.0
             || brush.colour_pressure != 0.0
             || brush.hue_jitter > 0.0
@@ -365,6 +414,7 @@ impl StrokePaint {
             .then(|| Box::new((before.clone(), WetMix::brush(colour))));
         StrokePaint {
             before: before.clone(),
+            grid,
             mask: vec![None; tiles],
             second: brush.dual.as_ref().map(|d| (vec![None; tiles], Look::of(d), brush.dual_blend_mode)),
             colours: varies.then(|| vec![None; tiles]),
@@ -472,10 +522,16 @@ impl StrokePaint {
         self.touched
     }
 
-    /// Whether `dabs` hold stamps and every one lies wholly off the layer's canvas (its area in
-    /// its own pixels), so that none of them lays anything.
+    /// The pixels the stroke may paint, in the layer's own: its canvas and a quarter of it past
+    /// each edge (see [`Raster::stroke_area`]).
+    pub fn area(&self) -> IRect {
+        self.grid.area
+    }
+
+    /// Whether `dabs` hold stamps and every one lies wholly off the layer's area (its canvas and a
+    /// quarter of it past each edge, in its own pixels), so that none of them lays anything.
     pub fn outside(&self, dabs: &[Dab]) -> bool {
-        let bounds = self.before.bounds();
+        let bounds = self.grid.area;
         let mut any = false;
         for dab in dabs {
             if !(dab.x.is_finite()
@@ -507,8 +563,7 @@ impl StrokePaint {
             self.touched = self.touched.union(changed);
             return changed;
         }
-        let bounds = self.before.bounds();
-        let (cols, _) = self.before.grid();
+        let bounds = self.grid.area;
         let base = [self.colour.r, self.colour.g, self.colour.b];
         // the stamps that can lay something, each made ready once
         let mut ready = Vec::with_capacity(dabs.len());
@@ -549,14 +604,14 @@ impl StrokePaint {
         // stamps in the same order however the tiles are shared out, so the mask comes out the same
         let mut reached: Vec<(usize, u32)> = Vec::new();
         for (k, r) in ready.iter().enumerate() {
-            reached.extend(self.before.tiles_in(r.area).map(|(tx, ty)| ((ty * cols + tx) as usize, k as u32)));
+            reached.extend(self.grid.tiles_in(r.area).map(|(index, _, _)| (index, k as u32)));
         }
         reached.sort_by_key(|&(index, _)| index);
         let mut tiles: Vec<TileWork> = Vec::new();
         for (index, k) in reached {
             match tiles.last_mut() {
                 Some(t) if t.index == index => t.stamps.push(k),
-                _ => tiles.push(TileWork::new(index, cols, k)),
+                _ => tiles.push(TileWork::new(index, self.grid.tile(index), k)),
             }
         }
         // their masks (and colours) taken out of the stroke while they are laid, made where first
@@ -667,7 +722,7 @@ impl StrokePaint {
             return IRect::EMPTY;
         }
         // the tiles the stamps can reach, kept as they are
-        let bounds = self.before.bounds();
+        let bounds = self.grid.area;
         let mut reach = IRect::EMPTY;
         for d in dabs.iter().filter(|d| d.x.is_finite() && d.y.is_finite() && d.radius.is_finite()) {
             let look = match (&self.second, d.second) {
@@ -680,8 +735,7 @@ impl StrokePaint {
             self.take_shown_away(target, shown);
             return IRect::EMPTY;
         }
-        let (cols, _) = self.before.grid();
-        let tiles: Vec<usize> = self.before.tiles_in(reach).map(|(tx, ty)| (ty * cols + tx) as usize).collect();
+        let tiles: Vec<usize> = self.grid.tiles_in(reach).map(|(i, _, _)| i).collect();
         let kept = |m: &Mask| tiles.iter().map(|&i| m.get(i).cloned().flatten()).collect::<Vec<_>>();
         let mask = kept(&self.mask);
         let second = self.second.as_ref().map(|(m, _, _)| kept(m));
@@ -696,9 +750,10 @@ impl StrokePaint {
         let mut work = now_shown.clone();
         work.extend(was_shown.iter().copied().filter(|i| !now_shown.contains(i)));
         if was_shown.is_empty() && !shown.is_empty() {
-            work.extend(self.before.tiles_in(shown).map(|(tx, ty)| (ty * cols + tx) as usize));
+            work.extend(self.grid.tiles_in(shown).map(|(i, _, _)| i));
         }
-        self.apply_tiles(target, work.into_iter().map(|i| (i as u32 % cols, i as u32 / cols)));
+        let grid = self.grid;
+        self.apply_tiles(target, work.into_iter().map(|i| grid.tile(i)));
         self.shown_tiles = now_shown;
         // the stroke as it was
         let put = |m: &mut Mask, kept: Vec<Option<Box<[f32]>>>| {
@@ -730,7 +785,7 @@ impl StrokePaint {
         if path.len() < 3 || self.wet.is_some() || path.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
             return IRect::EMPTY;
         }
-        let bounds = self.before.bounds();
+        let bounds = self.grid.area;
         let (lo, hi) =
             path.iter().fold((Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN)), |(lo, hi), p| {
                 (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
@@ -740,7 +795,6 @@ impl StrokePaint {
         if area.is_empty() {
             return IRect::EMPTY;
         }
-        let (cols, _) = self.before.grid();
         let base = [self.colour.r, self.colour.g, self.colour.b];
         let mut changed = IRect::EMPTY;
         let width = (area.x1 - area.x0) as usize;
@@ -755,9 +809,9 @@ impl StrokePaint {
                     continue;
                 }
                 let x = area.x0 + i as i32;
-                let (tx, ty) = (x as u32 / TILE, y as u32 / TILE);
-                let index = (ty * cols + tx) as usize;
-                let at = ((y as u32 % TILE) * TILE + x as u32 % TILE) as usize;
+                let t = TILE as i32;
+                let Some(index) = self.grid.index(x.div_euclid(t), y.div_euclid(t)) else { continue };
+                let at = (y.rem_euclid(t) * t + x.rem_euclid(t)) as usize;
                 let Some(m) = self
                     .mask
                     .get_mut(index)
@@ -796,7 +850,7 @@ impl StrokePaint {
             self.apply_wet(work, target, rect);
             return;
         }
-        let tiles: Vec<(u32, u32)> = self.before.tiles_in(rect).collect();
+        let tiles: Vec<(i32, i32)> = self.grid.tiles_in(rect).map(|(_, tx, ty)| (tx, ty)).collect();
         self.apply_tiles(target, tiles.into_iter());
     }
 
@@ -812,14 +866,11 @@ impl StrokePaint {
             self.apply(target, rect);
             return;
         }
-        let (cols, _) = self.before.grid();
-        let tiles: Vec<(u32, u32)> = self
-            .before
+        let tiles: Vec<(i32, i32)> = self
+            .grid
             .tiles_in(rect)
-            .filter(|&(tx, ty)| {
-                let i = (ty * cols + tx) as usize;
-                self.changed_tiles.get(i).copied().unwrap_or(true) && !self.shown_tiles.contains(&i)
-            })
+            .filter(|&(i, _, _)| self.changed_tiles.get(i).copied().unwrap_or(true) && !self.shown_tiles.contains(&i))
+            .map(|(_, tx, ty)| (tx, ty))
             .collect();
         self.apply_tiles(target, tiles.into_iter());
     }
@@ -827,10 +878,10 @@ impl StrokePaint {
     /// What the last showing laid on `target` taken away (`shown`: the pixels it returned, worked
     /// out again where its tiles weren't kept).
     fn take_shown_away(&mut self, target: &mut Raster, shown: IRect) {
-        let (cols, _) = self.before.grid();
+        let grid = self.grid;
         let was = std::mem::take(&mut self.shown_tiles);
         if !was.is_empty() {
-            self.apply_tiles(target, was.into_iter().map(|i| (i as u32 % cols, i as u32 / cols)));
+            self.apply_tiles(target, was.into_iter().map(|i| grid.tile(i)));
         } else if !shown.is_empty() {
             self.apply(target, shown);
         }
@@ -838,45 +889,39 @@ impl StrokePaint {
 
     /// Works out `tiles` of `target` from the picture before the stroke and its coverage (their
     /// coverage as worked out from then on).
-    fn apply_tiles(&mut self, target: &mut Raster, tiles: impl Iterator<Item = (u32, u32)>) {
+    fn apply_tiles(&mut self, target: &mut Raster, tiles: impl Iterator<Item = (i32, i32)>) {
+        self.note_past_edge(target);
         if let Some((work, _)) = self.wet.as_deref() {
             for (tx, ty) in tiles {
-                let r = IRect::new(
-                    (tx * TILE) as i32,
-                    (ty * TILE) as i32,
-                    ((tx + 1) * TILE) as i32,
-                    ((ty + 1) * TILE) as i32,
-                );
-                self.apply_wet(work, target, r);
+                self.apply_wet(work, target, crate::raster::tile_rect(tx, ty));
             }
             return;
         }
-        let (cols, _) = self.before.grid();
         // the tiles worked out pixel by pixel; the rest put back as they were before the stroke
-        let mut work: Vec<(u32, u32, Option<std::sync::Arc<crate::raster::Tile>>)> = Vec::new();
+        let mut work: Vec<(i32, i32, Option<std::sync::Arc<crate::raster::Tile>>)> = Vec::new();
         for (tx, ty) in tiles {
-            if let Some(c) = self.changed_tiles.get_mut((ty * cols + tx) as usize) {
+            let Some(index) = self.grid.index(tx, ty) else { continue };
+            if let Some(c) = self.changed_tiles.get_mut(index) {
                 *c = false;
             }
-            let index = (ty * cols + tx) as usize;
             if self.mask.get(index).and_then(Option::as_ref).is_none() {
-                target.set_tile(tx, ty, self.before.tile(tx, ty));
+                target.set_tile_at(tx, ty, self.before.tile_at(tx, ty));
                 continue;
             }
             // the selection's coverage here (none: the stroke leaves this tile as it was)
             let clip = match &self.clip {
-                Some(c) => match c.tile(tx, ty) {
+                Some(c) => match c.tile_at(tx, ty) {
                     Some(t) => Some(t),
                     None => {
-                        target.set_tile(tx, ty, self.before.tile(tx, ty));
+                        target.set_tile_at(tx, ty, self.before.tile_at(tx, ty));
                         continue;
                     }
                 },
                 None => None,
             };
             // a locked transparency keeps a clear tile clear
-            if self.keep_alpha && self.before.tile(tx, ty).is_none() {
-                target.set_tile(tx, ty, None);
+            if self.keep_alpha && self.before.tile_at(tx, ty).is_none() {
+                target.set_tile_at(tx, ty, None);
                 continue;
             }
             work.push((tx, ty, clip));
@@ -885,7 +930,7 @@ impl StrokePaint {
         // when there are enough of them
         if sharing(work.len(), work.len() >= SHARED_TILES) <= 1 {
             for (tx, ty, clip) in &work {
-                if let Some(tile) = target.tile_mut(*tx, *ty) {
+                if let Some(tile) = target.tile_mut_at(*tx, *ty) {
                     self.worked_out(*tx, *ty, clip.as_deref(), &mut tile.px);
                 }
             }
@@ -898,28 +943,35 @@ impl StrokePaint {
             px
         });
         for ((tx, ty, _), px) in work.iter().zip(made) {
-            if let Some(tile) = target.tile_mut(*tx, *ty) {
+            if let Some(tile) = target.tile_mut_at(*tx, *ty) {
                 tile.px.copy_from_slice(&px);
             }
         }
     }
 
+    /// `target` told that the stroke has reached past its canvas's edge (pixels may then lie in its
+    /// last tiles past it, where a reading of the canvas alone would leave them out).
+    fn note_past_edge(&self, target: &mut Raster) {
+        if !self.touched.is_empty() && self.touched.intersect(target.bounds()) != self.touched {
+            target.note_past_edge();
+        }
+    }
+
     /// Tile (`tx`, `ty`) of the layer worked out into `out` (its pixels) from its picture before the
     /// stroke and its coverage, held to the selection's `clip` there.
-    fn worked_out(&self, tx: u32, ty: u32, clip: Option<&crate::raster::Tile>, out: &mut [u8]) {
-        let (cols, _) = self.before.grid();
-        let index = (ty * cols + tx) as usize;
+    fn worked_out(&self, tx: i32, ty: i32, clip: Option<&crate::raster::Tile>, out: &mut [u8]) {
+        let Some(index) = self.grid.index(tx, ty) else { return };
         let Some(mask) = self.mask.get(index).and_then(Option::as_ref) else { return };
         let stroke = [self.colour.r, self.colour.g, self.colour.b];
         let alpha = self.colour.a;
         let grain = self.look.grain.filter(|_| self.look.grain_per_stroke && self.look.depth > 0.0);
         let second = self.second.as_ref().map(|(m, _, mode)| (m.get(index).and_then(Option::as_ref), *mode));
         let colours = self.colours.as_ref().and_then(|c| c.get(index)).and_then(Option::as_ref);
-        let before = self.before.tile(tx, ty);
+        let before = self.before.tile_at(tx, ty);
         let px = out.as_chunks_mut::<4>().0.iter_mut();
         let was = before.as_ref().map(|t| t.px.as_chunks::<4>().0.iter());
         let mut was = was.into_iter().flatten();
-        let (ox, oy) = ((tx * TILE) as f32, (ty * TILE) as f32);
+        let (ox, oy) = ((tx * TILE as i32) as f32, (ty * TILE as i32) as f32);
         for (i, (out, m)) in px.zip(mask.iter()).enumerate() {
             let b = was.next().map_or([0.0; 4], p_f32);
             let mut cov = *m;
@@ -949,19 +1001,19 @@ impl StrokePaint {
     /// A wet stroke's picture `work` put into `target` inside `rect`: whole, or where a selection
     /// holds it, as far as the selection covers each pixel.
     fn apply_wet(&self, work: &Raster, target: &mut Raster, rect: IRect) {
-        for (tx, ty) in work.tiles_in(rect) {
-            let painted = work.tile(tx, ty);
+        for (_, tx, ty) in self.grid.tiles_in(rect) {
+            let painted = work.tile_at(tx, ty);
             let Some(clip) = &self.clip else {
-                target.set_tile(tx, ty, painted);
+                target.set_tile_at(tx, ty, painted);
                 continue;
             };
-            let Some(sel) = clip.tile(tx, ty) else {
-                target.set_tile(tx, ty, self.before.tile(tx, ty));
+            let Some(sel) = clip.tile_at(tx, ty) else {
+                target.set_tile_at(tx, ty, self.before.tile_at(tx, ty));
                 continue;
             };
-            let before = self.before.tile(tx, ty);
-            target.set_tile(tx, ty, painted.clone());
-            let Some(out) = target.tile_mut(tx, ty) else { continue };
+            let before = self.before.tile_at(tx, ty);
+            target.set_tile_at(tx, ty, painted.clone());
+            let Some(out) = target.tile_mut_at(tx, ty) else { continue };
             for (i, px) in out.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let m = sel.px.get(i * 4 + 3).map_or(0.0, |v| f32::from(*v) / 255.0);
                 let b = before.as_ref().and_then(|t| t.px.get(i * 4..i * 4 + 4)).map_or([0u8; 4], |p| {
@@ -1103,11 +1155,11 @@ struct TileWork {
 }
 
 impl TileWork {
-    fn new(index: usize, cols: u32, first: u32) -> TileWork {
-        let (tx, ty) = (index as u32 % cols.max(1), index as u32 / cols.max(1));
+    fn new(index: usize, (tx, ty): (i32, i32), first: u32) -> TileWork {
+        let t = TILE as i32;
         TileWork {
             index,
-            origin: ((tx * TILE) as i32, (ty * TILE) as i32),
+            origin: (tx.saturating_mul(t), ty.saturating_mul(t)),
             mask: None,
             second: None,
             colours: None,
@@ -2052,7 +2104,6 @@ mod tests {
                 let p = at(t);
                 Dab { flow: 0.6, ..dab(p.x, p.y, radius) }
             };
-            let (cols, _) = before.grid();
             let mut mismatched = Vec::new();
             for k in 0..110u32 {
                 let dabs: Vec<Dab> = (0..4).map(|j| stamp((k * 4 + j) as f32)).collect();
@@ -2070,9 +2121,10 @@ mod tests {
                 // the tiles showing the reach as that showing made them, the rest the stroke now
                 let mut want = before.clone();
                 truth.clone().apply(&mut want, before.bounds());
+                // (the stroke's tiles counted over its area, past the canvas too)
                 for &i in &paint.shown_tiles {
-                    let (tx, ty) = (i as u32 % cols, i as u32 / cols);
-                    want.set_tile(tx, ty, at_showing.tile(tx, ty));
+                    let (tx, ty) = paint.grid.tile(i);
+                    want.set_tile_at(tx, ty, at_showing.tile_at(tx, ty));
                 }
                 if layer.read_rect(layer.bounds()) != want.read_rect(want.bounds()) {
                     mismatched.push(k);
@@ -2190,8 +2242,70 @@ mod tests {
     fn stamps_off_the_canvas_or_not_numbers_paint_nothing() {
         let layer = Raster::new(50, 50);
         let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        // (past the layer's stroke area: its canvas and a quarter of it past each edge, here 12)
+        assert_eq!(s.area(), IRect::new(-12, -12, 62, 62));
         assert!(s.add_dabs(&[dab(-100.0, -100.0, 10.0), dab(f32::NAN, 1.0, 3.0)]).is_empty());
         assert!(s.add_dabs(&[Dab { flow: 0.0, ..dab(10.0, 10.0, 3.0) }]).is_empty());
+    }
+
+    /// A stroke going past the canvas keeps what it lays there, as far as a quarter of the canvas
+    /// past each edge (its stroke area: on 300 × 200, 75 left and right, 50 above and below), and
+    /// is cut there; stamps wholly past that lay nothing and say so. The canvas itself takes the
+    /// same pixels as a stroke cut to it would.
+    #[test]
+    fn a_stroke_past_the_canvas_is_kept_a_quarter_page_past_each_edge() {
+        let layer = Raster::new(300, 200);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let area = s.area();
+        assert_eq!(area, IRect::new(-75, -50, 375, 250));
+        assert_eq!(area, layer.stroke_area());
+        // a line from far left of the canvas, across it, to far right, 20 above its top (stamps
+        // at every 25 from -600 to 900)
+        let line: Vec<Dab> = (0..=60).map(|i| dab(-600.0 + 25.0 * i as f32, -20.0, 12.0)).collect();
+        assert!(!s.outside(&line));
+        let mut out = layer.clone();
+        let r = s.add_dabs(&line);
+        s.apply(&mut out, r);
+        for x in [-75, -50, -1, 0, 150, 299, 300, 350, 374] {
+            assert!(out.pixel_at(x, -20)[3] > 250, "{x}: {:?}", out.pixel_at(x, -20));
+        }
+        // cut at the area's edges (-76 and 375 lie a pixel from a stamp's middle)
+        for x in [-600, -300, -76, 375, 600, 900] {
+            assert_eq!(out.pixel_at(x, -20), [0; 4], "{x}");
+        }
+        assert_eq!(out.pixel_at(150, -40), [0; 4]);
+        let b = out.content_bounds();
+        let near = |v: i32, want: i32| (v - want).abs() <= 2;
+        assert!(b.x0 == -75 && b.x1 == 375 && near(b.y0, -32) && near(b.y1, -8), "{b:?}");
+        assert!(out.has_beyond());
+        // the canvas untouched, as before
+        assert!(out.read_rect(out.bounds()).iter().all(|&v| v == 0));
+        // across the canvas's bottom right corner: the same pixels on it as a stroke cut to it
+        let corner: Vec<Dab> = (0..=20).map(|i| dab(260.0 + 4.0 * i as f32, 160.0 + 4.0 * i as f32, 15.0)).collect();
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let mut kept = layer.clone();
+        let r = s.add_dabs(&corner);
+        s.apply(&mut kept, r);
+        assert!(kept.pixel_at(330, 230)[3] > 250 && kept.pixel_at(305, 205)[3] > 250);
+        assert_eq!(kept.pixel_at(340, 250), [0; 4]);
+        assert_eq!(kept.read_rect(kept.bounds()), {
+            let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+            let mut on = layer.clone();
+            let r = s.add_dabs(&corner);
+            let page = on.bounds();
+            s.apply(&mut on, r.intersect(page));
+            on.read_rect(on.bounds())
+        });
+        // a stroke wholly past the area lays nothing and says so
+        let far = [dab(area.x0 as f32 - 40.0, 0.0, 12.0), dab(0.0, area.y1 as f32 + 40.0, 12.0)];
+        assert!(s.outside(&far));
+        assert!(s.add_dabs(&far).is_empty());
+        // the eraser takes it away there too
+        let mut e = StrokePaint::round(&out, Rgba::BLACK, 1.0, PaintMode::Erase);
+        let r = e.add_dabs(&line);
+        e.apply(&mut out, r);
+        assert_eq!(out.pixel_at(-50, -20), [0; 4]);
+        assert_eq!(out.pixel_at(350, -20), [0; 4]);
     }
 
     #[test]

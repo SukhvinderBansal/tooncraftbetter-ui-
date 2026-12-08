@@ -105,6 +105,29 @@ mod tests {
         r
     }
 
+    /// A smudge drags colour past the canvas's edge and keeps it there, and drags what lies past
+    /// it back onto the canvas.
+    #[test]
+    fn a_smudge_drags_colour_past_the_canvas_and_back() {
+        // red on the left quarter, clear on the rest
+        let mut layer = picture(80, 20, |x, _| if x < 20 { [255, 0, 0, 255] } else { [0; 4] });
+        smudge(&mut layer, 10.0, -30.0, 10.0, 10.0, 1.0);
+        let past = layer.pixel_at(-8, 10);
+        assert!(past[3] > 40 && past[0] >= past[1], "{past:?}");
+        assert!(layer.has_beyond());
+        assert_eq!(layer.pixel_at(-8, -40), [0; 4]);
+        // (kept a quarter of the canvas past its edge, 20 here, and cut there)
+        assert!(layer.pixel_at(-19, 10)[3] > 0, "{:?}", layer.pixel_at(-19, 10));
+        assert_eq!(layer.pixel_at(-21, 10), [0; 4]);
+        // and back: what lies past the left edge carried onto the clear middle
+        let mut back = Raster::new(80, 20);
+        back.paste_past_canvas(-40, 0, 40, 20, &[255, 0, 0, 255].repeat(40 * 20));
+        assert_eq!(back.pixel_at(-20, 10), [255, 0, 0, 255]);
+        smudge(&mut back, -20.0, 20.0, 10.0, 10.0, 1.0);
+        let on = back.pixel(6, 10);
+        assert!(on[3] > 40 && on[0] >= on[1], "{on:?}");
+    }
+
     #[test]
     fn a_smudge_drags_colour_along_the_stroke() {
         // red on the left half, clear on the right

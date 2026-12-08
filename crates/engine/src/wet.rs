@@ -153,7 +153,9 @@ impl WetMix {
         let (sin, cos) = dab.angle.sin_cos();
         let r = dab.radius.max(1e-4);
         let h = r * dab.aspect.clamp(1e-3, 1.0);
-        let (w, ht) = (picture.width() as i64, picture.height() as i64);
+        // what is under it past the canvas too, as far as the picture may hold pixels
+        let area = picture.reach();
+        let pixels = picture.reader();
         let wet = dab.wet.clamp(0.0, 1.0);
         let attack = dab.attack.clamp(0.0, 1.0);
         let row = |j: usize, out: &mut [[f32; 4]]| {
@@ -162,11 +164,11 @@ impl WetMix {
                 let u = -1.0 + (2 * i + 1) as f32 / n as f32;
                 let (x, y) = (dab.x + cos * u * r - sin * v * h, dab.y + sin * u * r + cos * v * h);
                 let (xi, yi) = (x.floor() as i64, y.floor() as i64);
-                let under = if xi >= 0 && yi >= 0 && xi < w && yi < ht {
-                    to_linear(picture.pixel(xi as u32, yi as u32))
-                } else {
-                    [0.0; 4]
-                };
+                let inside = xi >= i64::from(area.x0)
+                    && yi >= i64::from(area.y0)
+                    && xi < i64::from(area.x1)
+                    && yi < i64::from(area.y1);
+                let under = if inside { to_linear(pixels.at(xi, yi)) } else { [0.0; 4] };
                 let taken = match &self.patch {
                     // the first: what is under it, as it is
                     None => under,
@@ -278,7 +280,8 @@ fn lay_all(
     let count = dabs.len();
     let passes = passes.clamp(1, count.max(1));
     let n = count as f32;
-    let bounds = target.bounds();
+    // (past the canvas too, a quarter of it past each edge)
+    let bounds = target.stroke_area();
     let strength = strength.clamp(0.0, 1.0);
     let stamps: Vec<Ready> = dabs
         .iter()
@@ -310,15 +313,13 @@ fn lay_all(
     let reach = stamps.iter().fold(IRect::EMPTY, |u, s| u.union(s.area));
     // each tile the stamps reach: the stamps reaching it, in order, and the tile as it is (a
     // locked transparency keeps a clear tile clear)
-    let jobs: Vec<TileJob> = target
-        .tiles_in(reach)
+    let jobs: Vec<TileJob> = crate::raster::tiles_over(reach)
         .filter_map(|(tx, ty)| {
-            let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
-            let rect = IRect::new(ox, oy, ox + TILE as i32, oy + TILE as i32);
+            let rect = crate::raster::tile_rect(tx, ty);
             let here: Vec<u32> = (0..stamps.len() as u32)
                 .filter(|&i| stamps.get(i as usize).is_some_and(|s| reaches(s, rect)))
                 .collect();
-            let old = target.tile(tx, ty);
+            let old = target.tile_at(tx, ty);
             (!here.is_empty() && !(keep_alpha && old.is_none())).then_some(TileJob { tx, ty, here, old })
         })
         .collect();
@@ -338,10 +339,13 @@ fn lay_all(
     let mut changed = IRect::EMPTY;
     for (j, slot) in jobs.iter().zip(laid) {
         let Ok(Some((px, rect))) = slot.into_inner() else { continue };
-        if let Some(tile) = target.tile_mut(j.tx, j.ty) {
+        if let Some(tile) = target.tile_mut_at(j.tx, j.ty) {
             tile.px.copy_from_slice(&px);
             changed = changed.union(rect);
         }
+    }
+    if !changed.is_empty() && changed.intersect(target.bounds()) != changed {
+        target.note_past_edge();
     }
     changed
 }
@@ -349,8 +353,8 @@ fn lay_all(
 /// One tile's part in [`lay_all`]: the stamps reaching it (indices, in order) and the tile as it
 /// was (none: clear).
 struct TileJob {
-    tx: u32,
-    ty: u32,
+    tx: i32,
+    ty: i32,
     here: Vec<u32>,
     old: Option<Arc<crate::raster::Tile>>,
 }
@@ -489,7 +493,7 @@ fn lay_tile(
     (before, after): (&Patch, &Patch),
     keep_alpha: bool,
 ) -> TileLaid {
-    let (ox, oy) = ((job.tx * TILE) as i32, (job.ty * TILE) as i32);
+    let (ox, oy) = (job.tx.saturating_mul(TILE as i32), job.ty.saturating_mul(TILE as i32));
     let side = TILE as usize;
     let mut px: Box<[u8]> = job.old.as_ref().map_or_else(|| vec![0; TILE_BYTES].into_boxed_slice(), |t| t.px.clone());
     let grain = look.stamp_grain();

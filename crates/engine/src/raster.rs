@@ -141,6 +141,17 @@ pub fn reach_of(width: u32, height: u32) -> IRect {
     IRect::new(-m, -m, x1.saturating_add(m), y1.saturating_add(m))
 }
 
+/// Where a stroke on a canvas of `width` × `height` may paint: the canvas grown by a quarter of its
+/// width left and right and a quarter of its height above and below (about 2.25 times its area),
+/// within [`reach_of`]. What a stroke lays past the page is kept that far, so a line drawn on past
+/// the edge isn't cut there, while a giant brush lays no more than that past it.
+pub fn stroke_area(width: u32, height: u32) -> IRect {
+    let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    let (mx, my) = (side(width / 4), side(height / 4));
+    let (x1, y1) = (side(width), side(height));
+    IRect::new(-mx, -my, x1.saturating_add(mx), y1.saturating_add(my)).intersect(reach_of(width, height))
+}
+
 /// A tile's rectangle in pixels.
 pub fn tile_rect(tx: i32, ty: i32) -> IRect {
     let t = TILE as i32;
@@ -790,6 +801,12 @@ impl Raster {
         reach_of(self.width, self.height)
     }
 
+    /// Where a stroke on it may paint: its canvas and a quarter of it past each edge, within its
+    /// reach (see [`stroke_area`]).
+    pub fn stroke_area(&self) -> IRect {
+        stroke_area(self.width, self.height)
+    }
+
     /// The tile at column `tx`, row `ty` (either may be negative or past the canvas), if any.
     pub fn tile_at(&self, tx: i32, ty: i32) -> Option<Arc<Tile>> {
         if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
@@ -827,6 +844,45 @@ impl Raster {
         tile.version = next_version();
         self.stamp = tile.version;
         Some(tile)
+    }
+
+    /// As [`Raster::set_tile`] for any tile within [`Raster::reach`] (either may be negative or past
+    /// the canvas); nothing outside it.
+    pub fn set_tile_at(&mut self, tx: i32, ty: i32, tile: Option<Arc<Tile>>) {
+        if let (Ok(x), Ok(y)) = (u32::try_from(tx), u32::try_from(ty))
+            && x < self.cols
+            && y < self.rows
+        {
+            self.set_tile(x, y, tile);
+            return;
+        }
+        if tile_rect(tx, ty).intersect(self.reach()).is_empty() {
+            return;
+        }
+        if tile.is_none() && !self.beyond_tiles().is_some_and(|b| b.contains_key(&(tx, ty))) {
+            return;
+        }
+        self.own();
+        let map = Arc::make_mut(self.beyond.get_or_insert_with(Beyond::default));
+        match tile {
+            Some(t) => {
+                map.insert((tx, ty), t);
+            }
+            None => {
+                map.remove(&(tx, ty));
+            }
+        }
+        self.stamp = next_version();
+        self.changing();
+    }
+
+    /// Pixels may have landed past the canvas's edge in its last tiles (told once: nothing
+    /// changes when it knew).
+    pub(crate) fn note_past_edge(&mut self) {
+        if !self.past_edge {
+            self.own();
+            self.mark_past_edge();
+        }
     }
 
     /// A reader of its pixels by place, for reading many (a picture resampled): its tiles taken
@@ -1939,6 +1995,27 @@ mod tests {
         let mut lifted = r.clone();
         lifted.clear_beyond();
         assert!(!lifted.has_beyond() && lifted.stamp() != r.stamp());
+    }
+
+    /// A stroke may paint a quarter of the canvas past each edge: on 1920 × 1080, 480 left and
+    /// right and 270 above and below (2880 × 1620, 2.25 times the canvas, where the reach would
+    /// be 1308 past each edge, 8 times it); never past the reach (3000 × 3000 reaches 548 past
+    /// its edges, less than a quarter, 750), and a canvas of 4096 × 4096 not past it at all.
+    #[test]
+    fn a_stroke_paints_a_quarter_page_past_each_edge_within_the_reach() {
+        let area = stroke_area(1920, 1080);
+        assert_eq!(area, IRect::new(-480, -270, 2400, 1350));
+        assert_eq!(Raster::new(1920, 1080).stroke_area(), area);
+        let times = |r: IRect| f64::from(r.width()) * f64::from(r.height()) / (1920.0 * 1080.0);
+        assert!((times(area) - 2.25).abs() < 1e-9, "{}", times(area));
+        assert_eq!(reach_of(1920, 1080), IRect::new(-1308, -1308, 1920 + 1308, 1080 + 1308));
+        assert!(times(reach_of(1920, 1080)) > 8.0, "{}", times(reach_of(1920, 1080)));
+        assert_eq!(reach_of(1920, 1080).intersect(area), area);
+        assert_eq!(stroke_area(50, 50), IRect::new(-12, -12, 62, 62));
+        assert_eq!(reach_of(3000, 3000), IRect::new(-548, -548, 3548, 3548));
+        assert_eq!(stroke_area(3000, 3000), reach_of(3000, 3000));
+        assert_eq!(stroke_area(4096, 4096), IRect::from_size(4096, 4096));
+        assert_eq!(stroke_area(1, 1), IRect::new(0, 0, 1, 1));
     }
 
     /// Pixels just past the canvas's right and bottom edges land in its own last tiles (which the

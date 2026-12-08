@@ -1154,6 +1154,36 @@ mod tests {
         assert_eq!(at(&f, 50, 25, 40), [0, 0, 255, 255]);
     }
 
+    /// A stroke drawn past the page is kept, so a camera framing it shows it whole (it was cut at
+    /// the page's edge); the export without a camera stays on the page.
+    #[test]
+    fn a_stroke_past_the_page_shows_through_a_camera_framing_it() {
+        use crate::paint::{PaintMode, StrokePaint};
+        let mut p = Project::new("t", 100, 80, 24);
+        let mut cam = p.new_camera_row((100, 80));
+        let clip = &mut p.scenes[0];
+        // a line 12 above the page's top, from x 10 to 94 (a stroke is kept as far as a quarter
+        // of the page past its edge, 20 above it here)
+        let layer = &mut clip.layers[0].drawings[0].layers[0].pixels;
+        let mut s = StrokePaint::round(layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let line: Vec<crate::brush::Dab> =
+            (0..=12).map(|i| crate::brush::Dab::round(10.0 + 7.0 * i as f32, -12.0, 6.0)).collect();
+        let r = s.add_dabs(&line);
+        s.apply(layer, r);
+        let plain = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        assert!(plain.as_chunks::<4>().0.iter().all(|p| *p == [255, 255, 255, 255]));
+        // a camera of the page's size framing it 40 higher: the line 28 below its top, over no
+        // paper (the paper stays on its page, from 40 down)
+        cam.transform = cam.camera.unwrap().placed_on((100, 0));
+        clip.layers.insert(0, cam);
+        let f = frame(clip, &FileIds::default(), 1, (100, 80), 100, 80, Resampling::Standard, 2048);
+        for x in [12, 50, 92] {
+            assert_eq!(at(&f, 100, x, 28), [0, 0, 0, 255], "{x}");
+        }
+        assert_eq!(at(&f, 100, 50, 10), [0, 0, 0, 0]);
+        assert_eq!(at(&f, 100, 50, 60), [255, 255, 255, 255]);
+    }
+
     #[test]
     fn the_papers_effects_draw_nothing_and_its_keyed_colour_shows_on_each_frame() {
         use crate::easing::{EaseKind, Easing};

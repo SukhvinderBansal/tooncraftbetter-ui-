@@ -3834,6 +3834,54 @@ fn a_scenes_thumbnail_shows_what_its_camera_frames_filling_the_picture() {
     }
 }
 
+/// A thumbnail of a frame of many packed pictures (a file as it opens) takes each picture's tiles
+/// once, not again at each point it looks up through them (a thread keeps only a few at hand, so a
+/// frame of many found them again at every read, slow enough to hold up each save), and shows what
+/// the same frame painted here shows.
+#[test]
+fn a_thumbnail_of_many_packed_pictures_takes_each_ones_tiles_once() {
+    use super::write::render_frame;
+    use std::time::Instant;
+    let (w, h) = (1200, 900);
+    let mut p = Project::new("Many", w, h, 24);
+    let mut d = p.new_drawing(1, 2);
+    for k in 1..16 {
+        d.layers.push(p.new_drawing_layer(&format!("Layer {}", k + 1)));
+    }
+    for (k, l) in d.layers.iter_mut().enumerate() {
+        let k = k as u32;
+        l.pixels.paste(
+            (k * 65) as i32,
+            (k * 50) as i32,
+            160,
+            120,
+            &disc(160, 120, [(k * 15) as u8, 200, 255 - k as u8]),
+        );
+        l.opacity = if k.is_multiple_of(3) { 0.5 } else { 1.0 };
+    }
+    p.scenes[0].layers[0].drawings = vec![d];
+    let back = read(&write(&p, &EditState::default(), NOW).unwrap()).unwrap().project;
+    let layers = &back.scenes[0].layers[0].drawings[0].layers;
+    assert_eq!(layers.len(), 16);
+    assert!(layers.iter().all(|l| !l.pixels.is_unpacked()), "all still packed");
+    // 150 x 113 from 1200 x 900: 16 points a pixel, each through the 16 pictures
+    let before = crate::raster::found_again_here();
+    let t = Instant::now();
+    let packed = render_frame(&back, &back.scenes[0], 1, 150, 113);
+    let packed_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let found_again = crate::raster::found_again_here() - before;
+    let t = Instant::now();
+    let painted = render_frame(&p, &p.scenes[0], 1, 150, 113);
+    let painted_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "16 packed pictures of 1200 x 900 into 150 x 113: {packed_ms:.0} ms, tiles found again {found_again} times on this thread; painted here: {painted_ms:.0} ms"
+    );
+    assert!(found_again < 100, "tiles found again {found_again} times (at every point: millions)");
+    assert!(packed == painted, "the same thumbnail");
+    let corner = &packed[..4];
+    assert!(packed.chunks(4).any(|px| px != corner), "the pictures show");
+}
+
 #[test]
 fn transform_layers_and_the_transform_hierarchy_are_written_and_read_back() {
     let (mut p, state) = sample();

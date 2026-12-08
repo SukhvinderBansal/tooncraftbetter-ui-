@@ -3380,11 +3380,32 @@ pub(super) fn render_frame_on(
     // strength, masks laid out
     let mut fx = crate::effects::EffectCache::default();
     fx.update(clip, frame, crate::effects::render::cap(crate::effects::render::DEFAULT_QUALITY), ids);
-    let stack = crate::layered::frame_stack(clip, frame, Some(&fx), true);
+    let laid = crate::layered::frame_stack(clip, frame, Some(&fx), true);
+    // each picture's tiles taken once, here: every point is looked up through every layer, and a
+    // packed picture read point by point among more than a few others finds its tiles again at
+    // each read (a scene of many pictures held up each save on a slow phone)
+    let ready: Vec<(&crate::raster::Raster, crate::raster::Raster, Option<crate::nested::Nested>)> = laid
+        .iter()
+        .flat_map(crate::layered::Layered::leaves)
+        .map(|&(pixels, _, _, _, nested)| {
+            let (copy, nested) = crate::nested::for_lookups(pixels, nested);
+            (pixels, copy, nested)
+        })
+        .collect();
+    let mut next = ready.iter();
+    let stack: Vec<crate::layered::Layered<crate::layered::Placed<'_>>> = laid
+        .iter()
+        .map(|l| {
+            l.map(&mut |&(pixels, strength, back, mode, nested)| match next.next() {
+                Some((was, copy, ready)) if std::ptr::eq(*was, pixels) => (copy, strength, back, mode, ready.as_ref()),
+                _ => (pixels, strength, back, mode, nested),
+            })
+        })
+        .collect();
     let paper = clip.background_visible.then(|| clip.paper_colour_at(frame).clamped());
-    let mut out = vec![0u8; out_w as usize * out_h as usize * 4];
-    for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let (x, y) = ((i as u32 % out_w.max(1)) as f32, (i as u32 / out_w.max(1)) as f32);
+    let (w, h) = (out_w as usize, out_h as usize);
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let (x, y) = (x as f32, y as f32);
         let mut sum = [0.0f32; 4];
         for j in 0..n {
             for k in 0..n {
@@ -3399,12 +3420,43 @@ pub(super) fn render_frame_on(
         let count = (n * n) as f32;
         let a = sum[3] / count;
         // straight alpha, as PNG keeps it
+        let mut px = [0u8; 4];
         for (p, v) in px.iter_mut().zip(sum) {
             let v = v / count;
             let straight = if a > 0.0 { v / a } else { 0.0 };
             *p = (straight * 255.0).round().clamp(0.0, 255.0) as u8;
         }
         px[3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px
+    };
+    // the rows side by side: this thread and up to seven more each take the next row not taken
+    let next_row = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut rows = Vec::new();
+        loop {
+            let y = next_row.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if y >= h {
+                return rows;
+            }
+            rows.push((y, (0..w).flat_map(|x| pixel(x, y)).collect::<Vec<u8>>()));
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(h.max(1));
+    let rows: Vec<(usize, Vec<u8>)> = std::thread::scope(|scope| {
+        // (a thread the system refuses leaves its rows to the others)
+        let helpers: Vec<_> =
+            (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+        let mut rows = work();
+        for helper in helpers {
+            rows.extend(helper.join().unwrap_or_default());
+        }
+        rows
+    });
+    let mut out = vec![0u8; w * h * 4];
+    for (y, row) in rows {
+        if let Some(to) = out.get_mut(y * w * 4..(y + 1) * w * 4) {
+            to.copy_from_slice(&row);
+        }
     }
     out
 }

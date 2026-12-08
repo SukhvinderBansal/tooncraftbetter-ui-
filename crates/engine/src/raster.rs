@@ -325,6 +325,20 @@ mod per_thread {
         pub(super) static LAST_READ: std::cell::RefCell<(Vec<(u64, Tiles, Option<Beyond>)>, usize)> =
             const { std::cell::RefCell::new((Vec::new(), 0)) };
     }
+
+    #[cfg(test)]
+    thread_local! {
+        /// How often this thread found a packed picture's tiles again for a read (see
+        /// [`super::found_again_here`]).
+        pub(super) static FOUND_AGAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+}
+
+/// How often this thread has had to find a packed picture's tiles again for a read, not having
+/// them at hand (a loop reading more pictures in turn than it keeps does at every read).
+#[cfg(test)]
+pub(crate) fn found_again_here() -> u64 {
+    per_thread::FOUND_AGAIN.with(std::cell::Cell::get)
 }
 
 use per_thread::LAST_READ;
@@ -338,6 +352,8 @@ fn with_packed_tiles<T>(p: &Arc<Packed>, read: impl FnOnce(&[Option<Arc<Tile>>],
         {
             return read(tiles, beyond.as_ref());
         }
+        #[cfg(test)]
+        per_thread::FOUND_AGAIN.with(|n| n.set(n.get() + 1));
         let (tiles, beyond) = Packed::unpacked(p);
         let out = read(&tiles, beyond.as_ref());
         if let Ok(mut kept) = last.try_borrow_mut() {
@@ -737,6 +753,16 @@ impl Raster {
         r.beyond = None;
         r.clear = Arc::new(OnceLock::from(false));
         r
+    }
+
+    /// A copy to read many pixels of among many other pictures in turn (each point of a thumbnail
+    /// looked up through every layer): its tiles taken now, once. A packed picture otherwise finds
+    /// them again at each read once a thread reads more pictures in turn than it keeps at hand
+    /// (see [`with_packed_tiles`]). One drawn only when read is drawn now.
+    pub fn for_reading(&self) -> Raster {
+        let mut copy = self.clone();
+        copy.own();
+        copy
     }
 
     /// Whether its pixels were moved out of memory into a file of their own (see

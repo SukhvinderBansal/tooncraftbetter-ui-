@@ -395,6 +395,45 @@ impl Nested {
         })
     }
 
+    /// A copy to look up many points in (see [`Nested::colour_at`]): each picture a lookup reads
+    /// with its tiles taken once (see [`Raster::for_reading`]), each frame in it the same way (one
+    /// copy for each frame however often it is laid).
+    pub fn for_lookups(&self) -> Nested {
+        self.for_lookups_with(&mut std::collections::HashMap::new())
+    }
+
+    fn for_lookups_with(&self, done: &mut std::collections::HashMap<u64, Arc<Nested>>) -> Nested {
+        let mut part = |p: &NestedPart| {
+            let (pixels, nested) = match p.nested.as_ref().filter(|n| n.effects.is_empty()) {
+                // looked up through its frame: its own picture never read
+                Some(n) => {
+                    let ready = match done.get(&n.key) {
+                        Some(ready) => Arc::clone(ready),
+                        None => {
+                            let ready = Arc::new(n.for_lookups_with(done));
+                            done.insert(n.key, Arc::clone(&ready));
+                            ready
+                        }
+                    };
+                    (p.pixels.clone(), Some(ready))
+                }
+                None => (p.pixels.for_reading(), p.nested.clone()),
+            };
+            NestedPart { id: p.id, pixels, nested, opacity: p.opacity, blend: p.blend, matrix: p.matrix }
+        };
+        Nested {
+            key: self.key,
+            size: self.size,
+            area: self.area,
+            paper: self.paper,
+            items: self.items.iter().map(|l| l.map(&mut part)).collect(),
+            made: self.made,
+            effects: self.effects.clone(),
+            full: self.full,
+            smaller: self.smaller,
+        }
+    }
+
     /// How many pictures it lays, those of the frames in it counted where each is laid.
     pub fn picture_count(&self) -> usize {
         self.items.iter().flat_map(Layered::leaves).map(|p| p.nested.as_ref().map_or(1, |n| n.picture_count())).sum()
@@ -446,6 +485,16 @@ pub fn colour_under(pixels: &Raster, nested: Option<&Nested>, back: Option<Affin
             n.colour_at(q.x, q.y)
         }
         None => pixel_under(pixels, back, x, y).map(|v| f32::from(v) / 255.0),
+    }
+}
+
+/// Picture `pixels` and the frame `nested` it shows made ready to look up many points in with
+/// [`colour_under`], as it looks them up: the pictures it reads with their tiles taken once (see
+/// [`Raster::for_reading`] and [`Nested::for_lookups`]).
+pub fn for_lookups(pixels: &Raster, nested: Option<&Nested>) -> (Raster, Option<Nested>) {
+    match nested.filter(|n| pixels.is_undrawn() && n.effects.is_empty()) {
+        Some(n) => (pixels.clone(), Some(n.for_lookups())),
+        None => (pixels.for_reading(), None),
     }
 }
 

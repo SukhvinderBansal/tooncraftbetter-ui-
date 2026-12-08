@@ -51,8 +51,8 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     let layers = session.drawing_layers();
     let deepest = layers.iter().map(|l| l.depth).max().unwrap_or(0);
     // the rows, where a drag puts them; a press held on one lifts it to drag it elsewhere. They
-    // scroll up and down once they don't all fit: under the wheel, or a press moved up or down
-    // before the hold lifts its row
+    // scroll up and down once they don't all fit: under the wheel, or a finger's press moved up or
+    // down before the hold lifts its row (a mouse's drags its row at once)
     let list_top = panel.top() + chrome::PANEL_HEADER;
     let list = Rect::from_min_max(pos2(panel.left(), list_top), panel.max);
     let content = layers.len() as f32 * chrome::PANEL_ROW;

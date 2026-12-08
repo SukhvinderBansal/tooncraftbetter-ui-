@@ -2,6 +2,8 @@
 //! column) by dragging it.
 //!
 //! A press held still for [`HOLD_SECONDS`] lifts the row: it grows to [`LIFT_SCALE`] in its place.
+//! A mouse's press (on a desktop, whose lists scroll under the wheel) moved up or down before then
+//! lifts it at once, where it was pressed.
 //! Moving more than [`START_DISTANCE`] from where the pointer was then starts the drag: a picture of
 //! the row follows the pointer, its middle under it, the row's place closes (a group's members' rows
 //! too: they ride along) and the other rows make room where it would land, sliding over
@@ -267,6 +269,9 @@ pub(crate) struct ListDrag {
     /// whether it swipes to the right.
     left: f32,
     right: bool,
+    /// A mouse's (or a desktop pen's) press: moved up or down before the lift, it lifts its row at
+    /// once rather than leaving the list to scroll.
+    at_once: bool,
     pressed: f64,
     start: Vec2,
     at: Vec2,
@@ -527,6 +532,38 @@ impl Editor {
         scrolled: f32,
         now: f64,
     ) -> bool {
+        self.press_row(list, index, at, width, visible, scrolled, now, false)
+    }
+
+    /// [`Self::list_press_scrolled`] by a mouse (or a pen on a desktop, whose lists scroll under
+    /// the wheel): moved up or down past [`HOLD_SLOP`] before the lift, the row lifts at once and
+    /// follows it as a held one does (moved level, it still swipes; held still, it still lifts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_mouse_press(
+        &mut self,
+        list: LayerList,
+        index: usize,
+        at: Vec2,
+        width: f32,
+        visible: f32,
+        scrolled: f32,
+        now: f64,
+    ) -> bool {
+        self.press_row(list, index, at, width, visible, scrolled, now, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn press_row(
+        &mut self,
+        list: LayerList,
+        index: usize,
+        at: Vec2,
+        width: f32,
+        visible: f32,
+        scrolled: f32,
+        now: f64,
+        at_once: bool,
+    ) -> bool {
         if self.swipe_press(list, index, at.x, width, now) {
             return false;
         }
@@ -560,6 +597,7 @@ impl Editor {
             scrolled,
             left,
             right,
+            at_once,
             pressed: now,
             start: at,
             at,
@@ -584,11 +622,18 @@ impl Editor {
         drag.at = at;
         let d = at - drag.start;
         match drag.phase {
-            // moved off before the lift: a swipe when level enough, else nothing
+            // moved off before the lift: a swipe when level enough, else nothing (a mouse's lifts
+            // the row where it was pressed, to drag it below)
             Phase::Holding if d.length() > HOLD_SLOP => {
                 let swipes = (drag.right || drag.left > 0.0) && level(d);
                 let offset = swipe_both(d.x, drag.right, drag.left);
-                drag.phase = if swipes { Phase::Swiping { offset, checks: 0 } } else { Phase::Failed };
+                drag.phase = if swipes {
+                    Phase::Swiping { offset, checks: 0 }
+                } else if drag.at_once {
+                    Phase::Lifted { from: drag.start }
+                } else {
+                    Phase::Failed
+                };
             }
             Phase::Swiping { offset, checks } => {
                 drag.phase = if checks < SWIPE_CHECKS && !level(d) {
@@ -598,15 +643,17 @@ impl Editor {
                     Phase::Swiping { offset, checks: checks.saturating_add(1) }
                 };
             }
-            Phase::Lifted { from } if (at - from).length() > START_DISTANCE => {
-                // the row leaves its place (with what rides along); the others close up round where
-                // it was
-                let gap = items.iter().take(index).filter(|i| !drag.riding.contains(&i.id)).count();
-                let next = items.iter().skip(index + 1).find(|i| !drag.riding.contains(&i.id) && i.id != PAPER);
-                let on = next.map(|i| (i.id, How::Above));
-                drag.phase = Phase::Dragging { target: Some(Target { on, gap: Some(gap) }) };
-            }
             _ => {}
+        }
+        if let Phase::Lifted { from } = drag.phase
+            && (at - from).length() > START_DISTANCE
+        {
+            // the row leaves its place (with what rides along); the others close up round where it
+            // was
+            let gap = items.iter().take(index).filter(|i| !drag.riding.contains(&i.id)).count();
+            let next = items.iter().skip(index + 1).find(|i| !drag.riding.contains(&i.id) && i.id != PAPER);
+            let on = next.map(|i| (i.id, How::Above));
+            drag.phase = Phase::Dragging { target: Some(Target { on, gap: Some(gap) }) };
         }
         if let Phase::Dragging { target } = drag.phase {
             let held = items.get(index).map_or(0.0, |i| i.height);
@@ -1061,6 +1108,75 @@ mod tests {
         drag_to(&mut e, LayerList::DrawingLayers, 3, W / 2.0, -10.0);
         e.list_release(0.7);
         assert_eq!(names(&e), ["D", "A", "B", "C"]);
+    }
+
+    /// A desktop's mouse pressed on a row and moved up or down only scrolled the list (its rows
+    /// lifted only after the hold): it drags the row at once, as a held one goes, timeline rows and
+    /// group members too; a finger's press still scrolls first, as on a tablet.
+    #[test]
+    fn a_mouse_press_moved_up_or_down_drags_its_row_without_the_hold() {
+        let at = |i: usize| Vec2::new(W / 2.0, i as f32 * R + R / 2.0);
+        // D moved up past the slop at once: dragged, over A's top half first, one undo step
+        let mut e = editor();
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 3, at(3), W, 400.0, 0.0, 0.0));
+        e.list_move(at(3) - Vec2::new(0.0, 12.0), 0.05);
+        assert!(!e.list_scrolling());
+        let v = e.list_drag(0.05).unwrap();
+        assert!(!v.in_place && v.preview.is_some());
+        e.list_move(Vec2::new(W / 2.0, R / 4.0), 0.1);
+        assert!(!e.list_release(0.1));
+        assert_eq!(names(&e), ["D", "A", "B", "C"]);
+        assert!(e.undo());
+        assert_eq!(names(&e), ["A", "B", "C", "D"]);
+        // a finger's press moved so is the list's to scroll: nothing moves
+        let mut e = editor();
+        assert!(e.list_press(LayerList::DrawingLayers, 3, at(3), W, 400.0, 0.0));
+        e.list_move(at(3) - Vec2::new(0.0, 12.0), 0.05);
+        assert!(e.list_scrolling());
+        e.list_move(Vec2::new(W / 2.0, R / 4.0), 0.1);
+        e.list_release(0.1);
+        assert_eq!(names(&e), ["A", "B", "C", "D"]);
+        // the mouse's moved level still swipes, a small slide is still a tap, held still it lifts
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 1, at(1), W, 400.0, 0.0, 1.0));
+        e.list_move(at(1) + Vec2::new(30.0, 0.0), 1.1);
+        assert!(e.list_drag(1.1).is_some_and(|v| v.swipe > 0.0 && v.in_place));
+        e.list_cancel(1.2);
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 1, at(1), W, 400.0, 0.0, 3.0));
+        e.list_move(at(1) + Vec2::new(3.0, 3.0), 3.1);
+        assert!(e.list_release(3.2));
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 1, at(1), W, 400.0, 0.0, 5.0));
+        e.list_move(at(1), 5.6);
+        assert!(e.list_drag(5.8).is_some_and(|v| (v.scale - LIFT_SCALE).abs() < 1e-4));
+        assert!(!e.list_release(5.8));
+        assert_eq!(names(&e), ["A", "B", "C", "D"]);
+        // a timeline row: the last over the first's top half goes first
+        let mut e = editor();
+        let before = rows(&e);
+        let (tw, tr) = (chrome::LAYER_COLUMN, chrome::TIMELINE_ROW);
+        let row = Vec2::new(tw / 2.0, 2.5 * tr);
+        assert!(e.list_mouse_press(LayerList::Rows, 2, row, tw, 400.0, 0.0, 0.0));
+        e.list_move(row - Vec2::new(0.0, 12.0), 0.05);
+        e.list_move(Vec2::new(tw / 2.0, tr / 4.0), 0.1);
+        assert!(!e.list_release(0.1));
+        assert_eq!(rows(&e), [before[2].clone(), before[0].clone(), before[1].clone()]);
+        // into a group over its middle, and out again below the last
+        let mut e = editor();
+        e.select_drawing_layer(0);
+        assert!(e.add_layer_group());
+        let shown = |e: &Editor| e.drawing_layers().into_iter().map(|l| (l.name, l.depth)).collect::<Vec<_>>();
+        let named = |n: &[(&str, u32)]| n.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect::<Vec<_>>();
+        assert_eq!(shown(&e), named(&[("Group", 0), ("A", 0), ("B", 0), ("C", 0), ("D", 0)]));
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 4, at(4), W, 400.0, 0.0, 10.0));
+        e.list_move(at(4) - Vec2::new(0.0, 12.0), 10.05);
+        e.list_move(Vec2::new(W / 2.0, R / 2.0), 10.1);
+        assert!(!e.list_release(10.1));
+        assert_eq!(shown(&e), named(&[("Group", 0), ("D", 1), ("A", 0), ("B", 0), ("C", 0)]));
+        assert!(e.list_drag(11.0).is_none());
+        assert!(e.list_mouse_press(LayerList::DrawingLayers, 1, at(1), W, 400.0, 0.0, 20.0));
+        e.list_move(at(1) + Vec2::new(0.0, 12.0), 20.05);
+        e.list_move(Vec2::new(W / 2.0, 4.0 * R + 0.75 * R), 20.1);
+        assert!(!e.list_release(20.1));
+        assert_eq!(shown(&e), named(&[("Group", 0), ("A", 0), ("B", 0), ("C", 0), ("D", 0)]));
     }
 
     #[test]

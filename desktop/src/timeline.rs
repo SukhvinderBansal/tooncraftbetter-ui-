@@ -75,7 +75,7 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
     // under the wheel: over the rows, up and down while they overflow; else the cells sideways
     let scroll_area = Rect::from_min_max(pos2(cells.left(), ruler.top()), cells.max);
     let d = ui.input(|i| i.smooth_scroll_delta);
-    // (or a press on the layer column moved up or down before the hold lifts its row)
+    // (or a finger's press on the layer column moved up or down before the hold lifts its row)
     state.timeline_vscroll -= crate::reorder::scrolled_by(ui, session, state, LayerList::Rows);
     // every scroll of the frames stops at the content's end: the scene's frames (or those in view)
     // and room for 40 more (the core's reach)

@@ -81,6 +81,23 @@ impl Session {
         self.edit(|e| e.list_press_scrolled(list, index as usize, Vec2::new(x, y), width, visible, scrolled, now))
     }
 
+    /// [`Self::list_press`] by a mouse (or a pen on a desktop, whose lists scroll under the wheel):
+    /// moved up or down before the lift, the row lifts at once and follows it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_mouse_press(
+        &self,
+        list: LayerList,
+        index: u32,
+        x: f32,
+        y: f32,
+        width: f32,
+        visible: f32,
+        scrolled: f32,
+        now: f64,
+    ) -> bool {
+        self.edit(|e| e.list_mouse_press(list, index as usize, Vec2::new(x, y), width, visible, scrolled, now))
+    }
+
     /// The press has moved to `x`, `y` (from the list's top left).
     pub fn list_move(&self, x: f32, y: f32, now: f64) {
         self.edit(|e| e.list_move(Vec2::new(x, y), now));

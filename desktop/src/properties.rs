@@ -458,8 +458,8 @@ fn bone_hierarchy_page(ui: &mut Ui, session: &Session, state: &mut UiState, pane
     let deepest = rows.iter().map(|r| r.depth).max().unwrap_or(0);
     let indent =
         |r: &tooncraft_core::editor::bone_cards::BoneHierarchyRow| chrome::list_indent(r.depth, deepest, panel.width());
-    // the bones scroll up and down once they don't all fit: under the wheel, or a press moved up
-    // or down before the hold lifts its row
+    // the bones scroll up and down once they don't all fit: under the wheel, or a finger's press
+    // moved up or down before the hold lifts its row
     let list = Rect::from_min_max(pos2(panel.left(), head.bottom()), panel.max);
     let content = rows.len() as f32 * chrome::PANEL_ROW;
     let bones = tooncraft_core::LayerList::Bones;

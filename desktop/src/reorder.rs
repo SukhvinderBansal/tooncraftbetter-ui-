@@ -68,8 +68,9 @@ pub fn swipe_views(ui: &Ui, session: &Session) -> Vec<SwipeView> {
     views
 }
 
-/// How far down the pointer moved this frame while a press on a row of `list` scrolls it (moved
-/// off up or down before the hold lifted the row: the core's `list_scrolling`); 0 otherwise.
+/// How far down the pointer moved this frame while a press on a row of `list` scrolls it (a
+/// finger's moved off up or down before the hold lifted the row: the core's `list_scrolling`); 0
+/// otherwise.
 pub fn scrolled_by(ui: &Ui, session: &Session, state: &UiState, list: LayerList) -> f32 {
     if state.list_press.is_some_and(|(l, _)| l == list) && session.list_scrolling() {
         ui.input(|i| i.pointer.delta().y)
@@ -100,6 +101,16 @@ pub fn count_badge(p: &Painter, rect: Rect, count: u32) {
         egui::FontId::proportional(l.count_text),
         egui::Color32::WHITE,
     );
+}
+
+/// Whether this frame's press is a finger's on a touch screen (not the mouse's, nor a pen's).
+fn by_finger(ui: &Ui) -> bool {
+    ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Touch { id, phase: egui::TouchPhase::Start, force, .. }
+                if !crate::pen::touch_is_pen(id.0, force.is_some()))
+        })
+    })
 }
 
 /// A list of rows that can be dragged: which one, its first row's top left on the screen, its
@@ -169,7 +180,15 @@ impl ListArea {
                 rows.iter().position(|r| r.is_some_and(|r| r.contains(p) && ui.rect_contains_pointer(r)))
         {
             let (x, y) = local(p);
-            if session.list_press(self.list, index as u32, x, y, self.width, self.visible, self.scrolled, now) {
+            // a mouse's (or a pen's) press moved up or down drags its row at once, the wheel being
+            // what scrolls the list; a finger's scrolls it first, as on a tablet
+            let (list, i, w, v, s) = (self.list, index as u32, self.width, self.visible, self.scrolled);
+            let held = if by_finger(ui) {
+                session.list_press(list, i, x, y, w, v, s, now)
+            } else {
+                session.list_mouse_press(list, i, x, y, w, v, s, now)
+            };
+            if held {
                 state.list_press = Some((self.list, index));
                 ui.ctx().request_repaint();
             }

@@ -2166,6 +2166,86 @@ fn delete_on_a_swiped_row_deletes_it_and_a_click_beside_its_actions_only_sends_i
     assert_eq!(session.drawing_layers().len(), layers - 1);
 }
 
+/// A mouse's press at `from` on a 1440 × 900 screen, held still `hold` frames (a tenth of a second
+/// each), then moved to `to` in six steps and let go there.
+fn mouse_row_drag(
+    ctx: &egui::Context,
+    session: &std::sync::Arc<Session>,
+    state: &mut UiState,
+    (from, to): (egui::Pos2, egui::Pos2),
+    hold: usize,
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    feed(ctx, vec![egui::Event::PointerMoved(from), button(from, true)], |ui| ui::editor(ui, session, state));
+    frames(ctx, (1440.0, 900.0), hold, |ui| ui::editor(ui, session, state));
+    let mut events: Vec<egui::Event> =
+        (1..=6).map(|k| egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0))).collect();
+    events.push(button(to, false));
+    feed(ctx, events, |ui| ui::editor(ui, session, state));
+    frames(ctx, (1440.0, 900.0), 6, |ui| ui::editor(ui, session, state));
+}
+
+/// A finger's drag from `a` to `b` on a touch screen, as egui-winit hands it over: each frame the
+/// touch, then the pointer it moves and presses.
+fn finger_drag(a: egui::Pos2, b: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    let touch = |phase, pos| egui::Event::Touch {
+        device_id: egui::TouchDeviceId(1),
+        id: egui::TouchId(4747),
+        phase,
+        pos,
+        force: None,
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut out = vec![vec![touch(egui::TouchPhase::Start, a), egui::Event::PointerMoved(a), button(a, true)]];
+    for k in 1..=6 {
+        let at = a + (b - a) * (k as f32 / 6.0);
+        out.push(vec![touch(egui::TouchPhase::Move, at), egui::Event::PointerMoved(at)]);
+    }
+    out.push(vec![touch(egui::TouchPhase::End, b), button(b, false), egui::Event::PointerGone]);
+    out
+}
+
+#[test]
+fn a_timeline_row_dragged_by_the_mouse_moves_among_the_rows_at_once_or_after_the_hold() {
+    // a mouse's press moved up or down only scrolled the rows (or did nothing): the row only went
+    // with the hold first, a tablet's way
+    let ctx = context();
+    let session = Session::new();
+    session.set_timeline_expanded(true);
+    for _ in 0..3 {
+        session.add_layer();
+    }
+    let mut state = UiState::default();
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    let ids = |s: &Session| s.timeline().rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let b = ids(&session);
+    assert_eq!(b.len(), 4);
+    let quarter = egui::vec2(0.0, tooncraft_core::chrome::TIMELINE_ROW / 4.0);
+    // the last row pressed and moved at once over the first's top half: it goes first
+    let to = row_header(&session, 60.0, 0) - quarter;
+    mouse_row_drag(&ctx, &session, &mut state, (row_header(&session, 60.0, 3), to), 0);
+    assert_eq!(ids(&session), [b[3], b[0], b[1], b[2]]);
+    assert_eq!((state.popover, state.list_press, state.timeline_vscroll), (None, None, 0.0));
+    // held still past the lift first, then over the last's bottom half: it goes back last
+    let to = row_header(&session, 60.0, 3) + quarter;
+    mouse_row_drag(&ctx, &session, &mut state, (row_header(&session, 60.0, 0), to), 7);
+    assert_eq!(ids(&session), b);
+    assert_eq!((state.popover, state.list_press), (None, None));
+    // a click is still a tap: on another row it picks it
+    feed(&ctx, click_at(row_header(&session, 60.0, 2)), |ui| ui::editor(ui, &session, &mut state));
+    assert!(session.timeline().rows[2].selected);
+}
+
 #[test]
 fn a_click_beside_an_open_menu_only_closes_it_even_on_the_spot_that_opened_it() {
     let ctx = context();
@@ -2421,10 +2501,19 @@ fn the_layers_panels_rows_scroll_under_the_wheel_and_a_drag_and_a_tap_then_picks
     feed(&ctx, wheel(over, 5000.0), |ui| ui::editor(ui, &session, &mut state));
     frames(&ctx, screen, 20, |ui| ui::editor(ui, &session, &mut state));
     assert_eq!(state.layers_scroll, 0.0);
-    // a press moved up before the hold lifts its row: the rows follow it up, nothing moves
+    // a finger's press moved up before the hold lifts its row: the rows follow it up, nothing
+    // moves (a mouse's drags the row)
     let names = |s: &Session| s.drawing_layers().into_iter().map(|l| l.name).collect::<Vec<_>>();
     let order = names(&session);
-    feed(&ctx, drag_events(over, over - egui::vec2(0.0, 120.0)), |ui| ui::editor(ui, &session, &mut state));
+    for events in finger_drag(over, over - egui::vec2(0.0, 120.0)) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0))),
+            time: Some(tick()),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| ui::editor(ui, &session, &mut state)).textures_delta.clear();
+    }
     frames(&ctx, screen, 2, |ui| ui::editor(ui, &session, &mut state));
     let scrolled = state.layers_scroll;
     assert!(scrolled > 60.0 && scrolled <= 120.0, "{scrolled}");

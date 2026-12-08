@@ -500,6 +500,29 @@ pub fn note_fingers(ids: impl IntoIterator<Item = u64>) {
     system::note_fingers(ids);
 }
 
+/// Whether pen `id` touches, as the system last said (Windows); none where it says nothing.
+pub fn contact(id: u64) -> Option<bool> {
+    #[cfg(windows)]
+    if let Some(p) = system::pointer(id).filter(|p| p.pen) {
+        return p.contact;
+    }
+    let _ = id;
+    None
+}
+
+/// When the tip of the tablet's pen moving the mouse pointer last touched and last went up, as
+/// its driver's WinTab packets say (Windows, Windows Ink off); none of either where nothing says.
+pub fn mouse_tip() -> (Option<std::time::Instant>, Option<std::time::Instant>) {
+    #[cfg(windows)]
+    {
+        wintab::tip()
+    }
+    #[cfg(not(windows))]
+    {
+        (None, None)
+    }
+}
+
 /// The system's own reading of pen `id`: its pressure (0..1, none when it gives none) and lean.
 pub fn reading(id: u64) -> (Option<f32>, Option<(f32, f32)>) {
     #[cfg(windows)]

@@ -37,7 +37,8 @@ const PEN_MASK_TILT_X: u32 = 0x4;
 const PEN_MASK_TILT_Y: u32 = 0x8;
 /// A mouse message's buttons held (its `wparam`): the left, right and middle, and the two side ones.
 const MOUSE_BUTTONS: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
-/// A pointer message's flags (its `wparam`'s high word): taken back.
+/// A pointer message's flags (its `wparam`'s high word): touching, and taken back (with its lift).
+const POINTER_FLAG_INCONTACT: u32 = 0x4;
 const POINTER_FLAG_CANCELED: u32 = 0x8000;
 
 /// The pen gestures a tablet service asks a window for (its property of this name, or its answer
@@ -53,12 +54,14 @@ const PEN_GESTURES_OFF: usize = 0x0000_0001 | 0x0000_0008 | 0x0000_0010 | 0x0001
 static WINIT: AtomicIsize = AtomicIsize::new(0);
 
 /// What a pointer is, as the system said: a pen with its last pressure (0..1, none when it gives
-/// none) and lean; or a finger.
+/// none), lean and whether it touches (a pen above the tablet may still give a little pressure);
+/// or a finger.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Pointer {
     pub pen: bool,
     pub pressure: Option<f32>,
     pub lean: Option<(f32, f32)>,
+    pub contact: Option<bool>,
 }
 
 static POINTERS: Mutex<Option<HashMap<u64, Pointer>>> = Mutex::new(None);
@@ -267,7 +270,10 @@ unsafe extern "system" fn pointer_messages(hwnd: HWND, msg: u32, wparam: WPARAM,
             if msg == WM_POINTERDOWN {
                 name_device(id, pressure.is_some(), lean.is_some());
             }
-            let p = Pointer { pen: true, pressure, lean };
+            // touching as the message says: a pen moving above the tablet isn't (its lift is still
+            // touching: the stroke's last moves winit hands on from its history come before it)
+            let contact = msg == WM_POINTERUP || flags & POINTER_FLAG_INCONTACT != 0;
+            let p = Pointer { pen: true, pressure, lean, contact: Some(contact) };
             if let Ok(mut all) = POINTERS.lock() {
                 all.get_or_insert_with(HashMap::new).insert(u64::from(id), p);
             }

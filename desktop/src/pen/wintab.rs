@@ -412,6 +412,53 @@ pub fn ink_pen() {
     }
 }
 
+/// What the pen's packets last said of its tip: whether it touches, when it last touched and when
+/// it last went up (see [`tip`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TipState {
+    touching: bool,
+    down: Option<Instant>,
+    up: Option<Instant>,
+}
+
+impl TipState {
+    /// The packets say the tip touches (`touching`) or not at `now`: a change kept with its time.
+    fn said(&mut self, touching: bool, now: Instant) {
+        if touching && !self.touching {
+            self.down = Some(now);
+        }
+        if !touching && self.touching {
+            self.up = Some(now);
+        }
+        self.touching = touching;
+    }
+}
+
+static TIP: Mutex<TipState> = Mutex::new(TipState { touching: false, down: None, up: None });
+
+fn tip_said(touching: bool) {
+    if let Ok(mut tip) = TIP.lock() {
+        tip.said(touching, Instant::now());
+    }
+}
+
+/// When the pen's tip last touched and last went up, as its packets said: the mouse's press a
+/// driver makes of the pen lets go once the tip is up, should the driver's release never come.
+pub fn tip() -> (Option<Instant>, Option<Instant>) {
+    TIP.lock().map(|t| (t.down, t.up)).unwrap_or_default()
+}
+
+/// Whether packet `p` says the pen's tip touches: its tip button (the driver's own press) if it
+/// carries the buttons, else a pressure past the range's least (`low`); none if it carries
+/// neither, or while a side switch is held (a driver may make the mouse's press of one).
+fn touching(p: &Packet, low: i64) -> Option<bool> {
+    match p.buttons {
+        Some(b) if b & !1 != 0 => None,
+        Some(b) => Some(b & 1 != 0),
+        None => p.pressure.map(|r| i64::from(r) > low),
+    }
+}
+
 fn ink_lately() -> bool {
     let at = INK_AT.load(Ordering::Relaxed);
     at != 0 && started().elapsed().as_millis() as u64 <= at + INK_QUIET.as_millis() as u64
@@ -892,6 +939,11 @@ pub fn message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
                 return true;
             }
             let pressure = t.pressure(&p);
+            // the tip touching or up (the mouse's press it made lets go by it, should the driver's
+            // release never come)
+            if let Some(touching) = touching(&p, t.pressures.low) {
+                tip_said(touching);
+            }
             let pen = reading(&p, pressure, t.leans);
             // its side switches as a pen's first and second buttons (Gesture controls' pen buttons)
             super::pen_flags(super::MOUSE, button_flags(p.buttons.unwrap_or(0)));
@@ -921,6 +973,8 @@ pub fn message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
             // the low word: the pen came into the tablet's reach (non-zero), or left it
             if lparam.0 & 0xFFFF == 0 && !ink_lately() {
                 super::set_mouse_pen(None);
+                // gone out of reach: its tip is up
+                tip_said(false);
             }
             true
         }
@@ -1022,6 +1076,34 @@ fn twist(p: &Packet, twists: bool) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tip is read from the driver's tip button where the packets carry the buttons (a pen
+    /// lifted with a little pressure left is up), else from the pressure; a side switch held says
+    /// nothing. Its landing and lift are kept as they change.
+    #[test]
+    fn the_tip_is_read_from_its_button_else_the_pressure_and_its_changes_kept() {
+        let p = |buttons, pressure| Packet { buttons, pressure, ..Packet::default() };
+        assert_eq!(touching(&p(Some(1), Some(0)), 0), Some(true));
+        assert_eq!(touching(&p(Some(0), Some(300)), 0), Some(false));
+        assert_eq!(touching(&p(Some(0b011), Some(300)), 0), None);
+        assert_eq!(touching(&p(Some(0b100), Some(0)), 0), None);
+        assert_eq!(touching(&p(None, Some(5)), 0), Some(true));
+        assert_eq!(touching(&p(None, Some(5)), 5), Some(false));
+        assert_eq!(touching(&p(None, None), 0), None);
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut tip = TipState::default();
+        tip.said(false, ms(0));
+        assert_eq!((tip.down, tip.up), (None, None));
+        tip.said(true, ms(10));
+        tip.said(true, ms(20));
+        assert_eq!((tip.down, tip.up), (Some(ms(10)), None));
+        tip.said(false, ms(30));
+        tip.said(false, ms(40));
+        assert_eq!((tip.down, tip.up), (Some(ms(10)), Some(ms(30))));
+        tip.said(true, ms(50));
+        assert_eq!((tip.down, tip.up), (Some(ms(50)), Some(ms(30))));
+    }
 
     /// A packet's bytes: `numbers`, each four, after a context's handle if `handle`.
     fn bytes(handle: bool, numbers: &[i32]) -> Vec<u8> {

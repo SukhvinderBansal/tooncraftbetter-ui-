@@ -9,10 +9,16 @@
 //! allows. Here:
 //!
 //! - a pen's (or the mouse's) lift followed within [`JOIN_WINDOW`] by a landing within
-//!   [`JOIN_REACH`] of it is no lift: the stroke goes on (the lift is held back that long);
+//!   [`JOIN_REACH`] of it is no lift: the stroke goes on (the lift is held back that long), and
+//!   the pen's moves meanwhile, up off the tablet, are not the stroke's;
 //! - a pen landing while the last pen touch never lifted ends that one first;
-//! - a pen moving with pressure that never landed lands where it is;
-//! - the system saying a pen lifted when no lift came ends its touch;
+//! - a pen moving with pressure that never landed lands where it is, unless the system says it
+//!   isn't touching (a pen hovering with a little pressure left); such a landing lifts as soon as
+//!   the pressure goes or the system says it is up, as no lift will come for it;
+//! - the system saying a pen lifted, or that it is up as it moves, when no lift came ends its
+//!   touch (unless it landed again since);
+//! - the mouse pressed by a tablet's pen (its driver's Windows Ink off) lets go [`TIP_LIFT`] after
+//!   the pen's own packets say its tip went up, if the driver's release hasn't come by then;
 //! - the interface's pointer stays where a pen landed until it slides past [`TAP_SLIDE`] (its taps
 //!   are taps; drags start from there).
 //!
@@ -29,6 +35,21 @@ pub const TAP_SLIDE: f32 = 12.0;
 /// How long a press may be held and still be a tap (seconds): a desktop's buttons take a slow
 /// click; a tablet's pen often is.
 pub const SLOW_TAP: f64 = 2.0;
+/// How long after a tablet's pen moving the mouse lifts its tip (as its packets say) the mouse's
+/// press lets go if the driver's own release hasn't come (seconds): past the join's window, so a
+/// driver's release, which comes with the packet, always comes first.
+pub const TIP_LIFT: f64 = 0.08;
+/// How long before the mouse's press the pen's tip may have touched and still be that press's
+/// (seconds): a driver's packet may come a moment before the press it makes.
+pub const TIP_EARLY: f64 = 0.25;
+
+/// What a tablet's pen moving the mouse did last, as its own packets say (WinTab): when its tip
+/// last touched and last went up (the guard's clock); none of either while nothing says.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tip {
+    pub down: Option<f64>,
+    pub up: Option<f64>,
+}
 
 /// A touch's phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +60,12 @@ pub enum Phase {
     Cancelled,
 }
 
-/// What came: a touch (`pen` when the system says it is a pen, or it has a pressure), or the
-/// mouse's left button. Places in logical points; `time` in seconds.
+/// What came: a touch (`pen` when the system says it is a pen, or it has a pressure; `contact`
+/// whether the system says the pen is touching, where it says), or the mouse's left button. Places
+/// in logical points; `time` in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
-    Touch { id: u64, phase: Phase, x: f32, y: f32, force: Option<f32>, pen: bool },
+    Touch { id: u64, phase: Phase, x: f32, y: f32, force: Option<f32>, pen: bool, contact: Option<bool> },
     Mouse { pressed: bool, x: f32, y: f32 },
 }
 
@@ -54,15 +76,17 @@ struct Held {
     at: f64,
 }
 
-/// The pen touch handed on as down: its id (as handed on), where it was last, its force, and when
-/// it was last heard from.
+/// The pen touch handed on as down: its id (as handed on), where it was last, its force, when it
+/// last landed (or landed again and joined), and whether that landing was made here for a pen
+/// pressing with none.
 #[derive(Clone, Copy, Debug)]
 struct Down {
     id: u64,
     x: f32,
     y: f32,
     force: Option<f32>,
-    last: f64,
+    landed: f64,
+    made: bool,
 }
 
 /// How many of each odd thing were told, and seen.
@@ -94,6 +118,8 @@ pub struct Guard {
     joined: Option<(u64, u64)>,
     held_touch: Option<Held>,
     mouse_down: bool,
+    /// When the mouse's press now down was handed on (none while it is up, or its release held).
+    mouse_since: Option<f64>,
     held_mouse: Option<Held>,
     told: Told,
     /// The log's lines, kept for the tests.
@@ -135,32 +161,79 @@ impl Guard {
     }
 
     /// The system says pen `id` lifted at `at` (its pointer let go): a touch still down that no
-    /// lift came for, and that hasn't moved since, ends there (one that went on after it, landed
-    /// again and joined, goes on).
+    /// lift came for ends where it was last (one that landed again since and joined goes on; its
+    /// moves since, hovering, don't keep it down).
     pub fn lifted(&mut self, id: u64, at: f64, now: f64) -> Vec<Input> {
         let Some(d) = self.down.filter(|d| d.id == id || self.joined.is_some_and(|(j, _)| j == id)) else {
             return Vec::new();
         };
-        if d.last > at {
+        if d.landed > at {
             return Vec::new();
         }
         self.note("lost lift", || "pen: the system lifted it but its lift never came: it lifts".to_owned());
-        let up = Input::Touch { id: d.id, phase: Phase::Ended, x: d.x, y: d.y, force: d.force, pen: true };
+        let up =
+            Input::Touch { id: d.id, phase: Phase::Ended, x: d.x, y: d.y, force: d.force, pen: true, contact: None };
         self.event(up, now)
+    }
+
+    /// Whether the mouse's press is down, its release not yet handed on.
+    pub fn mouse_held(&self) -> bool {
+        self.mouse_since.is_some()
+    }
+
+    /// Whether a release of the mouse's press is held back (see [`JOIN_WINDOW`]).
+    pub fn holds_mouse_release(&self) -> bool {
+        self.held_mouse.is_some()
+    }
+
+    /// When the mouse's press is to let go because the tablet's pen pressing it lifted its tip
+    /// (`tip`, as its packets say) with no release from its driver: the tip touched during this
+    /// press (or a moment before it, [`TIP_EARLY`]) and is up; [`TIP_LIFT`] after it went up, or
+    /// after the press where that came after (the driver's release came before its press). None
+    /// while the press isn't a pen's that lifted.
+    pub fn tip_due(&self, tip: Tip) -> Option<f64> {
+        let since = self.mouse_since?;
+        let (down, up) = (tip.down?, tip.up?);
+        (up > down && down >= since - TIP_EARLY).then_some(up.max(since) + TIP_LIFT)
+    }
+
+    /// The time is `now`, the mouse pointer at `at`: the mouse's press lets go if the tablet's pen
+    /// pressing it lifted its tip (`tip`) [`TIP_LIFT`] ago and its driver's release never came
+    /// (see [`Guard::tip_due`]); what to hand on (the release, held back as any).
+    pub fn tip_lift(&mut self, tip: Tip, at: (f32, f32), now: f64) -> Vec<Input> {
+        match self.tip_due(tip) {
+            Some(due) if now >= due => {
+                self.note("tip up", || {
+                    "pen: its tip went up but the mouse's press it made never let go: it lets go".to_owned()
+                });
+                self.mouse(false, at, now)
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// `input` came at `now`: what to hand on (none, it, or more).
     pub fn event(&mut self, input: Input, now: f64) -> Vec<Input> {
         match input {
             Input::Touch { pen: false, .. } => vec![input],
-            Input::Touch { id, phase, x, y, force, pen: true } => self.pen(id, phase, (x, y), force, now),
+            Input::Touch { id, phase, x, y, force, pen: true, contact } => {
+                self.pen(id, phase, (x, y), force, contact, now)
+            }
             Input::Mouse { pressed, x, y } => self.mouse(pressed, (x, y), now),
         }
     }
 
-    fn pen(&mut self, id: u64, phase: Phase, at: (f32, f32), force: Option<f32>, now: f64) -> Vec<Input> {
+    fn pen(
+        &mut self,
+        id: u64,
+        phase: Phase,
+        at: (f32, f32),
+        force: Option<f32>,
+        contact: Option<bool>,
+        now: f64,
+    ) -> Vec<Input> {
         let mut out = Vec::new();
-        let touch = |id, phase, (x, y): (f32, f32), force| Input::Touch { id, phase, x, y, force, pen: true };
+        let touch = |id, phase, (x, y): (f32, f32), force| Input::Touch { id, phase, x, y, force, pen: true, contact };
         // as handed on: a touch joined to the one down goes on as it
         let as_id = match self.joined {
             Some((j, to)) if j == id => to,
@@ -180,7 +253,7 @@ impl Guard {
                     if was != id {
                         self.joined = Some((id, was));
                     }
-                    self.down = Some(Down { id: was, x: at.0, y: at.1, force, last: now });
+                    self.down = Some(Down { id: was, x: at.0, y: at.1, force, landed: now, made: false });
                     out.push(touch(was, Phase::Moved, at, force));
                     return out;
                 }
@@ -193,23 +266,51 @@ impl Guard {
                     out.push(touch(d.id, Phase::Ended, (d.x, d.y), d.force));
                 }
                 self.joined = None;
-                self.down = Some(Down { id, x: at.0, y: at.1, force, last: now });
+                self.down = Some(Down { id, x: at.0, y: at.1, force, landed: now, made: false });
                 out.push(touch(id, Phase::Started, at, force));
             }
-            Phase::Moved => match self.down {
-                Some(d) if d.id == as_id => {
-                    self.down = Some(Down { x: at.0, y: at.1, force, last: now, ..d });
-                    out.push(touch(as_id, Phase::Moved, at, force));
+            Phase::Moved => {
+                // pressing: touching, where the system says (a pen hovering with a little pressure
+                // left isn't); else with a pressure
+                let pressing = contact.unwrap_or_else(|| force.is_some_and(|f| f > 0.0));
+                let held_here =
+                    self.held_touch.is_some_and(|h| matches!(h.input, Input::Touch { id: held, .. } if held == as_id));
+                match self.down {
+                    // the system says the pen is up though its lift never came: it lifts here
+                    Some(d) if d.id == as_id && contact == Some(false) => {
+                        self.note("up with no lift", || {
+                            "pen: the system says it is up but its lift never came: it lifts".to_owned()
+                        });
+                        return self.pen(id, Phase::Ended, at, force, contact, now);
+                    }
+                    // a landing made here (none came) lifts as the pressure goes: no lift will
+                    // come for it
+                    Some(d) if d.id == as_id && d.made && !pressing => {
+                        self.note("made landing lifts", || {
+                            "pen: a landing made for it lifts as it stops pressing".to_owned()
+                        });
+                        return self.pen(id, Phase::Ended, at, force, contact, now);
+                    }
+                    Some(d) if d.id == as_id => {
+                        self.down = Some(Down { x: at.0, y: at.1, force, ..d });
+                        out.push(touch(as_id, Phase::Moved, at, force));
+                    }
+                    // pressing with no landing (lost): it lands here (joining a lift a moment ago,
+                    // near, as a landing would)
+                    None if pressing => {
+                        self.note("no landing", || "pen: pressing with no landing before: it lands".to_owned());
+                        let out = self.pen(id, Phase::Started, at, force, contact, now);
+                        if let Some(d) = self.down.as_mut() {
+                            d.made = true;
+                        }
+                        return out;
+                    }
+                    // up off the tablet while its lift is held back: not the stroke's
+                    _ if held_here => {}
+                    // hovering (or another pen's moves while one is down)
+                    _ => out.push(touch(id, Phase::Moved, at, force)),
                 }
-                // pressing with no landing (lost): it lands here
-                None if force.is_some_and(|f| f > 0.0) && self.held_touch.is_none() => {
-                    self.note("no landing", || "pen: pressing with no landing before: it lands".to_owned());
-                    self.down = Some(Down { id, x: at.0, y: at.1, force, last: now });
-                    out.push(touch(id, Phase::Started, at, force));
-                }
-                // hovering (or another pen's moves while one is down)
-                _ => out.push(touch(id, Phase::Moved, at, force)),
-            },
+            }
             Phase::Ended => {
                 if self.down.is_some_and(|d| d.id == as_id) {
                     self.down = None;
@@ -238,15 +339,18 @@ impl Guard {
             {
                 self.held_mouse = None;
                 self.mouse_down = true;
+                self.mouse_since = Some(now);
                 let ms = (now - h.at) * 1000.0;
                 self.note("mouse joined", || format!("mouse: let go and pressed again within {ms:.0} ms: one stroke"));
                 return Vec::new();
             }
             let mut out: Vec<Input> = self.held_mouse.take().map(|h| h.input).into_iter().collect();
             self.mouse_down = true;
+            self.mouse_since = Some(now);
             out.push(input);
             return out;
         }
+        self.mouse_since = None;
         if !std::mem::take(&mut self.mouse_down) {
             return vec![input];
         }
@@ -339,7 +443,12 @@ mod tests {
     use super::*;
 
     fn pen(id: u64, phase: Phase, x: f32, y: f32) -> Input {
-        Input::Touch { id, phase, x, y, force: Some(0.5), pen: true }
+        Input::Touch { id, phase, x, y, force: Some(0.5), pen: true, contact: None }
+    }
+
+    /// A pen's touch as the system gives one on Windows: its pressure, and whether it touches.
+    fn ink(id: u64, phase: Phase, x: f32, force: Option<f32>, contact: bool) -> Input {
+        Input::Touch { id, phase, x, y: 0.0, force, pen: true, contact: Some(contact) }
     }
 
     /// The phases and ids handed on for `inputs`, each at its time, then the held ones at `end`.
@@ -428,7 +537,10 @@ mod tests {
         // the system said pointer 2 lifted, no lift came: it lifts
         let up = g.lifted(2, 0.65, 0.7);
         assert!(up.is_empty(), "held a moment");
-        assert_eq!(g.tick(1.0), [Input::Touch { id: 2, phase: Ended, x: 300.0, y: 40.0, force: Some(0.5), pen: true }]);
+        assert_eq!(
+            g.tick(1.0),
+            [Input::Touch { id: 2, phase: Ended, x: 300.0, y: 40.0, force: Some(0.5), pen: true, contact: None }]
+        );
         assert!(g.lifted(2, 0.65, 1.1).is_empty(), "once");
         // told of a lift late, after the pen landed again and joined it: the stroke goes on
         let mut g = Guard::default();
@@ -442,13 +554,169 @@ mod tests {
         assert_eq!(g.event(pen(3, Moved, 9.0, 0.0), 0.3), [pen(1, Moved, 9.0, 0.0)]);
         // pressing with no landing: it lands where it is; hovering (no pressure) passes as it is
         let mut g = Guard::default();
-        let hover = Input::Touch { id: 4, phase: Moved, x: 1.0, y: 1.0, force: None, pen: true };
+        let hover = Input::Touch { id: 4, phase: Moved, x: 1.0, y: 1.0, force: None, pen: true, contact: None };
         assert_eq!(g.event(hover, 0.0), [hover]);
         let out = run(&mut g, &[(0.1, pen(4, Moved, 2.0, 2.0)), (0.2, pen(4, Ended, 2.0, 2.0))], 0.5);
         assert_eq!(out, [(4, Started), (4, Ended)]);
         // fingers pass untouched
-        let finger = Input::Touch { id: 9, phase: Started, x: 0.0, y: 0.0, force: None, pen: false };
+        let finger = Input::Touch { id: 9, phase: Started, x: 0.0, y: 0.0, force: None, pen: false, contact: None };
         assert_eq!(g.event(finger, 0.6), [finger]);
+    }
+
+    /// A tablet's pen that still reads a little pressure off the tablet (the system says it isn't
+    /// touching) draws nothing once it lifts: its hovering never lands a stroke again, nor joins
+    /// the one it lifted from, and none of it is handed on as that stroke's moves while its lift
+    /// is held back. (Before, the first such move after the lift landed a stroke that then
+    /// followed the hovering pen until it touched the tablet again.)
+    #[test]
+    fn a_pen_hovering_with_pressure_left_draws_nothing_once_it_lifts() {
+        use Phase::*;
+        let mut g = Guard::default();
+        let mut out = Vec::new();
+        out.extend(g.event(ink(7, Started, 0.0, Some(0.4), true), 0.0));
+        out.extend(g.event(ink(7, Moved, 10.0, Some(0.5), true), 0.01));
+        out.extend(g.event(ink(7, Ended, 12.0, Some(0.2), false), 0.02));
+        // two seconds of hovering 120 times a second, at 2 % pressure, moving away
+        for k in 0..240u32 {
+            let t = 0.025 + f64::from(k) / 120.0;
+            out.extend(g.tick(t));
+            out.extend(g.event(ink(7, Moved, 13.0 + k as f32, Some(0.02), false), t));
+        }
+        out.extend(g.tick(3.0));
+        let phases: Vec<Phase> = out
+            .iter()
+            .filter_map(|i| match i {
+                Input::Touch { phase, .. } => Some(*phase),
+                Input::Mouse { .. } => None,
+            })
+            .collect();
+        assert_eq!(phases.iter().filter(|p| **p == Started).count(), 1, "{phases:?}");
+        assert_eq!(phases.iter().filter(|p| **p == Ended).count(), 1, "{phases:?}");
+        // the lift where it lifted; nothing of the hover in between as the stroke's
+        let ended = phases.iter().position(|p| *p == Ended).unwrap();
+        assert_eq!(&phases[..=ended], [Started, Moved, Ended], "{phases:?}");
+        assert!(matches!(out[ended], Input::Touch { x, .. } if x == 12.0));
+        // after it, the hover goes on as a hover's moves (the canvas shows the brush there)
+        assert!(phases[ended + 1..].iter().all(|p| *p == Moved));
+        assert!(g.down.is_none());
+    }
+
+    /// A landing made for a pen that pressed with none (its driver lost it) lifts as soon as its
+    /// pressure goes, where the system says nothing of touching: no lift will come for it, and its
+    /// hovering would otherwise go on as the stroke.
+    #[test]
+    fn a_landing_made_for_a_pen_lifts_as_its_pressure_goes() {
+        use Phase::*;
+        let mut g = Guard::default();
+        let hover = |x: f32| Input::Touch { id: 5, phase: Moved, x, y: 0.0, force: None, pen: true, contact: None };
+        let pressing =
+            |x: f32, f: f32| Input::Touch { id: 5, phase: Moved, x, y: 0.0, force: Some(f), pen: true, contact: None };
+        // (each event after the lifts due by then, as the app hands them on)
+        let mut out = Vec::new();
+        for (t, i) in [
+            (0.0, pressing(0.0, 0.3)),
+            (0.01, pressing(2.0, 0.4)),
+            (0.02, hover(4.0)),
+            (0.5, hover(60.0)),
+            (0.6, hover(90.0)),
+        ] {
+            out.extend(g.tick(t));
+            out.extend(g.event(i, t));
+        }
+        let phases: Vec<Phase> =
+            out.iter().filter_map(|i| if let Input::Touch { phase, .. } = i { Some(*phase) } else { None }).collect();
+        // lifted where the pressure went; the moves after it a hover's, the touch no longer down
+        assert_eq!(phases, [Started, Moved, Ended, Moved, Moved]);
+        assert!(matches!(out[2], Input::Touch { x, .. } if x == 4.0));
+        assert!(g.down.is_none());
+        // on Windows, the system saying it is up lifts it though a pressure is left
+        let mut g = Guard::default();
+        let mut out = g.event(ink(6, Moved, 0.0, Some(0.3), true), 0.0);
+        out.extend(g.event(ink(6, Moved, 5.0, Some(0.1), false), 0.01));
+        out.extend(g.tick(0.2));
+        let phases: Vec<Phase> =
+            out.iter().filter_map(|i| if let Input::Touch { phase, .. } = i { Some(*phase) } else { None }).collect();
+        assert_eq!(phases, [Started, Ended]);
+        // and a pen hovering with pressure, the system saying it isn't touching, never lands
+        let mut g = Guard::default();
+        assert_eq!(g.event(ink(8, Moved, 0.0, Some(0.3), false), 0.0), [ink(8, Moved, 0.0, Some(0.3), false)]);
+        assert!(g.down.is_none());
+    }
+
+    /// The system saying a pen lifted ends a touch whose lift never came even after the pen went
+    /// on moving above the tablet (before, any move after the lift kept the touch down for good);
+    /// and where the system says whether it touches, its first move up off the tablet ends it.
+    #[test]
+    fn a_lost_lift_ends_the_touch_though_the_pen_hovers_on() {
+        use Phase::*;
+        let phases = |out: &[Input]| -> Vec<Phase> {
+            out.iter().filter_map(|i| if let Input::Touch { phase, .. } = i { Some(*phase) } else { None }).collect()
+        };
+        // the system says nothing of touching as it moves: its lift ends it
+        let mut g = Guard::default();
+        let hover = |x: f32| Input::Touch { id: 3, phase: Moved, x, y: 0.0, force: None, pen: true, contact: None };
+        let mut out = g.event(pen(3, Started, 0.0, 0.0), 0.0);
+        out.extend(g.event(pen(3, Moved, 4.0, 0.0), 0.05));
+        // the lift lost at 0.1; the pen hovers on (moves still handed on as the touch's)
+        out.extend(g.event(hover(20.0), 0.2));
+        out.extend(g.event(hover(40.0), 0.3));
+        out.extend(g.lifted(3, 0.1, 0.35));
+        out.extend(g.tick(0.5));
+        assert_eq!(phases(&out), [Started, Moved, Moved, Moved, Ended]);
+        assert!(g.down.is_none());
+        assert!(g.lines.iter().any(|l| l.contains("lift never came")), "{:?}", g.lines);
+        // the system says it is up as it moves (a little pressure left): it lifts there
+        let mut g = Guard::default();
+        let mut out = g.event(ink(4, Started, 0.0, Some(0.5), true), 0.0);
+        out.extend(g.event(ink(4, Moved, 4.0, Some(0.5), true), 0.05));
+        out.extend(g.event(ink(4, Moved, 6.0, Some(0.02), false), 0.1));
+        out.extend(g.event(ink(4, Moved, 30.0, Some(0.02), false), 0.12));
+        out.extend(g.tick(0.5));
+        assert_eq!(phases(&out), [Started, Moved, Ended]);
+        assert!(matches!(out[2], Input::Touch { x, .. } if x == 6.0));
+        assert!(g.down.is_none());
+    }
+
+    /// The mouse pressed by a tablet's pen (WinTab, Windows Ink off) lets go [`TIP_LIFT`] after the
+    /// pen's packets say its tip went up when the driver's release never comes; a release that
+    /// comes, a tip that touches again within that time (a packet at no pressure mid-stroke), the
+    /// mouse alone and a pen's earlier stroke leave the press alone.
+    #[test]
+    fn the_mouse_press_a_pen_made_lets_go_once_its_tip_is_up() {
+        let m = |pressed| Input::Mouse { pressed, x: 0.0, y: 0.0 };
+        let tip = |down: f64, up: f64| Tip { down: Some(down), up: Some(up) };
+        // the release never comes: let go 80 ms after the tip went up, held a moment as any
+        let mut g = Guard::default();
+        assert_eq!(g.event(m(true), 1.0), [m(true)]);
+        assert_eq!(g.tip_due(tip(0.99, 1.5)), Some(1.5 + TIP_LIFT));
+        assert!(g.tip_lift(tip(0.99, 1.5), (3.0, 4.0), 1.55).is_empty(), "not yet");
+        assert!(g.tip_lift(tip(0.99, 1.5), (3.0, 4.0), 1.59).is_empty(), "held back as any release");
+        assert!(!g.mouse_held() && g.holds_mouse_release());
+        assert_eq!(g.tick(1.7), [Input::Mouse { pressed: false, x: 3.0, y: 4.0 }]);
+        assert!(g.tip_lift(tip(0.99, 1.5), (3.0, 4.0), 2.0).is_empty(), "once");
+        // the driver's own release, late, goes on as it came (nothing is down to end)
+        assert_eq!(g.event(m(false), 2.1), [m(false)]);
+        // the release comes in time: nothing more
+        let mut g = Guard::default();
+        g.event(m(true), 1.0);
+        g.event(m(false), 1.51);
+        assert_eq!(g.tip_due(tip(0.99, 1.5)), None);
+        // the tip touches again within the time (up before down): the press goes on
+        let mut g = Guard::default();
+        g.event(m(true), 1.0);
+        assert_eq!(g.tip_due(tip(1.52, 1.5)), None);
+        // the mouse alone, and a pen's earlier stroke: nothing said of this press
+        assert_eq!(g.tip_due(Tip::default()), None);
+        assert_eq!(g.tip_due(tip(0.2, 0.5)), None);
+        assert!(g.mouse_held());
+        // the driver's release came before its press (out of order): the press lets go after it
+        let mut g = Guard::default();
+        assert_eq!(g.event(m(false), 0.97), [m(false)]);
+        assert_eq!(g.event(m(true), 1.0), [m(true)]);
+        assert_eq!(g.tip_due(tip(0.9, 0.95)), Some(1.0 + TIP_LIFT));
+        assert!(g.tip_lift(tip(0.9, 0.95), (0.0, 0.0), 1.0 + TIP_LIFT).is_empty(), "held back as any release");
+        assert_eq!(g.tick(1.5), [m(false)]);
+        assert!(!g.mouse_held());
     }
 
     #[test]

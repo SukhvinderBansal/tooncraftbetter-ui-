@@ -119,6 +119,7 @@ fn main() {
         cursor: (0.0, 0.0),
         touch_device: None,
         mouse_device: None,
+        held_move: None,
     };
     match event_loop.run_app(&mut app) {
         // (the next run's log can tell the app closed as it should)
@@ -267,6 +268,9 @@ struct App {
     cursor: (f32, f32),
     touch_device: Option<winit::event::DeviceId>,
     mouse_device: Option<winit::event::DeviceId>,
+    /// The mouse pointer's latest move while the guard holds a release back: handed on after it
+    /// (the pen gone up off the tablet: not the stroke's), or once the press joins.
+    held_move: Option<WindowEvent>,
 }
 
 impl App {
@@ -347,8 +351,13 @@ impl App {
         let now = self.now();
         let due = self.guard.tick(now);
         self.hand_on(event_loop, id, due, scale);
+        self.lift_by_tip(event_loop, id, scale);
         if let WindowEvent::CursorMoved { position, .. } = &event {
             self.cursor = ((position.x / scale) as f32, (position.y / scale) as f32);
+            if self.guard.holds_mouse_release() {
+                self.held_move = Some(event);
+                return;
+            }
         }
         match &event {
             WindowEvent::Touch(t) => self.touch_device = Some(t.device_id),
@@ -363,22 +372,53 @@ impl App {
         // handed on as it came: the event itself (a pen's calibrated force kept)
         if out == [input] {
             self.window_event_handled(event_loop, id, event);
+            self.held_move_on(event_loop, id);
         } else {
             self.hand_on(event_loop, id, out, scale);
         }
     }
 
-    /// What the guard hands on, as winit's events.
+    /// What the guard hands on, as winit's events; then the pointer's move held back meanwhile,
+    /// once no release is.
     fn hand_on(&mut self, event_loop: &ActiveEventLoop, id: WindowId, inputs: Vec<pen::guard::Input>, scale: f64) {
         for input in inputs {
             let event = window_event_of(input, scale, self.touch_device, self.mouse_device);
             self.window_event_handled(event_loop, id, event);
         }
+        self.held_move_on(event_loop, id);
     }
 
-    /// Wakes the loop when a lift the guard holds back is due.
+    /// The mouse pointer's move held back while a release was, handed on once none is.
+    fn held_move_on(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        if !self.guard.holds_mouse_release()
+            && let Some(event) = self.held_move.take()
+        {
+            self.window_event_handled(event_loop, id, event);
+        }
+    }
+
+    /// When the tablet's pen moving the mouse last touched and went up, as its packets say, on the
+    /// guard's clock.
+    fn tip(&self) -> pen::guard::Tip {
+        let (down, up) = pen::mouse_tip();
+        let at = |i: std::time::Instant| i.saturating_duration_since(self.started).as_secs_f64();
+        pen::guard::Tip { down: down.map(at), up: up.map(at) }
+    }
+
+    /// The mouse's press a tablet's pen made lets go once the pen's tip is up, should its driver's
+    /// release never come (see `pen::guard::Guard::tip_lift`).
+    fn lift_by_tip(&mut self, event_loop: &ActiveEventLoop, id: WindowId, scale: f64) {
+        if !self.guard.mouse_held() {
+            return;
+        }
+        let out = self.guard.tip_lift(self.tip(), self.cursor, self.now());
+        self.hand_on(event_loop, id, out, scale);
+    }
+
+    /// Wakes the loop when a lift the guard holds back is due, or a press a pen's tip let go of.
     fn wait_for_guard(&self, event_loop: &ActiveEventLoop) {
-        let Some(due) = self.guard.due() else { return };
+        let tip = if self.guard.mouse_held() { self.guard.tip_due(self.tip()) } else { None };
+        let Some(due) = [self.guard.due(), tip].into_iter().flatten().reduce(f64::min) else { return };
         let at = self.started + Duration::from_secs_f64(due.max(0.0));
         let sooner = match event_loop.control_flow() {
             ControlFlow::WaitUntil(t) => t > at,
@@ -428,7 +468,8 @@ fn guard_input(event: &WindowEvent, scale: f64, cursor: (f32, f32)) -> Option<pe
             let force = t.force.map(|f| f.normalized() as f32);
             let pen = pen::touch_is_pen(t.id, force.is_some());
             let (x, y) = ((t.location.x / scale) as f32, (t.location.y / scale) as f32);
-            Some(Input::Touch { id: t.id, phase: guard_phase(t.phase), x, y, force, pen })
+            let contact = pen::contact(t.id);
+            Some(Input::Touch { id: t.id, phase: guard_phase(t.phase), x, y, force, pen, contact })
         }
         WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. } => {
             Some(Input::Mouse { pressed: state.is_pressed(), x: cursor.0, y: cursor.1 })
@@ -512,6 +553,7 @@ impl ApplicationHandler for App {
         if let Some((id, scale)) = self.screen.as_ref().map(|s| (s.window.id(), s.window.scale_factor())) {
             let due = self.guard.tick(self.now());
             self.hand_on(event_loop, id, due, scale);
+            self.lift_by_tip(event_loop, id, scale);
         }
         if let StartCause::ResumeTimeReached { .. } = cause {
             event_loop.set_control_flow(ControlFlow::Wait);

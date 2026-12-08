@@ -730,6 +730,25 @@ mod tests {
         assert!(fill.is_some_and(|s| s.bounds().y1 > 108), "{:?}", fill.map(|s| s.bounds()));
     }
 
+    /// A tester's video: on a vector layer, a dot, then a line drawn up past the page's top, cut
+    /// at the edge. Either vector brush keeps the line's part past the page (within a quarter of
+    /// the page, 25 here, and a pixel more where the bounds round out), on the layer's picture too.
+    #[test]
+    fn a_vector_line_drawn_up_past_the_page_top_keeps_its_part_there() {
+        for mode in [BrushMode::VectorShape, BrushMode::VectorStroke] {
+            let mut e = editor();
+            with_mode(&mut e, mode);
+            e.set_brush_size(0.01);
+            drag(&mut e, &dense(&[(40.0, 60.0), (41.0, 60.0)]));
+            drag(&mut e, &dense(&[(100.0, 60.0), (100.0, -12.0)]));
+            let b = art(&e).bounds();
+            assert!(b.y0 <= -10 && b.y0 >= -26, "{mode:?}: {b:?}");
+            let pixels = e.current_drawing().map(|d| d.layers[0].pixels.clone()).unwrap();
+            let most = (97..=103).map(|x| pixels.pixel_at(x, -8)[3]).max().unwrap_or(0);
+            assert!(most > 200, "{mode:?}: {most}");
+        }
+    }
+
     #[test]
     fn the_fill_tool_recolours_shapes_and_fills_closed_areas() {
         let mut e = editor();

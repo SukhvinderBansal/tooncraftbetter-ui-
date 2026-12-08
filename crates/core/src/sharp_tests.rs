@@ -198,3 +198,60 @@ fn the_export_is_the_same_zoomed_in_with_sharp_pictures_shown() {
     assert!(!s.with(|st| st.sharp.busy()) && !r.sharp_sending());
     assert!(exported(&s) == before);
 }
+
+/// A tester's vector drawing scaled down stayed jagged at 100 %: its picture, drawn at the
+/// canvas's pixels, was squeezed onto it. Bars 2 pixels wide every 5 scaled to a quarter (finer
+/// than the canvas's pixels) show their spread of shades as the squeezed picture's pixels fall,
+/// near black to white; once their shapes are drawn through the scaling, as their coverage
+/// (between a quarter and a half): a narrow spread.
+#[test]
+fn a_vector_layer_scaled_down_settles_smooth_at_100_percent_through_the_apps_frames() {
+    use tooncraft_engine::transform::Transform;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let mut p = Project::new("scaled", 256, 256, 24);
+    let mut row = p.new_animation_layer("Row");
+    let mut d = p.new_drawing(1, 1);
+    let mut l = p.new_vector_layer("Bars");
+    let bars = (0..52).map(|i| quad(5.0 * i as f32, 0.0, 5.0 * i as f32 + 2.0, 256.0, 0x000000)).collect();
+    l.vector = Some(VectorArt { shapes: bars });
+    l.transform = Transform {
+        position: Vec2::new(64.0, 64.0),
+        scale: Vec2::new(0.25, 0.25),
+        pivot: Some(Vec2::ZERO),
+        auto_pivot: false,
+        ..Transform::default()
+    };
+    l.redraw();
+    d.layers = vec![l];
+    row.drawings = vec![d];
+    p.scenes[0].layers = vec![row];
+    let s = session_at(p, size, 1.0);
+    let m = s.view_map();
+    assert!((m[0] - 1.0).abs() < 1e-3 && m[1] == 0.0, "the view at 100 %: {m:?}");
+    // the screen's part showing the canvas's 70 to 122 each way (inside the squeezed square)
+    let at = |v: f32, e: f32| (v + e).round() as u32;
+    let (xs, ys) = (at(70.0, m[4])..at(122.0, m[4]), at(70.0, m[5])..at(122.0, m[5]));
+    let spread = |px: &[u8]| {
+        let reds =
+            ys.clone().flat_map(|y| xs.clone().map(move |x| (y, x))).map(|(y, x)| px[((y * size.0 + x) * 4) as usize]);
+        let (lo, hi) = reds.fold((255u8, 0u8), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        hi - lo
+    };
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    frame(&s, &gpu, &mut r, &out, size);
+    let before = spread(&read_texture(&gpu, &out, size.0, size.1).unwrap());
+    let times = until_settled(&s, &gpu, &mut r, &out, size);
+    let after = spread(&read_texture(&gpu, &out, size.0, size.1).unwrap());
+    let most = times.iter().max().copied().unwrap_or_default();
+    eprintln!(
+        "bars at a quarter, 100 %: shades spread {before} levels at first, {after} settled ({} frames, the longest {most:?})",
+        times.len()
+    );
+    assert!(before >= 150, "the first frame shows the squeezed picture ({before})");
+    assert!(after <= 100, "settled: {after} levels of spread");
+    for t in &times {
+        assert!(*t < Duration::from_millis(20), "a frame took {t:?}");
+    }
+}

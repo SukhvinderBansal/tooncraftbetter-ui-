@@ -13,7 +13,8 @@ use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::{Raster, TILE};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 use tooncraft_gpu::{
-    Frame, FrameLayer, Gpu, Renderer, Sharp, UNMOVED, draw_sharp, holds_for, plane_for, read_texture, wgpu,
+    Frame, FrameLayer, Gpu, Renderer, Sharp, UNMOVED, canvas_holds, draw_sharp, holds_for, plane_for, read_texture,
+    wgpu,
 };
 
 fn gpu() -> Option<Gpu> {
@@ -208,4 +209,106 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
     for t in [most, s_first, s_held] {
         assert!(t < Duration::from_millis(20), "a frame took {t:?}");
     }
+}
+
+/// Bars 2 pixels wide every 5 across a 256² square: scaled down four times they are finer than
+/// the canvas's pixels, which only a picture drawn through the scaling shows evenly.
+fn bars() -> VectorArt {
+    VectorArt { shapes: (0..52).map(|i| quad(5.0 * i as f32, 0.0, 5.0 * i as f32 + 2.0, 256.0, 0x000000)).collect() }
+}
+
+/// A quarter of the size, its corner at (64, 64).
+const QUARTER: [f32; 6] = [0.25, 0.0, 0.0, 0.25, 64.0, 64.0];
+
+fn placed(id: u64, pixels: &Raster, transform: [f32; 6]) -> Layered<FrameLayer<'_>> {
+    match layer(id, pixels) {
+        Layered::One(l) => Layered::One(FrameLayer { transform, ..l }),
+        other => other,
+    }
+}
+
+/// The pictures drawn in the canvas's own plane for `arts` (id, shapes, own picture, placing).
+fn in_canvas(canvas: (u32, u32), arts: &[(u64, &VectorArt, &Raster, [f32; 6])]) -> Arc<Sharp> {
+    let holds = canvas_holds(canvas);
+    let layers: HashMap<_, _> =
+        arts.iter().map(|(id, art, own, t)| (*id, draw_sharp(art, *t, own.stamp(), UNMOVED, holds))).collect();
+    Arc::new(Sharp::new(UNMOVED, holds, layers))
+}
+
+/// The most and the mean levels the red of `px` (a target `width` wide) lies from `want` (the
+/// bars' coverage over white) on rows and columns `within` of the target, which shows the
+/// canvas's pixel (x, y) at (x / k, y / k) for `k` of 1 or 2 (the mean of k × k of them).
+fn off_coverage(px: &[u8], width: u32, want: &Raster, within: std::ops::Range<u32>, k: u32) -> (u32, f64) {
+    let (mut most, mut sum, mut n) = (0u32, 0u64, 0u64);
+    for y in within.clone() {
+        for x in within.clone() {
+            let mut cover = 0u32;
+            for (dx, dy) in (0..k).flat_map(|dy| (0..k).map(move |dx| (dx, dy))) {
+                cover += 255 - u32::from(want.pixel(x * k + dx, y * k + dy)[3]);
+            }
+            let w = cover / (k * k);
+            let got = u32::from(px[((y * width + x) * 4) as usize]);
+            most = most.max(got.abs_diff(w));
+            sum += u64::from(got.abs_diff(w));
+            n += 1;
+        }
+    }
+    (most, sum as f64 / n.max(1) as f64)
+}
+
+#[test]
+fn a_vector_layer_scaled_down_shows_at_100_percent_and_less_as_its_shapes_drawn_scaled() {
+    let Some(gpu) = gpu() else { return };
+    let (canvas, size) = ((256, 256), (256, 256));
+    let art = bars();
+    let own = art.render_reaching(canvas.0, canvas.1);
+    let [a, b, c, d, e, f] = QUARTER;
+    let want = art.mapped(tooncraft_engine::geom::Affine { a, b, c, d, e, f }).render(canvas.0, canvas.1);
+    let f = frame(canvas, vec![placed(7, &own, QUARTER)]);
+    let s = in_canvas(canvas, &[(7, &art, &own, QUARTER)]);
+    // at 100 %: the screen's pixels the canvas's; at 50 %: each the mean of four
+    for (view, within, k) in [([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 66..126, 1), ([0.5, 0.0, 0.0, 0.5, 0.0, 0.0], 33..63, 2)]
+    {
+        let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut held = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        held.set_sharp(Some(s.clone()));
+        let before = shown(&gpu, &mut plain, &f, view, size);
+        // (the pictures sent over the first frames)
+        shown(&gpu, &mut held, &f, view, size);
+        while held.sharp_sending() {
+            shown(&gpu, &mut held, &f, view, size);
+        }
+        let after = shown(&gpu, &mut held, &f, view, size);
+        let (b, a) =
+            (off_coverage(&before, size.0, &want, within.clone(), k), off_coverage(&after, size.0, &want, within, k));
+        eprintln!(
+            "bars a quarter of their size at {} %: {b:?} levels off at most and on average before, {a:?} drawn scaled",
+            100 / k
+        );
+        assert!(b.1 >= 20.0, "the squeezed picture shows its jags ({b:?})");
+        assert!(a.0 <= 12 && a.1 <= 2.0, "drawn scaled: {a:?} levels off");
+    }
+}
+
+#[test]
+fn pictures_in_the_canvas_plane_change_nothing_else_and_nothing_past_100_percent() {
+    let Some(gpu) = gpu() else { return };
+    let (canvas, size) = ((256, 256), (256, 256));
+    let (art, ink) = (bars(), inked(256, 256));
+    let own = art.render_reaching(canvas.0, canvas.1);
+    let f = frame(canvas, vec![layer(5, &ink), placed(7, &own, QUARTER)]);
+    let s = in_canvas(canvas, &[(7, &art, &own, QUARTER)]);
+    let at_100 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let mut held = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    held.set_sharp(Some(s.clone()));
+    shown(&gpu, &mut held, &f, at_100, size);
+    let (b, a) = (shown(&gpu, &mut plain, &f, at_100, size), shown(&gpu, &mut held, &f, at_100, size));
+    assert!(b != a, "the scaled vector layer drawn through its scaling");
+    // above the vector layer (rows to 64): the pixel layer and the paper as before, to the bit
+    let rows = |px: &[u8]| px[..(64 * size.0 * 4) as usize].to_vec();
+    assert!(rows(&b) == rows(&a));
+    // past 100 % those pictures aren't shown (the view's own are drawn there)
+    let at_200 = [2.0, 0.0, 0.0, 2.0, -64.0, -64.0];
+    assert!(shown(&gpu, &mut plain, &f, at_200, size) == shown(&gpu, &mut held, &f, at_200, size));
 }

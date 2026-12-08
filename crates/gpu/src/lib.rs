@@ -70,7 +70,10 @@ pub use lost::{
     drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
     lost_device_call,
 };
-pub use sharp::{SHARP_SEND_TILES, Sharp, SharpLayer, draw_sharp, holds, holds_for, in_sight, let_go, plane_for};
+pub use sharp::{
+    SHARP_SEND_TILES, Sharp, SharpLayer, at_most_100, canvas_holds, draw_sharp, holds, holds_for, in_sight, let_go,
+    plane_for, resized,
+};
 pub use smooth::Smoother;
 pub mod blur;
 pub mod stamps;
@@ -2196,7 +2199,7 @@ impl Renderer {
         {
             let planed = sharp::in_plane(frame, &sharp, plane);
             let view = sharp::view_in(view, plane);
-            return self.render_in(device, queue, &planed, target, target_size, view, surround, Some(area));
+            return self.render_in(device, queue, &planed, target, target_size, view, surround, area);
         }
         self.render_in(device, queue, frame, target, target_size, view, surround, None)
     }

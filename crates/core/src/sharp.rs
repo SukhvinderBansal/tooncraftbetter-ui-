@@ -4,6 +4,8 @@
 //! for them. A batch is begun for the view as it is, and when it is done the next one for the view
 //! as it is then: while the view moves (a pinch) they follow it as fast as they are drawn, and the
 //! last ones show meanwhile (scaled, while they hold what shows; else the canvas's pictures show).
+//! At 100 % or less the vector layers placed scaled or turned have theirs drawn through their
+//! placing at the canvas's own pixels, so that one scaled down shows smooth rather than jagged.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,10 +106,21 @@ impl SharpVectors {
     /// One frame's step at `view` (canvas to target pixels), the frame showing `shown`: the
     /// pictures to show it with. Never waits for them to be drawn.
     pub(crate) fn step(&mut self, editor: &Editor, shown: &[Shown], view: [f32; 6]) -> Option<Arc<Sharp>> {
-        let plane = gpu::plane_for(view).filter(|_| !editor.playing());
-        let (Some(plane), Some(holds), Some(sight)) =
-            (plane, gpu::holds_for(view, self.target), gpu::in_sight(view, self.target))
-        else {
+        let still = !editor.playing();
+        // past 100 %: the view's plane over the part in sight; at 100 % or less: the canvas's own,
+        // over all a composite reaches, for the vector layers placed scaled or turned
+        let in_canvas = still && gpu::at_most_100(view);
+        let found = match gpu::plane_for(view).filter(|_| still) {
+            Some(plane) => gpu::holds_for(view, self.target)
+                .zip(gpu::in_sight(view, self.target))
+                .map(|(holds, sight)| (plane, holds, sight)),
+            None if in_canvas => {
+                let holds = gpu::canvas_holds(editor.canvas_size());
+                Some((gpu::UNMOVED, holds, holds))
+            }
+            None => None,
+        };
+        let Some((plane, holds, sight)) = found else {
             // (the pictures let go of away from the frame)
             gpu::let_go((self.shown.take(), self.making.take()));
             return None;
@@ -127,8 +140,11 @@ impl SharpVectors {
             }
         }
         let arts = vector_layers(editor);
-        let wanted: Vec<Shown> =
-            shown.iter().copied().filter(|(id, stamp, _)| arts.get(id).is_some_and(|a| a.1 == *stamp)).collect();
+        let wanted: Vec<Shown> = shown
+            .iter()
+            .copied()
+            .filter(|(id, stamp, t)| arts.get(id).is_some_and(|a| a.1 == *stamp) && (!in_canvas || gpu::resized(*t)))
+            .collect();
         if wanted.is_empty() {
             gpu::let_go(self.shown.take());
             return None;

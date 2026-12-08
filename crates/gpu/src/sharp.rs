@@ -1,8 +1,11 @@
 //! Vector layers drawn sharp past 100 %. A vector layer's picture is drawn at the canvas's pixels,
 //! so zoomed in it shows them as a pixel layer does. Past 100 % its shapes are drawn again at the
 //! view's scale over the part of the canvas in sight (and a margin round it), and the frame is
-//! composited in that scaled plane, a screen's size, in place of at the canvas's pixels. Nothing
-//! changes while no vector layer has such a picture.
+//! composited in that scaled plane, a screen's size, in place of at the canvas's pixels. At 100 %
+//! or less a vector layer placed scaled or turned has its shapes drawn again through its placing
+//! at the canvas's own pixels (its picture would be squeezed or stretched there, and a layer
+//! scaled down shows jagged), and the frame is composited as usual. Nothing changes while no
+//! vector layer has such a picture.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -115,6 +118,28 @@ pub fn plane_for(view: ViewMap) -> Option<[f32; 6]> {
     Some([k, 0.0, 0.0, k, x, y])
 }
 
+/// Whether `view` shows the canvas at 100 % or less: vector layers placed scaled or turned are
+/// drawn in the canvas's own plane ([`UNMOVED`]) then.
+pub fn at_most_100(view: ViewMap) -> bool {
+    let [a, b, c, d, ..] = view;
+    view.iter().all(|v| v.is_finite()) && (a * d - b * c).abs().sqrt() <= SHARP_ABOVE
+}
+
+/// Whether a layer placed by `transform` shows its picture scaled or turned, not only moved.
+pub fn resized(transform: [f32; 6]) -> bool {
+    let [a, b, c, d, ..] = transform;
+    let off = |v: f32, to: f32| (v - to).abs() > 1e-5;
+    transform.iter().all(|v| v.is_finite()) && (off(a, 1.0) || off(b, 0.0) || off(c, 0.0) || off(d, 1.0))
+}
+
+/// What pictures drawn in the canvas's own plane hold for a page `canvas` pixels: as far as a
+/// composite reaches, a page past each edge, within [`SHARP_MOST_SIDE`] a side.
+pub fn canvas_holds(canvas: (u32, u32)) -> [f32; 4] {
+    let past = |side: f32| ((SHARP_MOST_SIDE as f32 - side) / 2.0).clamp(0.0, side).floor();
+    let (w, h) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
+    [-past(w), -past(h), w + past(w), h + past(h)]
+}
+
 /// The part of the canvas `[x0, y0, x1, y1]` a target `target` pixels shows through `view`.
 pub fn in_sight(view: ViewMap, target: (u32, u32)) -> Option<[f32; 4]> {
     let back = affine(view).inverse()?;
@@ -156,8 +181,18 @@ pub fn draw_sharp(art: &VectorArt, transform: [f32; 6], stamp: u64, plane: [f32;
 /// The plane to composite `frame` in for `view` in a target `target` pixels with `sharp`'s
 /// pictures, and the part of it in sight: none when the view isn't past 100 %, the pictures don't
 /// hold what it shows, or none is for a layer of the frame. At the pictures' scale (a pan) their
-/// own plane, so they stay pixel for pixel.
-pub(crate) fn engage(sharp: &Sharp, frame: &Frame<'_>, view: ViewMap, target: (u32, u32)) -> Option<([f32; 6], Area)> {
+/// own plane, so they stay pixel for pixel. Pictures drawn in the canvas's own plane are shown at
+/// 100 % or less, the frame composited where it usually is (no part given).
+pub(crate) fn engage(
+    sharp: &Sharp,
+    frame: &Frame<'_>,
+    view: ViewMap,
+    target: (u32, u32),
+) -> Option<([f32; 6], Option<Area>)> {
+    if sharp.plane == UNMOVED {
+        let any = at_most_100(view) && frame.leaves().iter().any(|l| sharp.for_layer(l).is_some());
+        return any.then_some((UNMOVED, None));
+    }
     let now = plane_for(view)?;
     if !holds(sharp.holds, in_sight(view, target)?) || !frame.leaves().iter().any(|l| sharp.for_layer(l).is_some()) {
         return None;
@@ -169,7 +204,7 @@ pub(crate) fn engage(sharp: &Sharp, frame: &Frame<'_>, view: ViewMap, target: (u
     let (x0, y0) = (sight[0].floor(), sight[1].floor());
     let (w, h) = ((sight[2].ceil() - x0).max(1.0), (sight[3].ceil() - y0).max(1.0));
     let area = Area { x: x0 as i32, y: y0 as i32, width: w as u32, height: h as u32 };
-    Some((plane, area))
+    Some((plane, Some(area)))
 }
 
 fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
@@ -191,8 +226,8 @@ pub(crate) fn texture_id(layer: u64, s: &SharpLayer) -> u64 {
 }
 
 /// `frame` in `plane`: every map carried into it, each vector layer with a sharp picture showing
-/// that, and pictures shown pixel for pixel taking the nearest pixel (as the screen shows the
-/// canvas's when zoomed in).
+/// that, and (in a plane scaled past the canvas) pictures shown pixel for pixel taking the nearest
+/// pixel (as the screen shows the canvas's when zoomed in).
 pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6]) -> Frame<'c> {
     let back = invert(sharp.plane).unwrap_or(UNMOVED);
     let layers = frame
@@ -214,7 +249,7 @@ pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6])
                 }
                 None => FrameLayer {
                     transform: then(l.transform, plane),
-                    nearest: l.nearest || l.transform == UNMOVED,
+                    nearest: l.nearest || (plane != UNMOVED && l.transform == UNMOVED),
                     ..*l
                 },
             })

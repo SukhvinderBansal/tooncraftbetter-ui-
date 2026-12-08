@@ -121,3 +121,47 @@ fn the_first_errors_are_logged_one_by_one_then_at_each_doubling() {
     wanted.extend([32, 64, 128, 256]);
     assert_eq!(told, wanted);
 }
+
+/// Headless devices made on threads of their own, as a test binary's tests and the app's exports
+/// make theirs, and those threads ended: each made within a minute on the first's backend, and each
+/// thread ended within a minute. Where Vulkan, Direct3D 12 or Metal has a GPU, the instance holds
+/// no OpenGL: a thread that had NVIDIA's OpenGL driver loaded now and then never ended (the driver,
+/// told of the thread's end, waited on a thread of its own), and a test run waiting on it hung.
+#[test]
+fn headless_devices_on_threads_that_end_hold_no_opengl_beside_another_backend() {
+    use std::time::{Duration, Instant};
+    let Some(first) = gpu() else { return };
+    let backend = first.adapter.get_info().backend;
+    if backend != wgpu::Backend::Gl {
+        let gl = pollster::block_on(first.instance.enumerate_adapters(wgpu::Backends::GL));
+        let names: Vec<String> = gl.iter().map(|a| a.get_info().name).collect();
+        assert!(names.is_empty(), "a device on {backend:?} made beside OpenGL ({names:?})");
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(60);
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (made_tx, made) = std::sync::mpsc::channel();
+    let threads: Vec<_> = (0..16)
+        .map(|_| {
+            let tx = made_tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Gpu::headless().map(|g| g.adapter.get_info().backend));
+            })
+        })
+        .collect();
+    drop(made_tx);
+    for n in 0..16 {
+        let got = made.recv_timeout(left()).unwrap_or_else(|e| panic!("{n} of 16 made in a minute: {e}"));
+        assert_eq!(got.unwrap(), backend);
+    }
+    // each thread ended (joined aside: a thread that never ends would hold this one for good)
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for t in threads {
+            let _ = t.join();
+        }
+        let _ = ended_tx.send(());
+    });
+    assert!(ended.recv_timeout(left()).is_ok(), "the 16 threads didn't all end within a minute");
+    eprintln!("16 headless devices on threads that ended, on {backend:?}: {:?}", started.elapsed());
+}

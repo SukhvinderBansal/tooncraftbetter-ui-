@@ -213,9 +213,14 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// A device with no window (tests, exports).
+    /// A device with no window (tests, exports): on Vulkan, Direct3D 12 or Metal, and on OpenGL (ES)
+    /// only where none of them has a GPU. An instance with OpenGL loads its driver into the thread
+    /// making it, its device used or not (on Windows with a hidden window on a thread of its own),
+    /// and a thread that had NVIDIA's OpenGL driver loaded now and then never ended: the driver,
+    /// told of the thread's end, waited on a thread of its own that couldn't go on until it had.
     pub fn headless() -> Result<Gpu, String> {
-        Gpu::create(wgpu::Instance::default(), None)
+        Gpu::headless_on(wgpu::Backends::PRIMARY)
+            .or_else(|e| Gpu::headless_on(wgpu::Backends::GL).map_err(|gl| format!("{e}; on OpenGL: {gl}")))
     }
 
     /// A device with no window on `backends` alone (tests: OpenGL ES alone, as a device without

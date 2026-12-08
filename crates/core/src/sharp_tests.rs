@@ -255,3 +255,56 @@ fn a_vector_layer_scaled_down_settles_smooth_at_100_percent_through_the_apps_fra
         assert!(*t < Duration::from_millis(20), "a frame took {t:?}");
     }
 }
+
+/// A tester's vector strokes flickered past 100 %: while one was drawn, frame after frame showed
+/// the layer without it. A layer's picture runs ahead of its shapes while a stroke is under way
+/// (the stroke becomes a shape when the pen lifts), and the sharp picture drawn from its shapes was
+/// made for its picture as it stood: each frame that came before the next sample matched it and
+/// showed the layer as it was before the stroke. Every frame while a line is drawn and held still
+/// shows the line, and once lifted it shows sharp.
+#[test]
+fn a_vector_stroke_under_way_past_100_percent_shows_on_every_frame() {
+    use tooncraft_engine::brush::BrushMode;
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let p = vector_project((256, 256), &[([20.0, 20.0, 60.0, 60.0], 0x000000)]);
+    let s = session_at(p, size, 2.0);
+    // a line brush, in black
+    assert!(s.open_brush_editor());
+    s.with(|st| st.editor.edit_brush(|b| b.working.mode = BrushMode::VectorStroke));
+    s.close_brush_editor(true);
+    s.with(|st| st.editor.set_colour(Rgba::BLACK));
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let m = s.view_map();
+    assert!((m[0] - 2.0).abs() < 1e-3 && m[1] == 0.0, "the view at 200 %: {m:?}");
+    let screen = |x: f32, y: f32| Vec2::new(m[0] * x + m[4], m[3] * y + m[5]);
+    let red = |px: &[u8], x: f32, y: f32| {
+        let p = screen(x, y);
+        px[((p.y as u32 * size.0 + p.x as u32) * 4) as usize]
+    };
+    // a line laid from (150, 100) to (200, 100) and held there: frames come with no new samples
+    s.with(|st| {
+        assert!(st.editor.stroke_begin(screen(150.0, 100.0), 1.0));
+        for i in 1..=50 {
+            st.editor.stroke_to(screen(150.0 + i as f32, 100.0), 1.0);
+        }
+    });
+    let (mut frames, mut without) = (0, 0);
+    while frames < 60 && (frames < 10 || s.wants_frames()) {
+        std::thread::sleep(Duration::from_millis(8));
+        frame(&s, &gpu, &mut r, &out, size);
+        let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+        frames += 1;
+        if red(&px, 175.0, 100.0) > 128 {
+            without += 1;
+        }
+    }
+    s.with(|st| st.editor.stroke_end());
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let after = read_texture(&gpu, &out, size.0, size.1).unwrap();
+    eprintln!("a line held under way at 200 %: {without} of {frames} frames without it");
+    assert_eq!(without, 0, "frames showing the layer without the line under way");
+    assert!(red(&after, 175.0, 100.0) < 128 && red(&after, 40.0, 40.0) < 128, "the line and the square, lifted");
+}

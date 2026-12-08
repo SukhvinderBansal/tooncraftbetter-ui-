@@ -53,11 +53,14 @@ pub(crate) struct SharpVectors {
     sending: bool,
 }
 
-/// The open clip's vector layers: their shapes and their pictures' stamps, by id.
+/// The open clip's vector layers: their shapes and their pictures' stamps, by id. One a stroke is
+/// under way on is left out: its picture runs ahead of its shapes until the pen lifts, so one
+/// drawn from its shapes would show it without the stroke.
 fn vector_layers(editor: &Editor) -> HashMap<u64, (&VectorArt, u64)> {
     let mut out = HashMap::new();
+    let stroked = editor.vector_stroked();
     for row in editor.clip().map_or(&[][..], |c| &c.layers[..]) {
-        for l in row.drawings.iter().flat_map(|d| &d.layers) {
+        for l in row.drawings.iter().flat_map(|d| &d.layers).filter(|l| Some(l.id) != stroked) {
             if let Some(art) = l.vector.as_ref() {
                 out.insert(l.id, (art, l.pixels.stamp()));
             }

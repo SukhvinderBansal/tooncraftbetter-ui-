@@ -3848,6 +3848,12 @@ impl Editor {
         self.stroke.is_some()
     }
 
+    /// The vector layer a stroke under way is laid on: its picture shows the stroke, its shapes
+    /// take it only when the pen lifts.
+    pub(crate) fn vector_stroked(&self) -> Option<Id> {
+        self.stroke.as_ref().filter(|s| s.vector.is_some()).map(|s| s.drawing_layer)
+    }
+
     pub fn stroking(&self) -> bool {
         self.stroke.is_some()
             || self.filling.is_some()

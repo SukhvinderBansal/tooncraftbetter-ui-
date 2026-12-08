@@ -16,6 +16,8 @@ use tooncraft_engine::raster::Raster;
 use tooncraft_gpu::stamps::{STORAGE_BUFFERS, Stamps};
 use tooncraft_gpu::{DeviceWatch, Gpu, wgpu};
 
+mod opengl_thread;
+
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
         Ok(g) => {
@@ -174,6 +176,13 @@ fn short_of_storage_buffers(backends: wgpu::Backends, most: u32) -> Option<(Gpu,
     Some((Gpu { instance, adapter, device, queue, watch }, errors))
 }
 
+/// [`short_of_storage_buffers`] where [`Gpu::headless`] makes its device: on Vulkan, Direct3D 12 or
+/// Metal, and on OpenGL ES only where none of them has a GPU.
+fn short_of_storage_buffers_anywhere(most: u32) -> Option<(Gpu, Arc<std::sync::atomic::AtomicU64>)> {
+    short_of_storage_buffers(wgpu::Backends::PRIMARY, most)
+        .or_else(|| short_of_storage_buffers(wgpu::Backends::GL, most))
+}
+
 #[test]
 fn every_kind_of_stamp_the_gpu_lays_comes_out_within_a_level_of_the_processors() {
     let Some(gpu) = gpu() else { return };
@@ -186,7 +195,7 @@ fn every_kind_of_stamp_the_gpu_lays_comes_out_within_a_level_of_the_processors()
 /// laid): the pipeline is made with no error and every kind of stamp comes out as on the processor.
 #[test]
 fn a_device_taking_four_storage_buffers_lays_every_kind_of_stamp() {
-    let Some((gpu, errors)) = short_of_storage_buffers(wgpu::Backends::all(), 4) else { return };
+    let Some((gpu, errors)) = short_of_storage_buffers_anywhere(4) else { return };
     assert_eq!(STORAGE_BUFFERS, 4);
     let stamps = Arc::new(Stamps::new(&gpu).expect("the stamps' pipeline within four storage buffers"));
     lays_within_a_level(&stamps);
@@ -197,7 +206,7 @@ fn a_device_taking_four_storage_buffers_lays_every_kind_of_stamp() {
 /// with no pipeline made for it to refuse.
 #[test]
 fn a_device_taking_too_few_storage_buffers_leaves_the_stamps_to_the_processor() {
-    let Some((gpu, errors)) = short_of_storage_buffers(wgpu::Backends::all(), STORAGE_BUFFERS - 1) else { return };
+    let Some((gpu, errors)) = short_of_storage_buffers_anywhere(STORAGE_BUFFERS - 1) else { return };
     let why = Stamps::new(&gpu).err().expect("no pipeline");
     println!("STAMPS on a device taking {} storage buffers: {why}", STORAGE_BUFFERS - 1);
     assert!(why.contains("storage buffers"), "{why}");
@@ -206,21 +215,24 @@ fn a_device_taking_too_few_storage_buffers_leaves_the_stamps_to_the_processor() 
 
 /// Vulkan off (OpenGL ES alone, four storage buffers in a stage, as the canvas's fallback has them
 /// on a tablet): every kind of stamp lays as on the processor, with no GPU error. Skipped where there
-/// is no OpenGL (wgpu is built with it for Android and the Windows and Linux desktop app).
+/// is no OpenGL (wgpu is built with it for Android and the Windows and Linux desktop app). Its work
+/// is done on the lasting thread of [`opengl_thread`].
 #[test]
 fn with_vulkan_off_opengl_es_lays_every_kind_of_stamp() {
-    let Some((gl, errors)) = short_of_storage_buffers(wgpu::Backends::GL, 4) else { return };
-    assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
-    let stamps = match Stamps::new(&gl) {
-        Ok(s) => Arc::new(s),
-        Err(why) => {
-            // (an OpenGL without compute shaders: left to the processor)
-            eprintln!("skipped: {why}");
-            return;
-        }
-    };
-    lays_within_a_level(&stamps);
-    assert_eq!(errors.load(std::sync::atomic::Ordering::Relaxed), 0, "GPU errors on OpenGL ES");
+    opengl_thread::on_lasting_thread(|| {
+        let Some((gl, errors)) = short_of_storage_buffers(wgpu::Backends::GL, 4) else { return };
+        assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
+        let stamps = match Stamps::new(&gl) {
+            Ok(s) => Arc::new(s),
+            Err(why) => {
+                // (an OpenGL without compute shaders: left to the processor)
+                eprintln!("skipped: {why}");
+                return;
+            }
+        };
+        lays_within_a_level(&stamps);
+        assert_eq!(errors.load(std::sync::atomic::Ordering::Relaxed), 0, "GPU errors on OpenGL ES");
+    });
 }
 
 /// Every brush of [`brushes`] stroked on the processor and with its batches laid by `stamps`: the

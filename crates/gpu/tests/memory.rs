@@ -13,6 +13,8 @@ use tooncraft_gpu::{
     Budgets, COMPOSITE_BUDGET, Frame, FrameLayer, Gpu, LAYER_BUDGET, Renderer, TextureBytes, UNMOVED, budgets_for, wgpu,
 };
 
+mod opengl_thread;
+
 fn gpu() -> Option<Gpu> {
     match Gpu::headless() {
         Ok(g) => {
@@ -211,31 +213,48 @@ fn thirty_layers(side: u32, budget: u64) {
 /// Vulkan off (OpenGL ES alone, as on a device without Vulkan, where the canvas falls back to it):
 /// a device is made and draws the canvas as the usual way's does, within a level. Skipped where
 /// there is no OpenGL: wgpu is built with it for Android and the Windows and Linux desktop app.
+/// Its work is done on the lasting thread of [`opengl_thread`].
 #[test]
 fn with_vulkan_off_opengl_es_draws_the_canvas_the_same() {
-    let Some(gpu) = gpu() else { return };
-    let gl = match Gpu::headless_on(wgpu::Backends::GL) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("skipped: no OpenGL ({e})");
-            return;
-        }
-    };
-    gl.device.on_uncaptured_error(Arc::new(|e| panic!("GPU error on OpenGL ES: {e}")));
-    assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
-    let layers: Vec<Raster> = (0..3).map(|k| whole(256, k)).collect();
-    let usual = draw(&gpu, &mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
-    let on_gl = draw(&gl, &mut Renderer::new(&gl.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
-    println!(
-        "{:?} and {:?}: {} bytes each",
-        gpu.adapter.get_info().backend,
-        gl.adapter.get_info().backend,
-        usual.canvas.len()
-    );
-    assert_eq!(usual.canvas.len(), on_gl.canvas.len());
-    let most = usual.canvas.iter().zip(&on_gl.canvas).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-    assert!(most <= 1, "the composites differ by {most} levels");
-    assert!(on_gl.canvas.iter().any(|&b| b != 255), "nothing drawn on OpenGL ES");
+    opengl_thread::on_lasting_thread(|| {
+        let Some(gpu) = gpu() else { return };
+        let gl = match Gpu::headless_on(wgpu::Backends::GL) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("skipped: no OpenGL ({e})");
+                return;
+            }
+        };
+        gl.device.on_uncaptured_error(Arc::new(|e| panic!("GPU error on OpenGL ES: {e}")));
+        assert_eq!(gl.adapter.get_info().backend, wgpu::Backend::Gl);
+        let layers: Vec<Raster> = (0..3).map(|k| whole(256, k)).collect();
+        let usual = draw(&gpu, &mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
+        let on_gl = draw(&gl, &mut Renderer::new(&gl.device, wgpu::TextureFormat::Rgba8Unorm), 256, &layers, 1);
+        println!(
+            "{:?} and {:?}: {} bytes each",
+            gpu.adapter.get_info().backend,
+            gl.adapter.get_info().backend,
+            usual.canvas.len()
+        );
+        assert_eq!(usual.canvas.len(), on_gl.canvas.len());
+        let most = usual.canvas.iter().zip(&on_gl.canvas).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(most <= 1, "the composites differ by {most} levels");
+        assert!(on_gl.canvas.iter().any(|&b| b != 255), "nothing drawn on OpenGL ES");
+    });
+}
+
+/// OpenGL work is done on one thread that lasts (the same one each time, never the test's own, there
+/// still after a panic in its work), and a panic in it is the test's.
+#[test]
+fn opengl_work_is_done_on_one_thread_that_lasts_and_its_panics_are_the_tests() {
+    let here = std::thread::current().id();
+    let first = opengl_thread::on_lasting_thread(|| std::thread::current().id());
+    assert_ne!(first, here);
+    assert_eq!(opengl_thread::on_lasting_thread(|| std::thread::current().id()), first);
+    let panicked = std::panic::catch_unwind(|| opengl_thread::on_lasting_thread(|| panic!("in the work")));
+    let message = panicked.err().and_then(|p| p.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+    assert_eq!(message.as_deref(), Some("in the work"));
+    assert_eq!(opengl_thread::on_lasting_thread(|| std::thread::current().id()), first);
 }
 
 /// The 2765 MB tablet whose GPU device was lost at 343 MB free, its composite then 323 MB.

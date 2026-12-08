@@ -13,8 +13,8 @@ use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::{Raster, TILE};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 use tooncraft_gpu::{
-    Frame, FrameLayer, Gpu, Renderer, Sharp, UNMOVED, canvas_holds, draw_sharp, holds_for, plane_for, read_texture,
-    wgpu,
+    Frame, FrameLayer, Gpu, Renderer, Sharp, UNMOVED, canvas_holds, draw_sharp, holds, holds_for, in_sight, plane_for,
+    read_texture, wgpu,
 };
 
 fn gpu() -> Option<Gpu> {
@@ -151,7 +151,7 @@ fn at_100_percent_or_less_nothing_changes() {
     let own = art.render_reaching(256, 256);
     let f = frame((256, 256), vec![layer(5, &ink), layer(7, &own)]);
     let s = sharp_of(&[(7, &art, &own)], VIEW_400, size);
-    for view in [[1.0, 0.0, 0.0, 1.0, 30.0, 20.0], [0.5, 0.0, 0.0, 0.5, 10.5, 3.25], [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]] {
+    for view in [[1.0, 0.0, 0.0, 1.0, 30.0, 20.0], [0.5, 0.0, 0.0, 0.5, 10.5, 3.25]] {
         let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         let mut held = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
         held.set_sharp(Some(s.clone()));
@@ -311,4 +311,56 @@ fn pictures_in_the_canvas_plane_change_nothing_else_and_nothing_past_100_percent
     // past 100 % those pictures aren't shown (the view's own are drawn there)
     let at_200 = [2.0, 0.0, 0.0, 2.0, -64.0, -64.0];
     assert!(shown(&gpu, &mut plain, &f, at_200, size) == shown(&gpu, &mut held, &f, at_200, size));
+}
+
+/// How many neighbouring pixels of rows `ys` within `xs` are alike and part way between the paper
+/// and the ink: an edge shown as the canvas's pixels scaled up (blocky) shows such pairs.
+fn alike_pairs(px: &[u8], width: u32, ys: &[u32], xs: std::ops::Range<u32>) -> usize {
+    ys.iter()
+        .map(|y| {
+            let at = |x: u32| px[((y * width + x) * 4) as usize];
+            xs.clone().filter(|&x| (8..=247).contains(&at(x)) && at(x) == at(x + 1)).count()
+        })
+        .sum()
+}
+
+/// A tester saw vector layers turn blocky for a moment on a quick zoom out: the pictures drawn for
+/// 400 % don't hold what 200 % shows, and until the view's own came the frame was composited at
+/// the canvas's pixels. The vector layer shows its own picture blended at the view's scale
+/// meanwhile, its edges where they were; the pixel layer beside it as before, to the bit.
+#[test]
+fn a_zoom_out_past_what_the_pictures_hold_shows_vector_layers_blended_not_as_pixels() {
+    let Some(gpu) = gpu() else { return };
+    let size = (512, 512);
+    let ink = inked(256, 256);
+    // edges at x 60.5 and 180.5: at 200 % the canvas's pixels 60 and 180, half covered, on the
+    // screen at 120-121 and 360-361
+    let art = VectorArt { shapes: vec![quad(60.5, 60.0, 180.5, 200.0, 0x000000)] };
+    let own = art.render_reaching(256, 256);
+    let f = frame((256, 256), vec![layer(5, &ink), layer(7, &own)]);
+    let s = sharp_of(&[(7, &art, &own)], VIEW_400, size);
+    let at_200 = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    assert!(!holds(s.holds, in_sight(at_200, size).unwrap()), "the pictures for 400 % don't hold 200 %");
+    let mut plain = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let mut held = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    held.set_sharp(Some(s));
+    // (shown at 400 % first, as the app has them before the zoom)
+    shown(&gpu, &mut held, &f, VIEW_400, size);
+    let (before, after) = (shown(&gpu, &mut plain, &f, at_200, size), shown(&gpu, &mut held, &f, at_200, size));
+    let rows: Vec<u32> = (150..370).step_by(10).collect();
+    let pairs = |px: &[u8]| alike_pairs(px, size.0, &rows, 110..132) + alike_pairs(px, size.0, &rows, 350..372);
+    let (b, a) = (pairs(&before), pairs(&after));
+    eprintln!(
+        "zoomed out to 200 % before its pictures come: {b} pairs of edge pixels alike at the canvas's pixels, {a}          blended ({} rows, two edges)",
+        rows.len()
+    );
+    assert!(b >= 2 * rows.len(), "the canvas's pixels show in pairs ({b})");
+    assert!(a == 0, "blended: {a} pairs alike");
+    for &y in &rows {
+        let first = |px: &[u8]| (110..132).find(|x| px[((y * size.0 + x) * 4) as usize] < 128).unwrap();
+        assert!(first(&before).abs_diff(first(&after)) <= 1, "row {y}: the edge where it was");
+    }
+    // above the vector layer (to canvas row 56): the pixel layer and the paper as before, to the bit
+    let top = |px: &[u8]| px[..(112 * size.0 * 4) as usize].to_vec();
+    assert!(top(&before) == top(&after));
 }

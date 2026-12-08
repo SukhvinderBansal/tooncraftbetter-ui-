@@ -3,7 +3,8 @@
 //! `tooncraft_gpu::Sharp`), away from the frames on a worker of its own, so that no frame waits
 //! for them. A batch is begun for the view as it is, and when it is done the next one for the view
 //! as it is then: while the view moves (a pinch) they follow it as fast as they are drawn, and the
-//! last ones show meanwhile (scaled, while they hold what shows; else the canvas's pictures show).
+//! last ones show meanwhile (scaled, while they hold what shows; else their layers' own pictures
+//! show, blended at the view's scale).
 //! At 100 % or less the vector layers placed scaled or turned have theirs drawn through their
 //! placing at the canvas's own pixels, so that one scaled down shows smooth rather than jagged.
 

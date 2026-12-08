@@ -1,7 +1,9 @@
 //! Vector layers drawn sharp past 100 %. A vector layer's picture is drawn at the canvas's pixels,
 //! so zoomed in it shows them as a pixel layer does. Past 100 % its shapes are drawn again at the
 //! view's scale over the part of the canvas in sight (and a margin round it), and the frame is
-//! composited in that scaled plane, a screen's size, in place of at the canvas's pixels. At 100 %
+//! composited in that scaled plane, a screen's size, in place of at the canvas's pixels (while the
+//! pictures don't hold what shows, after a zoom out faster than they are drawn, there all the same,
+//! their layers showing their own pictures blended rather than blocky). At 100 %
 //! or less a vector layer placed scaled or turned has its shapes drawn again through its placing
 //! at the canvas's own pixels (its picture would be squeezed or stretched there, and a layer
 //! scaled down shows jagged), and the frame is composited as usual. Nothing changes while no
@@ -17,7 +19,7 @@ use tooncraft_engine::geom::{Affine, Vec2};
 use tooncraft_engine::raster::Raster;
 use tooncraft_engine::vector::VectorArt;
 
-use crate::{Area, Frame, FrameLayer, FrameSelection, UNMOVED, ViewMap};
+use crate::{Area, Frame, FrameLayer, FrameSelection, NEAREST_ABOVE, UNMOVED, ViewMap};
 
 /// The view's scale (screen pixels to a canvas pixel) past which vector layers are drawn sharp.
 pub const SHARP_ABOVE: f32 = 1.001;
@@ -84,6 +86,11 @@ impl Sharp {
         self.layers
             .get(&layer.id)
             .filter(|s| layer.nested.is_none() && s.stamp == layer.pixels.stamp() && s.transform == layer.transform)
+    }
+
+    /// Whether `layer` is one of the vector layers these are for, its picture as drawn or not.
+    fn vector(&self, layer: &FrameLayer<'_>) -> bool {
+        layer.nested.is_none() && self.layers.contains_key(&layer.id)
     }
 }
 
@@ -179,32 +186,39 @@ pub fn draw_sharp(art: &VectorArt, transform: [f32; 6], stamp: u64, plane: [f32;
 }
 
 /// The plane to composite `frame` in for `view` in a target `target` pixels with `sharp`'s
-/// pictures, and the part of it in sight: none when the view isn't past 100 %, the pictures don't
-/// hold what it shows, or none is for a layer of the frame. At the pictures' scale (a pan) their
-/// own plane, so they stay pixel for pixel. Pictures drawn in the canvas's own plane are shown at
-/// 100 % or less, the frame composited where it usually is (no part given).
+/// pictures, the part of it in sight, and whether the pictures show: none when the view isn't past
+/// 100 %, or the pictures hold what it shows but none is for a layer of the frame as it is. At the
+/// pictures' scale (a pan) their own plane, so they stay pixel for pixel. Pictures that don't hold
+/// what the view shows (a zoom out faster than they are drawn) don't show, but while the frame has
+/// any of their layers it is composited in the view's plane all the same, so that those layers
+/// show their own pictures blended there rather than as the canvas's pixels (see [`in_plane`]).
+/// Pictures drawn in the canvas's own plane are shown at 100 % or less, the frame composited where
+/// it usually is (no part given).
 pub(crate) fn engage(
     sharp: &Sharp,
     frame: &Frame<'_>,
     view: ViewMap,
     target: (u32, u32),
-) -> Option<([f32; 6], Option<Area>)> {
+) -> Option<([f32; 6], Option<Area>, bool)> {
+    let leaves = frame.leaves();
     if sharp.plane == UNMOVED {
-        let any = at_most_100(view) && frame.leaves().iter().any(|l| sharp.for_layer(l).is_some());
-        return any.then_some((UNMOVED, None));
+        let any = at_most_100(view) && leaves.iter().any(|l| sharp.for_layer(l).is_some());
+        return any.then_some((UNMOVED, None, true));
     }
     let now = plane_for(view)?;
-    if !holds(sharp.holds, in_sight(view, target)?) || !frame.leaves().iter().any(|l| sharp.for_layer(l).is_some()) {
+    let held = holds(sharp.holds, in_sight(view, target)?);
+    let pictures = held && leaves.iter().any(|l| sharp.for_layer(l).is_some());
+    if !pictures && (held || !leaves.iter().any(|l| sharp.vector(l))) {
         return None;
     }
-    let same = upright(view) && (now[0] - sharp.plane[0]).abs() <= sharp.plane[0] * 1e-5;
+    let same = pictures && upright(view) && (now[0] - sharp.plane[0]).abs() <= sharp.plane[0] * 1e-5;
     let plane = if same { sharp.plane } else { now };
     // the plane's part in sight: the target carried back through the view as the plane sees it
     let sight = in_sight(then(invert(plane)?, view), target)?;
     let (x0, y0) = (sight[0].floor(), sight[1].floor());
     let (w, h) = ((sight[2].ceil() - x0).max(1.0), (sight[3].ceil() - y0).max(1.0));
     let area = Area { x: x0 as i32, y: y0 as i32, width: w as u32, height: h as u32 };
-    Some((plane, Some(area)))
+    Some((plane, Some(area), pictures))
 }
 
 fn invert(m: [f32; 6]) -> Option<[f32; 6]> {
@@ -225,16 +239,25 @@ pub(crate) fn texture_id(layer: u64, s: &SharpLayer) -> u64 {
     h.finish() | (1 << 63)
 }
 
-/// `frame` in `plane`: every map carried into it, each vector layer with a sharp picture showing
-/// that, and (in a plane scaled past the canvas) pictures shown pixel for pixel taking the nearest
-/// pixel (as the screen shows the canvas's when zoomed in).
-pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6]) -> Frame<'c> {
+/// Whether a picture placed by `transform` is scaled up past [`NEAREST_ABOVE`].
+fn past_nearest(transform: [f32; 6]) -> bool {
+    let [a, b, c, d, ..] = transform;
+    (a * d - b * c).abs().sqrt() > NEAREST_ABOVE
+}
+
+/// `frame` in `plane`, each picture saying itself whether it takes the nearest pixel (see
+/// `Corners::said_nearest`): every map carried into it; with `pictures`, each vector layer with a
+/// sharp picture showing that; pictures shown pixel for pixel (in a plane scaled past the canvas)
+/// or scaled up past [`NEAREST_ABOVE`] taking the nearest pixel (as the screen shows the canvas's
+/// when zoomed in). Without `pictures` (they don't hold what shows) the vector layers they are for
+/// show their own pictures blended however far they are scaled up: soft for a moment, not blocky.
+pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6], pictures: bool) -> Frame<'c> {
     let back = invert(sharp.plane).unwrap_or(UNMOVED);
     let layers = frame
         .layers
         .iter()
         .map(|item| {
-            item.map(&mut |l: &FrameLayer<'c>| match sharp.for_layer(l) {
+            item.map(&mut |l: &FrameLayer<'c>| match sharp.for_layer(l).filter(|_| pictures) {
                 Some(s) => {
                     let at = [1.0, 0.0, 0.0, 1.0, s.at.0 as f32, s.at.1 as f32];
                     let transform = if plane == sharp.plane { at } else { then(then(at, back), plane) };
@@ -242,16 +265,17 @@ pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6])
                         id: texture_id(l.id, s),
                         pixels: &s.pixels,
                         transform,
-                        nearest: false,
+                        nearest: past_nearest(transform),
                         nested: None,
                         ..*l
                     }
                 }
-                None => FrameLayer {
-                    transform: then(l.transform, plane),
-                    nearest: l.nearest || (plane != UNMOVED && l.transform == UNMOVED),
-                    ..*l
-                },
+                None if !pictures && sharp.vector(l) => FrameLayer { transform: then(l.transform, plane), ..*l },
+                None => {
+                    let transform = then(l.transform, plane);
+                    let shown_as_pixels = plane != UNMOVED && l.transform == UNMOVED;
+                    FrameLayer { transform, nearest: l.nearest || shown_as_pixels || past_nearest(transform), ..*l }
+                }
             })
         })
         .collect();
@@ -259,7 +283,7 @@ pub(crate) fn in_plane<'c>(frame: &Frame<'c>, sharp: &'c Sharp, plane: [f32; 6])
     let k = plane[0];
     let scaled = |v: u32| ((v as f32 * k).ceil() as u32).max(1);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (frame.revision, sharp.generation, plane.map(f32::to_bits)).hash(&mut h);
+    (frame.revision, sharp.generation, plane.map(f32::to_bits), pictures).hash(&mut h);
     Frame {
         canvas: (scaled(frame.canvas.0), scaled(frame.canvas.1)),
         paper: frame.paper,

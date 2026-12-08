@@ -1250,6 +1250,9 @@ fn mode_param(blend: BlendMode, sums: f32) -> [f32; 4] {
 struct Corners<'c> {
     layers: &'c HashMap<u64, [f32; 2]>,
     nested: &'c HashMap<u64, [f32; 2]>,
+    /// Each picture takes the nearest pixel only when it says so (never for being scaled up past
+    /// [`NEAREST_ABOVE`]): a frame carried into a sharp plane, scaled by the view, says it itself.
+    said_nearest: bool,
 }
 
 impl Corners<'_> {
@@ -1291,6 +1294,7 @@ fn plan(
             Layered::One(layer) => {
                 let ((back, back_move), clip) = match exact {
                     Exact::Yes => (exact_back_params(layer.transform, layer.nearest), exact_clip(layer)),
+                    Exact::No if corners.said_nearest => (exact_back_params(layer.transform, layer.nearest), NO_CLIP),
                     Exact::No => (back_params(layer.transform, layer.nearest), NO_CLIP),
                 };
                 let shown = corners.shown(layer);
@@ -1675,6 +1679,9 @@ pub struct Renderer {
     sharp_retired: Vec<LayerTex>,
     /// The most tiles [`Renderer::sync_layer`] sends, while sending sharp pictures.
     tile_allowance: Option<usize>,
+    /// Whether the frame being composited was carried into a sharp plane: each of its pictures
+    /// says itself whether it takes the nearest pixel (see [`Corners::said_nearest`]).
+    in_sharp_plane: bool,
     sampler: wgpu::Sampler,
     /// Bound in place of a picture where none is read (the paper).
     blank: wgpu::TextureView,
@@ -1995,6 +2002,7 @@ impl Renderer {
             sharp_sent: HashMap::new(),
             sharp_retired: Vec::new(),
             tile_allowance: None,
+            in_sharp_plane: false,
             sampler,
             blank,
             canvas: None,
@@ -2120,7 +2128,9 @@ impl Renderer {
     /// be submitted before anything drawn over them.
     /// Vector layers' pictures drawn at the view's scale: while the view is zoomed in past 100 %
     /// and they hold what it shows, a frame with any of their layers (as they were drawn) is
-    /// composited at the screen's scale over the part in sight, those layers showing them.
+    /// composited at the screen's scale over the part in sight, those layers showing them. While
+    /// they don't hold it (a zoom out faster than they are drawn), the frame is still composited
+    /// there, those layers showing their own pictures blended rather than as the canvas's pixels.
     /// New pictures are shown once their textures are all sent, a frame's share at a time (see
     /// [`SHARP_SEND_TILES`]); the last ones show meanwhile.
     pub fn set_sharp(&mut self, sharp: Option<Arc<Sharp>>) {
@@ -2195,11 +2205,14 @@ impl Renderer {
         self.sharp_retired.truncate(kept);
         self.send_sharp(device, queue);
         if let Some(sharp) = self.sharp.clone()
-            && let Some((plane, area)) = sharp::engage(&sharp, frame, view, target_size)
+            && let Some((plane, area, pictures)) = sharp::engage(&sharp, frame, view, target_size)
         {
-            let planed = sharp::in_plane(frame, &sharp, plane);
+            let planed = sharp::in_plane(frame, &sharp, plane, pictures);
             let view = sharp::view_in(view, plane);
-            return self.render_in(device, queue, &planed, target, target_size, view, surround, area);
+            self.in_sharp_plane = true;
+            let done = self.render_in(device, queue, &planed, target, target_size, view, surround, area);
+            self.in_sharp_plane = false;
+            return done;
         }
         self.render_in(device, queue, frame, target, target_size, view, surround, None)
     }
@@ -2303,7 +2316,7 @@ impl Renderer {
             let keep: HashSet<u64> = placements.keys().copied().chain(frame.selection.map(|s| s.id)).collect();
             self.evict(&keep);
             if uploaded || made || self.composed != Some(frame.revision) {
-                let corners = Corners { layers: &corners, nested: &nested_corners };
+                let corners = Corners { layers: &corners, nested: &nested_corners, said_nearest: self.in_sharp_plane };
                 // what lies under the item changing kept as one picture while it fits the budget
                 // (not while symbol frames were composited again: their numbers stay)
                 let most = device.limits().max_texture_dimension_2d;
@@ -2520,7 +2533,7 @@ impl Renderer {
                 params.len() - 1
             });
             let planned = {
-                let corners = Corners { layers: &textures, nested: &corners };
+                let corners = Corners { layers: &textures, nested: &corners, said_nearest: false };
                 plan(&items, 0, area, &mut params, &corners, Exact::Yes)
             };
             write_params(queue, &self.nested_params, first, params.get(first..).unwrap_or_default());
@@ -2998,7 +3011,9 @@ impl Renderer {
             return encoder;
         };
         let corners: HashMap<u64, [f32; 2]> = placements.iter().map(|(id, p)| (*id, p.origin_px())).collect();
-        let (planned, count) = self.prepare(device, queue, frame, area, size, &Corners { layers: &corners, nested });
+        let said_nearest = self.in_sharp_plane;
+        let corners = Corners { layers: &corners, nested, said_nearest };
+        let (planned, count) = self.prepare(device, queue, frame, area, size, &corners);
         let n = planned.len().min(frame.layers.len());
         let paper = paper_signature(frame);
         // the picture of the first items, while they are as it holds them

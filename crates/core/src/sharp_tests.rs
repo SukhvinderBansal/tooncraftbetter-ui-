@@ -308,3 +308,55 @@ fn a_vector_stroke_under_way_past_100_percent_shows_on_every_frame() {
     assert_eq!(without, 0, "frames showing the layer without the line under way");
     assert!(red(&after, 175.0, 100.0) < 128 && red(&after, 40.0, 40.0) < 128, "the line and the square, lifted");
 }
+
+/// How many neighbouring pixels of rows `ys` within `xs` are alike and part way between the paper
+/// and the ink: an edge shown as the canvas's pixels scaled up (blocky) shows such pairs.
+fn alike_pairs(px: &[u8], width: u32, ys: &[u32], xs: std::ops::Range<u32>) -> usize {
+    ys.iter()
+        .map(|y| {
+            let at = |x: u32| px[((y * width + x) * 4) as usize];
+            xs.clone().filter(|&x| (8..=247).contains(&at(x)) && at(x) == at(x + 1)).count()
+        })
+        .sum()
+}
+
+/// A tester saw vector layers turn blocky for a moment on a quick zoom out. Halved at once from
+/// 400 % to 200 %, the first frame (before the pictures for 200 % can be drawn) shows the vector
+/// layer blended at the view's scale, not as the canvas's pixels; then sharp.
+#[test]
+fn a_quick_zoom_out_shows_vector_layers_blended_until_their_pictures_come() {
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (512, 512);
+    let p = vector_project((256, 256), &[([60.5, 60.0, 180.5, 200.0], 0x000000)]);
+    let s = session_at(p, size, 4.0);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let mid = Vec2::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+    s.with(|st| st.editor.gesture(mid, Vec2::ZERO, 0.5, 0.0));
+    frame(&s, &gpu, &mut r, &out, size);
+    let first = read_texture(&gpu, &out, size.0, size.1).unwrap();
+    let times = until_settled(&s, &gpu, &mut r, &out, size);
+    let settled = read_texture(&gpu, &out, size.0, size.1).unwrap();
+    let m = s.view_map();
+    assert!((m[0] - 2.0).abs() < 1e-3 && m[1] == 0.0, "the view at 200 %: {m:?}");
+    // the left edge, canvas x 60.5, on rows of canvas y 80 to 180
+    let x = (m[0] * 60.5 + m[4]) as u32;
+    let rows: Vec<u32> = (80..=180).step_by(10).map(|y| (m[3] * y as f32 + m[5]) as u32).collect();
+    let xs = x - 10..x + 10;
+    let (f, a) = (alike_pairs(&first, size.0, &rows, xs.clone()), alike_pairs(&settled, size.0, &rows, xs.clone()));
+    let ramps = |px: &[u8]| rows.iter().map(|&y| ramp(px, size.0, y, xs.clone())).max().unwrap_or(0);
+    eprintln!(
+        "halved to 200 %: the first frame {f} pairs of edge pixels alike over {} rows (ramp {} px at most); settled          over {} frames, {a} pairs (ramp {} px)",
+        rows.len(),
+        ramps(&first),
+        times.len(),
+        ramps(&settled)
+    );
+    assert!(f == 0, "the first frame shows the canvas's pixels: {f} pairs alike");
+    assert!(a == 0 && ramps(&settled) <= 2, "settled sharp");
+    let ink = |px: &[u8], y: u32| xs.clone().find(|x| px[((y * size.0 + x) * 4) as usize] < 128).unwrap();
+    for &y in &rows {
+        assert!(ink(&first, y).abs_diff(ink(&settled, y)) <= 1, "row {y}: the edge where it was");
+    }
+}

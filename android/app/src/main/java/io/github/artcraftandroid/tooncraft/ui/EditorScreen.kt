@@ -774,8 +774,10 @@ fun EditorScreen(vm: CanvasViewModel) {
         }
         val settingsTab = vm.settingsTab
         if (settingsTab != null) SettingsSheet(s, vm, w, h, settingsTab, vm.settingsToFill) { vm.settingsTab = null }
-        // the Library sheet over the editor while it is open
-        if (vm.clipLibrary) ClipLibrarySheet(s, vm, w, h) { vm.closeLibrary() }
+        // the Library sheet over the editor while it is open (its pickers kept while it isn't: files picked as
+        // the screen was made again come in all the same)
+        val libraryPicker = rememberSystemLibraryPicker { files -> takeLibraryFiles(s, vm, files) }
+        if (vm.clipLibrary) ClipLibrarySheet(s, vm, w, h, libraryPicker) { vm.closeLibrary() }
         // the brush editor over everything while it is open
         val brushEditor = remember(version) { s.brushEditor() }
         if (brushEditor != null) BrushEditorScreen(s, vm, brushEditor, w, h)

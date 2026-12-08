@@ -182,15 +182,41 @@ internal fun readPicked(context: Context, uris: List<Uri>): Pair<List<ImportFile
     return files to failed
 }
 
-/** The system's pickers: the photo picker (pictures and movies, several) and the document picker (anything, several). */
+/**
+ * Where files picked go: to the call that launched the picker, or to [orphan] when it is gone (the screen
+ * was made again while the picker was up: turned, or the app ended behind the picker and started again).
+ */
+class PickedFor(private val orphan: () -> (List<ImportPath>) -> Unit) {
+    private var waiting: ((List<ImportPath>) -> Unit)? = null
+
+    /** The picker is up for [done]. */
+    fun launched(done: (List<ImportPath>) -> Unit) {
+        waiting = done
+    }
+
+    /** Who takes the files picked now (once). */
+    fun take(): (List<ImportPath>) -> Unit = (waiting ?: orphan()).also { waiting = null }
+}
+
+/** The files the Library's pickers picked taken in under the progress sheet ([ImportLayer] tells what couldn't be). */
+fun takeLibraryFiles(s: Session, vm: CanvasViewModel, files: List<ImportPath>) {
+    if (files.isNotEmpty()) s.startImport(ImportFor.LIBRARY, files)
+    Handler(Looper.getMainLooper()).post { vm.changed() }
+}
+
+/**
+ * The system's pickers: the photo picker (pictures and movies, several) and the document picker (anything,
+ * several). Kept by the editor whether the Library is open or not, so that files picked while the screen was
+ * made again still come in: to [orphan] then (the Library's own import).
+ */
 @Composable
-private fun rememberSystemLibraryPicker(): LibraryPicker {
+fun rememberSystemLibraryPicker(orphan: (List<ImportPath>) -> Unit): LibraryPicker {
     val context = LocalContext.current.applicationContext
-    val pending = remember { arrayOfNulls<(List<ImportPath>) -> Unit>(1) }
+    val lost by rememberUpdatedState(orphan)
+    val pending = remember { PickedFor { lost } }
     val deliver = { uris: List<Uri> ->
-        val done = pending[0]
-        pending[0] = null
-        if (done != null && uris.isNotEmpty()) {
+        val done = pending.take()
+        if (uris.isNotEmpty()) {
             Thread { done(copyPicked(context, uris)) }.start()
         }
     }
@@ -198,7 +224,7 @@ private fun rememberSystemLibraryPicker(): LibraryPicker {
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { deliver(it) }
     return remember(photos, files) {
         LibraryPicker { isPhotos, done ->
-            pending[0] = done
+            pending.launched(done)
             if (isPhotos) {
                 photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             } else {
@@ -216,7 +242,7 @@ private fun rememberSystemLibraryPicker(): LibraryPicker {
  * core's (`editor::clip_library`, `clips_api`, the projects screen's `projects`).
  */
 @Composable
-fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClose: () -> Unit) {
+fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, system: LibraryPicker, onClose: () -> Unit) {
     val k = Look.projects
     val z = Projects.sizes
     val lz = remember { librarySizes() }
@@ -237,16 +263,10 @@ fun ClipLibrarySheet(s: Session, vm: CanvasViewModel, w: Float, h: Float, onClos
     // a drag of cells: where the pointer is (in units on the screen) and what is under it
     var dragAt by remember { mutableStateOf<Offset?>(null) }
     var dragTarget by remember { mutableStateOf<LibraryDropTarget>(LibraryDropTarget.Outside) }
-    val system = rememberSystemLibraryPicker()
     val picker = LocalLibraryPicker.current ?: system
     val main = remember { Handler(Looper.getMainLooper()) }
     // the files picked taken in under the progress sheet (ImportLayer tells what couldn't be)
-    val startImport = { photos: Boolean ->
-        picker.launch(photos) { files ->
-            if (files.isNotEmpty()) s.startImport(ImportFor.LIBRARY, files)
-            main.post { vm.changed() }
-        }
-    }
+    val startImport = { photos: Boolean -> picker.launch(photos) { files -> takeLibraryFiles(s, vm, files) } }
     BackHandler {
         s.noteBack("Back")
         when {

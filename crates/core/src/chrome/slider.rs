@@ -231,10 +231,75 @@ pub fn bar_slider_lift(grip: SliderGrip, now: f64, pen: bool) -> BarSliderLift {
     BarSliderLift { value: if tap { grip.before } else { value }, tap }
 }
 
+/// What a settings card slider's value counts in, for a number typed into the field its value is
+/// written in (a tap on the value opens it, as on every card slider).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ValueUnit {
+    /// A plain number (whole numbers, turns a second, a count of frames).
+    Plain,
+    /// Pixels, written with "px".
+    Pixels,
+    /// A share of one written as a percentage: 50 typed is a half.
+    Percent,
+    /// An angle kept in radians and written in degrees: 90 typed is a quarter turn.
+    Degrees,
+    /// Decibels, written with "dB".
+    Decibels,
+}
+
+/// Where a number typed into a card slider's value field puts the slider (0 … 1 along it, from
+/// `min` to `max`): the number in `text` (spaces round it and the unit written after it left out,
+/// a comma read as the decimal point) counted in `unit`, held within the slider's range. None when
+/// the text holds no finite number: the value then stays as it was.
+#[uniffi::export]
+pub fn slider_typed(unit: ValueUnit, min: f32, max: f32, text: String) -> Option<f32> {
+    let number = text.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace() || c == '%' || c == '°');
+    let v: f32 = number.trim_end().replace(',', ".").parse().ok()?;
+    let v = match unit {
+        ValueUnit::Percent => v / 100.0,
+        ValueUnit::Degrees => v.to_radians(),
+        ValueUnit::Plain | ValueUnit::Pixels | ValueUnit::Decibels => v,
+    };
+    if !v.is_finite() {
+        return None;
+    }
+    let (lo, hi) = (min.min(max), min.max(max));
+    let span = hi - lo;
+    if span.is_finite() && span > 0.0 { Some(((v.clamp(lo, hi) - lo) / span).clamp(0.0, 1.0)) } else { Some(0.0) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chrome::cards::{slider_knob_x, slider_value_at};
+
+    #[test]
+    fn a_typed_value_is_read_in_its_units_and_held_within_the_range() {
+        let near = |got: Option<f32>, want: f32| got.is_some_and(|t| (t - want).abs() < 1e-5);
+        // percentages are shares of one, with or without their sign and spaces
+        assert!(near(slider_typed(ValueUnit::Percent, 0.0, 1.0, "50%".into()), 0.5));
+        assert!(near(slider_typed(ValueUnit::Percent, 0.0, 1.0, " 37 % ".into()), 0.37));
+        assert!(near(slider_typed(ValueUnit::Percent, 0.0, 2.5, "250".into()), 1.0));
+        // pixels, a comma as the decimal point, out of range held at the ends
+        assert!(near(slider_typed(ValueUnit::Pixels, 0.0, 256.0, "20px".into()), 20.0 / 256.0));
+        assert!(near(slider_typed(ValueUnit::Pixels, 0.0, 256.0, "12,5".into()), 12.5 / 256.0));
+        assert!(near(slider_typed(ValueUnit::Pixels, 0.0, 256.0, "400".into()), 1.0));
+        assert!(near(slider_typed(ValueUnit::Pixels, -64.0, 64.0, "-100 px".into()), 0.0));
+        assert!(near(slider_typed(ValueUnit::Plain, 0.0, 10.0, "1e9".into()), 1.0));
+        // degrees into radians
+        let pi = std::f32::consts::PI;
+        assert!(near(slider_typed(ValueUnit::Degrees, -pi, pi, "45°".into()), 0.625));
+        assert!(near(slider_typed(ValueUnit::Degrees, -pi, pi, "-90".into()), 0.25));
+        // decibels and plain numbers (a unit left in the field is left out)
+        assert!(near(slider_typed(ValueUnit::Decibels, -60.0, 0.0, "-12 dB".into()), 0.8));
+        assert!(near(slider_typed(ValueUnit::Plain, 0.0, 4.0, "1.5 turns per second".into()), 0.375));
+        // no number: nothing changes
+        for text in ["", "  ", "abc", "Muted", "nan", "inf", "-", "%", "1.2.3"] {
+            assert_eq!(slider_typed(ValueUnit::Plain, 0.0, 1.0, text.into()), None, "{text:?}");
+        }
+        // a slider without a range sits at its start
+        assert_eq!(slider_typed(ValueUnit::Plain, 3.0, 3.0, "7".into()), Some(0.0));
+    }
 
     const W: f32 = 270.0;
 

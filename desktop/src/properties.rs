@@ -154,7 +154,7 @@ pub(crate) fn slider_row(
     ui: &mut Ui,
     r: Rect,
     label: &str,
-    text: &str,
+    written: Written,
     (t, from): (f32, f32),
     id: egui::Id,
 ) -> Option<f32> {
@@ -163,13 +163,7 @@ pub(crate) fn slider_row(
     };
     let p = ui.painter().clone();
     row_label(&p, r, k::SLIDER_LABEL_MIDDLE, label);
-    p.text(
-        pos2(r.right() - k::ROW_PAD, r.top() + k::SLIDER_VALUE_MIDDLE),
-        Align2::RIGHT_CENTER,
-        text,
-        FontId::proportional(k::SLIDER_VALUE),
-        c(theme().card_title),
-    );
+    let typed = value_field(ui, r, &written, id);
     let middle = r.top() + k::SLIDER_TRACK_MIDDLE;
     let half = k::SLIDER_TRACK / 2.0;
     let track =
@@ -242,6 +236,7 @@ pub(crate) fn slider_row(
             }
         }
     }
+    let out = out.or(typed);
     let shown_t = out.unwrap_or(t);
     let knob = match held.as_ref().filter(|_| down) {
         Some(h) => slider_knob_size(true, h.since, now),
@@ -279,10 +274,66 @@ pub(crate) fn slider_row(
     out
 }
 
+/// A slider row's value as written (`text`), and what a number typed into it counts in over the
+/// slider's range (`min` … `max`).
+pub(crate) struct Written<'a> {
+    pub text: &'a str,
+    pub unit: tooncraft_core::chrome::slider::ValueUnit,
+    pub min: f32,
+    pub max: f32,
+}
+
+/// The value field's width: it reaches this far in from the row's right padding.
+const VALUE_FIELD_WIDTH: f32 = 132.0;
+
+/// A slider row's value, written at its right over the track; a tap on it types into it in place
+/// (Enter or a press elsewhere keeps the number, Escape leaves it). Returns where a kept number
+/// puts the slider (0..1; the core reads it in the row's units).
+fn value_field(ui: &mut Ui, r: Rect, written: &Written, id: egui::Id) -> Option<f32> {
+    let middle = r.top() + k::SLIDER_VALUE_MIDDLE;
+    let right = r.right() - k::ROW_PAD;
+    let field = Rect::from_min_max(pos2(right - VALUE_FIELD_WIDTH, middle - 10.0), pos2(right, middle + 10.0));
+    let key = id.with("typing");
+    let Some(mut typing) = ui.ctx().memory_mut(|m| m.data.get_temp::<String>(key)) else {
+        ui.painter().text(
+            pos2(right, middle),
+            Align2::RIGHT_CENTER,
+            written.text,
+            FontId::proportional(k::SLIDER_VALUE),
+            c(theme().card_title),
+        );
+        if ui.interact(field, id.with("value"), Sense::click()).clicked() {
+            ui.ctx().memory_mut(|m| m.data.insert_temp(key, written.text.to_owned()));
+        }
+        return None;
+    };
+    let edit = ui.put(
+        field,
+        egui::TextEdit::singleline(&mut typing)
+            .font(FontId::proportional(k::SLIDER_VALUE))
+            .text_color(c(theme().card_title))
+            .align(egui::Align2::RIGHT_CENTER)
+            .frame(egui::Frame::NONE),
+    );
+    match crate::ui::typing(ui, &edit) {
+        crate::ui::Typed::Going => {
+            ui.ctx().memory_mut(|m| m.data.insert_temp(key, typing));
+            None
+        }
+        done => {
+            ui.ctx().memory_mut(|m| m.data.remove::<String>(key));
+            let kept = done == crate::ui::Typed::Kept;
+            kept.then(|| tooncraft_core::chrome::slider::slider_typed(written.unit, written.min, written.max, typing))
+                .flatten()
+        }
+    }
+}
+
 /// The opacity row: its label and percentage, and a slider under them. Returns a new value.
 fn opacity_row(ui: &mut Ui, r: Rect, value: f32, id: &str) -> Option<f32> {
     let text = format!("{}%", (value * 100.0).round());
-    slider_row(ui, r, "Opacity", &text, (value.clamp(0.0, 1.0), 0.0), ui.scope_id().with(id))
+    let written = Written { text: &text, unit: tooncraft_core::chrome::slider::ValueUnit::Percent, min: 0.0, max: 1.0 };
+    slider_row(ui, r, "Opacity", written, (value.clamp(0.0, 1.0), 0.0), ui.scope_id().with(id))
 }
 
 /// A row with a label and a value with a chevron (a list it would open).
@@ -342,7 +393,10 @@ fn toggle_row(ui: &mut Ui, r: Rect, label: &str, on: bool, id: &str) -> bool {
 fn number_row(ui: &mut Ui, r: Rect, label: &str, (value, min, max): (u32, u32, u32), id: &str) -> Option<u32> {
     let span = max.saturating_sub(min).max(1) as f32;
     let t = (value.max(min).min(max.max(min)) - min) as f32 / span;
-    let out = slider_row(ui, r, label, &value.to_string(), (t, 0.0), ui.scope_id().with(id))?;
+    let text = value.to_string();
+    let unit = tooncraft_core::chrome::slider::ValueUnit::Plain;
+    let written = Written { text: &text, unit, min: min as f32, max: max.max(min) as f32 };
+    let out = slider_row(ui, r, label, written, (t, 0.0), ui.scope_id().with(id))?;
     Some(min + (out * span).round() as u32).filter(|n| *n != value)
 }
 

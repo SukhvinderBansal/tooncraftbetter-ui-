@@ -356,7 +356,7 @@ internal fun SettingRow(
             val span = (k.max - k.min).coerceAtLeast(1e-6f)
             val at = ((k.value - k.min) / span).coerceIn(0f, 1f)
             val from = if (k.bipolar) ((0f - k.min) / span).coerceIn(0f, 1f) else 0f
-            SliderRow(x, y, w, spec.label, k.text, at, from) {
+            SliderRow(x, y, w, spec.label, k.text, at, from, k.unit, k.min, k.max) {
                 s.setEffectNumber(row, id, spec.control, k.min + it * (k.max - k.min))
                 vm.changed()
             }

@@ -236,7 +236,10 @@ pub fn card(ui: &mut Ui, session: &Session, left: f32, top: f32, w: f32) -> Opti
     let volume = Rect::from_min_size(pos2(r.left(), r.top() + k::CARD_HEADER), vec2(w, k::SLIDER_ROW));
     let at = ((card.volume - card.volume_min) / span, 0.0);
     let id = ui.scope_id().with("sound volume");
-    if let Some(v) = crate::properties::slider_row(ui, volume, "Volume", &card.volume_label, at, id) {
+    let unit = tooncraft_core::chrome::slider::ValueUnit::Decibels;
+    let written =
+        crate::properties::Written { text: &card.volume_label, unit, min: card.volume_min, max: card.volume_max };
+    if let Some(v) = crate::properties::slider_row(ui, volume, "Volume", written, at, id) {
         session.set_sound_volume(card.volume_min + v * span);
     }
     let offset = Rect::from_min_size(pos2(r.left(), volume.bottom()), vec2(w, k::SLIDER_ROW));
@@ -246,7 +249,12 @@ pub fn card(ui: &mut Ui, session: &Session, left: f32, top: f32, w: f32) -> Opti
         ui,
         offset,
         "Offset",
-        &card.offset.to_string(),
+        crate::properties::Written {
+            text: &card.offset.to_string(),
+            unit: tooncraft_core::chrome::slider::ValueUnit::Plain,
+            min: 0.0,
+            max: most,
+        },
         (card.offset as f32 / most, 0.0),
         id,
     ) {

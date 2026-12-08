@@ -359,6 +359,7 @@ impl Editor {
                         max: 1.0,
                         text: format!("{}%", (intensity * 100.0).round()),
                         bipolar: false,
+                        unit: crate::chrome::slider::ValueUnit::Percent,
                     },
                     63.0,
                 ),

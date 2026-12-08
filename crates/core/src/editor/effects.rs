@@ -220,6 +220,8 @@ pub enum EffectRowKind {
         max: f32,
         text: String,
         bipolar: bool,
+        /// What a number typed into the value's field counts in.
+        unit: crate::chrome::slider::ValueUnit,
     },
     Toggle {
         on: bool,
@@ -317,8 +319,19 @@ pub(super) fn text(v: f32, f: Format) -> String {
     }
 }
 
+/// What a number typed into a slider written as `f` counts in.
+fn unit(f: Format) -> crate::chrome::slider::ValueUnit {
+    use crate::chrome::slider::ValueUnit as U;
+    match f {
+        Format::Px(_) => U::Pixels,
+        Format::Percent(_) => U::Percent,
+        Format::Angle => U::Degrees,
+        Format::Turns | Format::Whole | Format::Plain(_) | Format::Fixed(_) => U::Plain,
+    }
+}
+
 pub(super) fn slider(control: EffectControl, label: &str, v: f32, (min, max): (f32, f32), f: Format) -> EffectRow {
-    let kind = EffectRowKind::Slider { value: v, min, max, text: text(v, f), bipolar: min < 0.0 };
+    let kind = EffectRowKind::Slider { value: v, min, max, text: text(v, f), bipolar: min < 0.0, unit: unit(f) };
     EffectRow { control, label: label.to_owned(), kind, height: crate::chrome::cards::SLIDER_ROW }
 }
 
@@ -1491,6 +1504,17 @@ mod tests {
         // a slider's moves are one step, kept in range
         assert!(e.set_effect_number(false, id, EffectControl::Radius, 30.0));
         assert!(e.set_effect_number(false, id, EffectControl::Radius, 400.0));
+        // a number typed into the radius's field: pixels, kept in range like a slider's move
+        let EffectRowKind::Slider { min, max, unit, .. } = e.effect_card(false).unwrap().rows[0].kind.clone() else {
+            panic!("the radius is a slider")
+        };
+        assert_eq!(unit, crate::chrome::slider::ValueUnit::Pixels);
+        let t = crate::chrome::slider::slider_typed(unit, min, max, " 37 px".into()).unwrap();
+        assert!((min + t * (max - min) - 37.0).abs() < 1e-3);
+        let EffectRowKind::Slider { unit, .. } = e.effect_card(false).unwrap().rows[2].kind.clone() else {
+            panic!("the offset is a slider")
+        };
+        assert_eq!(unit, crate::chrome::slider::ValueUnit::Pixels);
         assert!(
             matches!(&e.effect_card(false).unwrap().rows[0].kind, EffectRowKind::Slider { value, .. } if *value == 256.0)
         );

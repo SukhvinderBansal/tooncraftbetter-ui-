@@ -324,11 +324,12 @@ pub(crate) fn setting_row(
     let middle = r.top() + k::ROW_MIDDLE;
     let key = ui.scope_id().with(("effect setting", id, format!("{:?}", spec.control)));
     match &spec.kind {
-        EffectRowKind::Slider { value, min, max, text, bipolar } => {
+        EffectRowKind::Slider { value, min, max, text, bipolar, unit } => {
             let span = (max - min).max(1e-6);
             let t = ((value - min) / span).clamp(0.0, 1.0);
             let from = if *bipolar { ((0.0 - min) / span).clamp(0.0, 1.0) } else { 0.0 };
-            if let Some(t) = crate::properties::slider_row(ui, r, &spec.label, text, (t, from), key) {
+            let written = crate::properties::Written { text, unit: *unit, min: *min, max: *max };
+            if let Some(t) = crate::properties::slider_row(ui, r, &spec.label, written, (t, from), key) {
                 session.set_effect_number(row, id, spec.control, min + t * span);
             }
         }

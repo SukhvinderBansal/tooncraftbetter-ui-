@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +49,22 @@ import io.github.artcraftandroid.tooncraft.core.sliderDrag
 import io.github.artcraftandroid.tooncraft.core.sliderPress
 import io.github.artcraftandroid.tooncraft.core.sliderValueAt
 import io.github.artcraftandroid.tooncraft.core.sliderValueHeld
+import io.github.artcraftandroid.tooncraft.core.ValueUnit
+import io.github.artcraftandroid.tooncraft.core.sliderTyped
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 
 /** The Properties panel's cards' sizes, the core's. */
 val cardMetrics: CardSizes by lazy { cardSizes() }
@@ -85,15 +102,76 @@ private fun RightText(right: Float, middle: Float, width: Float, text: String, s
     }
 }
 
+/** How far in from the row's right padding a slider's value field reaches. */
+private const val VALUE_FIELD = 132f
+
+/**
+ * A slider's value [text] ending at [right] round [middle]; a tap on it opens the keyboard on it,
+ * all of it chosen, and the number typed goes to [onTyped] when Done is pressed or the field loses
+ * the keyboard.
+ */
+@Composable
+private fun ValueField(right: Float, middle: Float, text: String, size: Float, colour: Color, onTyped: (String) -> Unit) {
+    var typing by remember { mutableStateOf(false) }
+    At(right - VALUE_FIELD, middle - LINE / 2f, VALUE_FIELD, LINE) {
+        if (!typing) {
+            Box(
+                Modifier.fillMaxSize().clickable(interactionSource = null, indication = null) { typing = true },
+                contentAlignment = Alignment.CenterEnd,
+            ) { Label(text, size, colour) }
+            return@At
+        }
+        val focus = remember { FocusRequester() }
+        val focusManager = LocalFocusManager.current
+        var field by remember { mutableStateOf(TextFieldValue(text, TextRange(0, text.length))) }
+        var had by remember { mutableStateOf(false) }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+            BasicTextField(
+                field,
+                { field = it },
+                Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged {
+                    if (it.isFocused) {
+                        had = true
+                    } else if (had) {
+                        had = false
+                        typing = false
+                        onTyped(field.text)
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(color = colour, fontSize = units(size), fontFamily = Look.family, textAlign = TextAlign.End),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                cursorBrush = SolidColor(colour),
+            )
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+    }
+}
+
 /**
  * A slider row of a card at [x], [y], [w] wide: [label] and the value's [text] over the track, the
  * knob at [value] (0..1), the track filled from [from] (0..1) to it; a touch or drag gives [onValue]
  * where it set it. A press on the knob takes it at once; one elsewhere goes as the core's
  * `sliderDrag` says: across moves the knob (jumping to the finger), up or down scrolls the window
- * round it (when it has more than it shows), a tap sets it there.
+ * round it (when it has more than it shows), a tap sets it there. With a [unit], a tap on the value
+ * types into it: the number kept (Done or the keyboard let go) is read by the core in [unit] over
+ * [min] … [max] and given to [onValue] as where it puts the slider.
  */
 @Composable
-fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: Float, from: Float = 0f, onValue: (Float) -> Unit) {
+fun SliderRow(
+    x: Float,
+    y: Float,
+    w: Float,
+    label: String,
+    text: String,
+    value: Float,
+    from: Float = 0f,
+    unit: ValueUnit? = null,
+    min: Float = 0f,
+    max: Float = 1f,
+    onValue: (Float) -> Unit,
+) {
     val t = Look.theme
     val k = cardMetrics
     val change by rememberUpdatedState(onValue)
@@ -111,7 +189,13 @@ fun SliderRow(x: Float, y: Float, w: Float, label: String, text: String, value: 
         }
     }
     RowLabel(x, y, w, k.sliderLabelMiddle, label)
-    RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
+    if (unit == null) {
+        RightText(x + w - k.pad, y + k.sliderValueMiddle, w * 0.4f, text, k.sliderValue, rgb(t.cardTitle))
+    } else {
+        ValueField(x + w - k.pad, y + k.sliderValueMiddle, text, k.sliderValue, rgb(t.cardTitle)) { typed ->
+            sliderTyped(unit, min, max, typed)?.let { change(it) }
+        }
+    }
     // the touch area: the card's width and 24 round the track's middle (grown with the knob's reach
     // on a screen where small targets grow, within the row)
     val growth by rememberUpdatedState(LocalTouchGrowth.current)

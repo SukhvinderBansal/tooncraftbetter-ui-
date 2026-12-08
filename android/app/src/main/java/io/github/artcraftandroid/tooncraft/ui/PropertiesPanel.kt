@@ -68,6 +68,7 @@ import io.github.artcraftandroid.tooncraft.core.cardHeight
 import io.github.artcraftandroid.tooncraft.core.fontImportTypes
 import io.github.artcraftandroid.tooncraft.core.typefaceLabel
 import io.github.artcraftandroid.tooncraft.core.typefaceLooks
+import io.github.artcraftandroid.tooncraft.core.ValueUnit
 import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,7 +76,7 @@ import kotlinx.coroutines.withContext
 /** The opacity row of a card at [x], [y], [w] wide: its caption and percentage over a slider. */
 @Composable
 private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Float) -> Unit) {
-    SliderRow(x, y, w, "Opacity", "${kotlin.math.round(value * 100f).toInt()}%", value.coerceIn(0f, 1f), onValue = onValue)
+    SliderRow(x, y, w, "Opacity", "${kotlin.math.round(value * 100f).toInt()}%", value.coerceIn(0f, 1f), unit = ValueUnit.PERCENT, onValue = onValue)
 }
 
 /** A slider of whole numbers from [min] to [max], its caption and value over it, as the opacity row. */
@@ -83,7 +84,9 @@ private fun OpacityRow(x: Float, y: Float, w: Float, value: Float, onValue: (Flo
 private fun NumberRow(x: Float, y: Float, w: Float, label: String, value: UInt, min: UInt, max: UInt, onValue: (UInt) -> Unit) {
     val span = (max - min).toFloat().coerceAtLeast(1f)
     val at = (value.coerceIn(min, max) - min).toFloat() / span
-    SliderRow(x, y, w, label, "$value", at) { onValue(min + kotlin.math.round(it * span).toUInt()) }
+    SliderRow(x, y, w, label, "$value", at, unit = ValueUnit.PLAIN, min = min.toFloat(), max = maxOf(min, max).toFloat()) {
+        onValue(min + kotlin.math.round(it * span).toUInt())
+    }
 }
 
 /**
@@ -263,12 +266,14 @@ fun PropertiesPanel(
             CardBack(left + 7f, cardsTop, cw, audioH, "Audio")
             far = maxOf(far, cardsTop + audioH)
             val span = sound.volumeMax - sound.volumeMin
-            SliderRow(left + 7f, cardsTop + k.header, cw, "Volume", sound.volumeLabel, (sound.volume - sound.volumeMin) / span) {
+            val volumeAt = (sound.volume - sound.volumeMin) / span
+            SliderRow(left + 7f, cardsTop + k.header, cw, "Volume", sound.volumeLabel, volumeAt, 0f, ValueUnit.DECIBELS, sound.volumeMin, sound.volumeMax) {
                 s.setSoundVolume(sound.volumeMin + it * span)
                 vm.changed()
             }
             val most = sound.offsetMax.toFloat().coerceAtLeast(1f)
-            SliderRow(left + 7f, cardsTop + k.header + k.sliderRow, cw, "Offset", sound.offset.toString(), sound.offset.toFloat() / most) {
+            val offsetTop = cardsTop + k.header + k.sliderRow
+            SliderRow(left + 7f, offsetTop, cw, "Offset", sound.offset.toString(), sound.offset.toFloat() / most, 0f, ValueUnit.PLAIN, 0f, most) {
                 s.setSoundOffset(it * most)
                 vm.changed()
             }

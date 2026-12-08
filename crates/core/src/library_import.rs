@@ -41,6 +41,8 @@ pub const BRUSH_ENDINGS: [&str; 12] =
 pub const PALETTE_ENDINGS: [&str; 2] = ["palette", "json"];
 /// The app's own project files (taken into the open project whole).
 pub const PROJECT_ENDING: &str = "tsproj";
+/// The ending a project file often comes with after a download or a share renamed it.
+pub const PROJECT_RENAMED_ENDING: &str = "zip";
 /// Why a project file wasn't taken in.
 pub const UNREADABLE_PROJECT: &str = "it couldn't be read as a project";
 
@@ -74,6 +76,8 @@ pub fn library_import_endings(photos: bool) -> Vec<String> {
         endings.extend(PALETTE_ENDINGS);
         endings.extend(crate::psd_import::PSD_ENDINGS);
         endings.push(PROJECT_ENDING);
+        // a project file a download or a share renamed (its contents tell it)
+        endings.push(PROJECT_RENAMED_ENDING);
     }
     endings.into_iter().map(str::to_owned).collect()
 }

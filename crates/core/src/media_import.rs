@@ -29,7 +29,7 @@ use tooncraft_engine::audio::{self, Pcm, SoundType};
 
 use crate::Session;
 use crate::editor::video::{MovieFacts, VideoRefusal, stem};
-use crate::library_import::{BRUSH_ENDINGS, ImportReport, PALETTE_ENDINGS, Picture, decode_picture};
+use crate::library_import::{BRUSH_ENDINGS, ImportReport, PALETTE_ENDINGS, PICTURE_ENDINGS, Picture, decode_picture};
 use crate::settings::Pref;
 use crate::video::VideoDecoder;
 
@@ -261,7 +261,13 @@ fn take(
             Taken::Palette(bytes)
         });
     }
-    if target == ImportFor::Library && end == crate::library_import::PROJECT_ENDING {
+    // a project file by its ending, or by what it holds when its name lost the ending on its way
+    // here (a download or a share names it "….zip", or gives it no ending at all)
+    let project_held = || {
+        !PICTURE_ENDINGS.contains(&end.as_str())
+            && tooncraft_engine::projfile::peek_path(std::path::Path::new(&f.path)).is_ok()
+    };
+    if target == ImportFor::Library && (end == crate::library_import::PROJECT_ENDING || project_held()) {
         nested(IMPORTING_PROJECT);
         // read here, away from the interface's thread, which then only takes it in: a piece at a
         // time within the memory free, as opening one is (an asset pack can take more than the

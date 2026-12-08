@@ -356,6 +356,38 @@ fn a_project_file_comes_into_the_open_project_whole_and_the_library_stays_open()
 }
 
 #[test]
+fn a_project_file_renamed_on_its_way_comes_in_by_what_it_holds() {
+    // a download or a share hands a project file over as "….zip" or with no ending at all: the
+    // Library's Import takes it as a project all the same (GitHub #30)
+    let s = session(Arc::new(Fake::default()));
+    let dir = folder("renamed");
+    let (w, h, fps) = s.edit(|e| (e.project.width, e.project.height, e.project.scenes[0].fps));
+    let mut src = tooncraft_engine::project::Project::new("Theirs", w, h, fps);
+    src.new_clip("Run Cycle", (w, h), fps);
+    let bytes = tooncraft_engine::projfile::write(&src, &Default::default(), 0).unwrap();
+    for name in ["Theirs.tsproj.zip", "Theirs.zip", "Theirs", "Theirs.data"] {
+        let symbols = s.edit(|e| e.project.symbols.len());
+        assert!(s.start_import(ImportFor::Library, vec![file(&dir, name, &bytes)]));
+        let report = done(&s);
+        assert!(report.failed.is_empty(), "{name}: {:?}", report.failed);
+        assert_eq!(report.clips, 2, "{name}");
+        s.edit(|e| {
+            assert_eq!(e.project.symbols.len(), symbols + 1, "{name}");
+            assert_eq!(e.project.symbols.last().unwrap().clip.name, "Run Cycle", "{name}");
+        });
+    }
+    // a zip that holds no project is still told, as a file the Library doesn't read
+    let mut other = tooncraft_engine::projfile::ZipWriter::new(0);
+    other.file("notes.txt", b"hello");
+    assert!(s.start_import(ImportFor::Library, vec![file(&dir, "Notes.zip", &other.finish())]));
+    let report = done(&s);
+    assert_eq!((report.clips, report.failed.len()), (0, 1), "{:?}", report.failed);
+    // the desktop's file dialog and drops offer such files
+    assert!(crate::library_import::library_import_endings(false).contains(&"zip".to_owned()));
+    assert!(!crate::library_import::library_import_endings(true).contains(&"zip".to_owned()));
+}
+
+#[test]
 fn svg_files_from_the_library_and_add_layer_image_go_into_the_open_clips_drawing() {
     let s = session(Arc::new(Fake::default()));
     s.open_clip_library();

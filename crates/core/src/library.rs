@@ -227,12 +227,12 @@ pub enum ProjectImport {
 
 /// The file endings the projects screen's Import takes (and files other apps open with the app or
 /// share to it): projects, brushes and brush collections (ours, and other painting apps' brush
-/// files), palettes, fonts and PSDs.
+/// files), palettes, fonts and PSDs, and projects a download or a share renamed "….zip".
 #[uniffi::export]
 pub fn projects_import_endings() -> Vec<String> {
     std::iter::once(projfile::EXTENSION)
         .chain(crate::library_import::BRUSH_ENDINGS)
-        .chain(["palette", "otf", "ttf", "ttc", "psd", "psb"])
+        .chain(["palette", "otf", "ttf", "ttc", "psd", "psb", crate::library_import::PROJECT_RENAMED_ENDING])
         .map(str::to_owned)
         .collect()
 }
@@ -2687,7 +2687,8 @@ mod tests {
                 "ttf",
                 "ttc",
                 "psd",
-                "psb"
+                "psb",
+                "zip"
             ]
         );
         // damaged settings read as the defaults

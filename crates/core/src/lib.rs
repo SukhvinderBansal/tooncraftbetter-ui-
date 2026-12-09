@@ -1291,6 +1291,9 @@ pub(crate) struct State {
     /// saved there (to save only what changed).
     file: Option<std::path::PathBuf>,
     saved: Option<(Project, EditState)>,
+    /// Settings Info's Storage Usage and Cache Usage as last measured on the disk (with the
+    /// session let go of: see [`Session::settings_measure`]).
+    pub(crate) info_sizes: Option<settings_api::InfoSizes>,
     /// The folder the brush library is kept in.
     pub(crate) brush_dir: Option<std::path::PathBuf>,
     /// The folder imported fonts are kept in.
@@ -2307,6 +2310,7 @@ impl Session {
             opens: 0,
             file: None,
             saved: None,
+            info_sizes: None,
             brush_dir: None,
             font_dir: None,
             picker: colour_api::Picker::default(),

@@ -65,6 +65,8 @@ pub struct SettingsUi {
     /// The tab shown (None until the sheet opens), and where to scroll to when it does.
     tab: Option<SettingsTab>,
     to_fill: bool,
+    /// Info's sizes were measured since the sheet or the tab opened (once each).
+    measured: bool,
     /// The list a choice row pushed, or the pressure curve page.
     picker: Option<SettingsControl>,
     curve: bool,
@@ -375,6 +377,10 @@ fn draw_sheet(ui: &mut Ui, session: &Session, st: &mut SettingsUi, screen: Rect,
     if let Some(control) = st.picker {
         picker(ui, session, st, &pc, content, control, free);
         return true;
+    }
+    // Info's sizes measured on the disk once as the tab shows (the page itself never reads it)
+    if tab == SettingsTab::Info && !std::mem::replace(&mut st.measured, true) {
+        session.settings_measure();
     }
     let page = session.settings_page(tab);
     let height = page.height + 20.0;

@@ -341,6 +341,19 @@ pub enum SettingsOutcome {
     },
 }
 
+/// Clear Cache's progress sheet while the open project's cached movies are deleted.
+pub const CLEARING_CACHE: &str = "Clearing Cache";
+
+/// Info's Storage Usage and Cache Usage as measured on the disk (in bytes), and the project they
+/// were measured for (which open, and its file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InfoSizes {
+    opens: u64,
+    file: Option<PathBuf>,
+    storage: u64,
+    cache: u64,
+}
+
 /// Clean Up Project Storage's progress sheet, and what it tells when done.
 pub const CLEANING_UP: &str = "Cleaning Up";
 pub const CLEANING_UP_MESSAGE: &str = "Just a moment";
@@ -943,8 +956,10 @@ impl State {
             InfoValue::Name => p.name.clone(),
             InfoValue::Resolution => format!("{} x {}px", p.width, p.height),
             InfoValue::Fps => format!("{}", self.editor.fps()),
-            InfoValue::StorageUsage => byte_text(self.file.as_deref().map_or(0, on_disk)),
-            InfoValue::CacheUsage => byte_text(self.cached().iter().map(|f| on_disk(f)).sum()),
+            // as last measured (the page is built with the session held, so never from the disk):
+            // nothing until they are
+            InfoValue::StorageUsage => self.measured().map_or_else(String::new, |m| byte_text(m.storage)),
+            InfoValue::CacheUsage => self.measured().map_or_else(String::new, |m| byte_text(m.cache)),
             InfoValue::Scenes => format!("{}", p.scenes.len()),
             InfoValue::AnimationClips => format!("{}", p.symbols.len()),
             InfoValue::VideoClips => format!("{}", p.videos.len()),
@@ -953,10 +968,9 @@ impl State {
         }
     }
 
-    /// The open project's cache: the movies written out for the system's decoder to read its
-    /// videos from (written again when next wanted).
-    fn cached(&self) -> Vec<PathBuf> {
-        self.media.deck.cached(&self.video_keys())
+    /// Info's sizes as last measured, if that was for the project open now.
+    fn measured(&self) -> Option<&InfoSizes> {
+        self.info_sizes.as_ref().filter(|m| m.opens == self.opens && m.file == self.file)
     }
 
     fn video_keys(&self) -> Vec<String> {
@@ -1233,9 +1247,9 @@ impl Session {
             SettingsButton::CleanUpStorage => {
                 SettingsOutcome::CleanUp { title: CLEANING_UP.into(), message: CLEANING_UP_MESSAGE.into() }
             }
+            // (its movies are deleted off the interface's thread, under a sheet)
             SettingsButton::ClearCache => {
-                self.clear_cache();
-                SettingsOutcome::Nothing
+                SettingsOutcome::Working { title: CLEARING_CACHE.into(), button: SettingsButton::ClearCache }
             }
             SettingsButton::SetThumbnailFrame => {
                 self.with(|st| st.editor.set_thumbnail_frame());
@@ -1306,6 +1320,11 @@ impl Session {
                 }
             }
             SettingsButton::CleanUpStorage => self.clean_up_storage(),
+            SettingsButton::ClearCache => {
+                self.clear_cache();
+                self.settings_measure();
+                SettingsOutcome::Nothing
+            }
             SettingsButton::BackupNow => {
                 let notice = self.backup_project();
                 SettingsOutcome::Notice { title: notice.title, message: String::new(), seconds: notice.seconds }
@@ -1319,7 +1338,10 @@ impl Session {
     /// clips kept in it that nothing in the project names any more (nor will later saves). Tells
     /// how much room it made (the file's room on the disk before, less after).
     pub fn clean_up_storage(&self) -> SettingsOutcome {
-        let freed = match self.clean_up() {
+        let cleaned = self.clean_up();
+        // (Info shows the size it is now)
+        self.settings_measure();
+        let freed = match cleaned {
             Ok(freed) => freed,
             Err(e) => {
                 log::warn!("cleaning up the project: {e}");
@@ -1329,8 +1351,16 @@ impl Session {
         SettingsOutcome::Notice { title: CLEANED_UP.into(), message: cleaned_up(freed), seconds: CLEANED_UP_SECONDS }
     }
 
-    /// Clear Cache: the open project's cache let go (the movies written out for its videos; the
-    /// decoder writes them again when it next needs them).
+    /// Settings Info's Storage Usage and Cache Usage measured on the disk, with the session let go
+    /// of meanwhile (the interfaces call it off their own thread when Info shows, then build the
+    /// page again if they changed): whether they changed.
+    pub fn settings_measure(&self) -> bool {
+        self.measure_info_with(on_disk)
+    }
+
+    /// Clear Cache (under its [`SettingsOutcome::Working`] sheet, off the interface's thread):
+    /// the open project's cache let go (the movies written out for its videos; the decoder writes
+    /// them again when it next needs them).
     pub fn clear_cache(&self) {
         let (deck, keys) = self.with(|st| (st.media.deck.clone(), st.video_keys()));
         let freed = deck.clear_cached(&keys);
@@ -1460,6 +1490,25 @@ impl Session {
 }
 
 impl Session {
+    /// [`Session::settings_measure`], each file's room on the disk read with `room_of`: what the
+    /// project's file and cache are is read with the session held, the disk with it let go of.
+    pub(crate) fn measure_info_with(&self, room_of: impl Fn(&Path) -> u64) -> bool {
+        let (opens, file, deck, keys) =
+            self.with(|st| (st.opens, st.file.clone(), st.media.deck.clone(), st.video_keys()));
+        let storage = file.as_deref().map_or(0, &room_of);
+        let cache = deck.cached(&keys).iter().map(|f| room_of(f)).sum();
+        let sizes = InfoSizes { opens, file, storage, cache };
+        self.with(|st| {
+            // another project opened meanwhile: these were the one before's
+            if st.opens != sizes.opens || st.file != sizes.file {
+                return false;
+            }
+            let changed = st.info_sizes.as_ref() != Some(&sizes);
+            st.info_sizes = Some(sizes);
+            changed
+        })
+    }
+
     fn change_curve<T>(&self, f: impl FnOnce(&mut Curve) -> Option<T>) -> Option<u32>
     where
         T: TryInto<u32>,
@@ -2137,6 +2186,7 @@ mod tests {
         s.open_project(path.to_string_lossy().into_owned()).unwrap();
         let storage = SettingsControl::Info { value: InfoValue::StorageUsage };
         let before = on_disk(&path);
+        assert!(s.settings_measure());
         assert_eq!(
             row(&s.settings_page(SettingsTab::Info), storage).kind,
             SettingsKind::Value { text: byte_text(before) }
@@ -2208,6 +2258,52 @@ mod tests {
         assert!(read < Duration::from_millis(5) && read * 10 < built, "{read:?} against {built:?}");
     }
 
+    /// Info's Storage Usage and Cache Usage are read from the disk with the session let go of
+    /// (#66): the page, built with it held, shows them as last measured and never reads the
+    /// disk; measuring them (off the interface's thread) holds no one else up.
+    #[test]
+    fn info_reads_the_disk_with_the_session_let_go_of() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = std::env::temp_dir().join(format!("tooncraft-info-sizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Sizes.tsproj");
+        let p = tooncraft_engine::project::Project::new("Sizes", 16, 16, 12);
+        let bytes = tooncraft_engine::projfile::write(&p, &Default::default(), 0).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let s = Session::new();
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
+        let storage = SettingsControl::Info { value: InfoValue::StorageUsage };
+        let shown = |s: &Session| row(&s.settings_page(SettingsTab::Info), storage).kind.clone();
+        assert_eq!(shown(&s), SettingsKind::Value { text: String::new() });
+        let read = AtomicUsize::new(0);
+        assert!(s.measure_info_with(|f| {
+            assert!(s.shared.state.try_lock().is_some(), "the session was held while {f:?} was read");
+            read.fetch_add(1, Ordering::SeqCst);
+            on_disk(f)
+        }));
+        assert_eq!(read.load(Ordering::SeqCst), 1);
+        let first = on_disk(&path);
+        assert_eq!(shown(&s), SettingsKind::Value { text: byte_text(first) });
+        // the file grows: the page shows what was measured until it is measured again
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(&[7u8; 64 * 1024]).unwrap();
+        }
+        assert_eq!(shown(&s), SettingsKind::Value { text: byte_text(first) });
+        assert!(s.settings_measure());
+        assert!(on_disk(&path) >= first + 64 * 1024);
+        assert_eq!(shown(&s), SettingsKind::Value { text: byte_text(on_disk(&path)) });
+        assert!(!s.settings_measure(), "nothing changed since");
+        // another project opened: what was measured was the one before's
+        let other = root.join("Other.tsproj");
+        std::fs::write(&other, &bytes).unwrap();
+        s.open_project(other.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(shown(&s), SettingsKind::Value { text: String::new() });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn info_counts_the_projects_clips_and_takes_up_the_crop_tool() {
         let s = Session::with_canvas(32, 32, 12);
@@ -2215,14 +2311,18 @@ mod tests {
         for v in [InfoValue::AnimationClips, InfoValue::VideoClips, InfoValue::AudioClips] {
             assert_eq!(row(&page, SettingsControl::Info { value: v }).kind, SettingsKind::Value { text: "0".into() });
         }
-        assert_eq!(
-            row(&page, SettingsControl::Info { value: InfoValue::CacheUsage }).kind,
-            SettingsKind::Value { text: "0 bytes".into() }
-        );
+        // the sizes shown once measured (off the interface's thread)
+        let cache = SettingsControl::Info { value: InfoValue::CacheUsage };
+        assert_eq!(row(&page, cache).kind, SettingsKind::Value { text: String::new() });
+        assert!(s.settings_measure());
+        let page = s.settings_page(SettingsTab::Info);
+        assert_eq!(row(&page, cache).kind, SettingsKind::Value { text: "0 bytes".into() });
+        // Clear Cache deletes under a sheet, off the interface's thread (#66)
         assert_eq!(
             s.settings_button(SettingsControl::Button { button: SettingsButton::ClearCache }),
-            SettingsOutcome::Nothing
+            SettingsOutcome::Working { title: "Clearing Cache".into(), button: SettingsButton::ClearCache }
         );
+        assert_eq!(s.settings_work(SettingsButton::ClearCache), SettingsOutcome::Nothing);
         assert_eq!(s.settings_button(SettingsControl::Button { button: SettingsButton::Crop }), SettingsOutcome::Close);
         assert!(s.cropping());
         assert_eq!(s.crop_cards().len(), 2);

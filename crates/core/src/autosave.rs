@@ -1,17 +1,21 @@
 //! Saving the open project as work goes on.
 //!
 //! While a project file is open in the editor, a clock saves it every 30 seconds, as long as
-//! anything in it changed since it was read or last saved; the interfaces also save it when the
-//! app stops being the one in front, when it goes to the background or closes, and on leaving the
-//! editor. A save due while a pointer is down or the animation plays waits until they end (it is
-//! looked at again every second), so a stroke is never saved half drawn and drawing and playback
-//! are rarely shared with one; but for [`LONGEST_PUT_OFF_SECONDS`] at most, so an animation left
-//! playing (or a finger left resting on the screen) can't keep the work unsaved until the app is
-//! ended. Every save is whole: the file is written beside the project's and
-//! then moved over it, so a save cut short (the app killed mid-write) leaves the last one as it
-//! was. Saves never overlap: one waits for the one before it to end. The interfaces call
-//! [`crate::Session::autosave`] off their own threads, so packing a big project never holds up the
-//! screen.
+//! anything in it changed since it was read or last saved, and sooner after a change: a save is
+//! due [`SOON_SECONDS`] after the first change since the last save was seen, while saves are quick
+//! (never sooner after the last one began than [`SAVE_SHARE`] times as long as it took, so a big
+//! project or a slow device spends no more than a fifth of the time saving; the 30 seconds hold
+//! all the same). An app that crashes, or that the system ends, loses only the work of the last
+//! few seconds (see the tests' `most_lost`). The interfaces also save it when the app stops being
+//! the one in front, when it goes to the background or closes, and on leaving the editor. A save
+//! due while a pointer is down or the animation plays waits until they end (it is looked at again
+//! every second), so a stroke is never saved half drawn and drawing and playback are rarely shared
+//! with one; but for [`LONGEST_PUT_OFF_SECONDS`] at most, so an animation left playing (or a
+//! finger left resting on the screen) can't keep the work unsaved until the app is ended. Every
+//! save is whole: the file is written beside the project's and then moved over it, so a save cut
+//! short (the app killed mid-write) leaves the last one as it was. Saves never overlap: one waits
+//! for the one before it to end. The interfaces call [`crate::Session::autosave`] off their own
+//! threads, so packing a big project never holds up the screen.
 
 use crate::{FileError, Session};
 
@@ -21,6 +25,13 @@ pub const INTERVAL_SECONDS: f64 = 30.0;
 pub const RETRY_SECONDS: f64 = 1.0;
 /// The longest a busy screen puts off a save that is due: then it goes ahead all the same.
 pub const LONGEST_PUT_OFF_SECONDS: f64 = 30.0;
+/// Seconds after the first change since the last save (as the clock is looked at, every second)
+/// before a save is due, sooner than the interval.
+pub const SOON_SECONDS: f64 = 5.0;
+/// A save is never due sooner after the last one began than this many times as long as that one
+/// took (the interval aside): saves take a fifth of the time at most, however big the project or
+/// slow the device.
+pub const SAVE_SHARE: f64 = 5.0;
 
 /// What the editor shows while leaving it waits on the project's save: nothing for a quick save,
 /// then (on a slow device, or a big project) `text`, so that the wait never looks like a Projects
@@ -42,15 +53,26 @@ pub fn leaving_notice() -> LeavingNotice {
 /// The clock: when the next save is due (the session's clock), while a project file is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Autosave {
+    /// The interval's: a whole interval from the opening or the last save.
     next: Option<f64>,
     /// When a busy screen first put off the save due now.
     put_off: Option<f64>,
+    /// Nothing is due before this while a busy screen puts a save off.
+    hold: Option<f64>,
+    /// The project's changes as last looked at (the editor's revision but for the view's moves
+    /// and playback's steps), and when one since the last save was first seen.
+    seen: Option<u64>,
+    changed: Option<f64>,
+    /// When the last save began, and how long the last that wrote the file took (seconds).
+    began: Option<f64>,
+    took: f64,
 }
 
 impl Autosave {
-    /// A project file opened at `now`: its first save is due a whole interval on.
-    pub(crate) fn open(&mut self, now: f64) {
-        *self = Self { next: Some(now + INTERVAL_SECONDS), put_off: None };
+    /// A project file opened at `now`, its changes at `revision`: its first save is due a whole
+    /// interval on, or sooner once it changes.
+    pub(crate) fn open(&mut self, now: f64, revision: u64) {
+        *self = Self { next: Some(now + INTERVAL_SECONDS), seen: Some(revision), ..Self::default() };
     }
 
     /// The project let go of: nothing more is due.
@@ -66,27 +88,58 @@ impl Autosave {
         }
     }
 
+    /// The project's changes looked at, at `now` (`revision`, see [`Autosave::seen`]): a change
+    /// since the last look, the first since the last save, makes a save due soon.
+    pub(crate) fn look(&mut self, now: f64, revision: u64) {
+        if self.next.is_none() || self.seen == Some(revision) {
+            return;
+        }
+        self.seen = Some(revision);
+        self.changed.get_or_insert(now);
+    }
+
+    /// The last save that wrote the file took `seconds`: the next is spaced by it.
+    pub(crate) fn took(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.took = seconds.max(0.0);
+        }
+    }
+
+    /// When the next save is due, none with no project file open.
+    fn due_at(&self) -> Option<f64> {
+        let next = self.next?;
+        let soon = self.changed.map(|changed| {
+            let spaced = self.began.map_or(f64::NEG_INFINITY, |began| began + SAVE_SHARE * self.took);
+            (changed + SOON_SECONDS).max(spaced)
+        });
+        let at = soon.map_or(next, |soon| soon.min(next));
+        Some(self.hold.map_or(at, |hold| at.max(hold)))
+    }
+
     /// Seconds from `now` until the next save is due (0 when it is), none with no project file open.
     pub(crate) fn due(&self, now: f64) -> Option<f64> {
-        self.next.map(|next| (next - now).max(0.0))
+        self.due_at().map(|at| (at - now).max(0.0))
     }
 
     /// Whether a save goes ahead at `now` (`busy` while a pointer is down or the animation plays):
     /// when one is due and the screen isn't busy, and the clock moves on a whole interval. A busy
     /// screen puts it off by [`RETRY_SECONDS`], for [`LONGEST_PUT_OFF_SECONDS`] at most.
     pub(crate) fn take(&mut self, now: f64, busy: bool) -> bool {
-        let Some(next) = self.next else { return false };
-        if now < next {
+        let Some(at) = self.due_at() else { return false };
+        if now < at {
             return false;
         }
         if busy {
             let since = *self.put_off.get_or_insert(now);
             if now - since < LONGEST_PUT_OFF_SECONDS {
-                self.next = Some(now + RETRY_SECONDS);
+                self.hold = Some(now + RETRY_SECONDS);
                 return false;
             }
         }
         self.put_off = None;
+        self.hold = None;
+        self.changed = None;
+        self.began = Some(now);
         self.next = Some(now + INTERVAL_SECONDS);
         true
     }
@@ -95,11 +148,15 @@ impl Autosave {
 #[uniffi::export]
 impl Session {
     /// Seconds until the open project's next save is due (0 when it is): call
-    /// [`Session::autosave`] then. None while no project file is open in the editor.
+    /// [`Session::autosave`] then. None while no project file is open in the editor. Look every
+    /// second at most: a change makes a save due soon.
     pub fn autosave_due(&self) -> Option<f64> {
         let now = self.shared.now();
         // looked at every second: the state alone, nothing else woken
-        self.shared.state.lock().autosave.due(now)
+        let mut st = self.shared.state.lock();
+        let revision = st.editor.heard_revision();
+        st.autosave.look(now, revision);
+        st.autosave.due(now)
     }
 
     /// The clock's save: the open project saved back to its file when a save is due, the screen
@@ -110,13 +167,21 @@ impl Session {
         let now = self.shared.now();
         let go = {
             let mut st = self.shared.state.lock();
+            let revision = st.editor.heard_revision();
+            st.autosave.look(now, revision);
             let busy = st.touches.any_down() || st.editor.playing();
             st.autosave.take(now, busy)
         };
         if !go {
             return Ok(false);
         }
-        self.save()
+        // as `Session::save`, with how long it took to space the next by
+        self.with(crate::settings_api::keep_settings);
+        let saved = self.save_timed()?;
+        if let Some(times) = saved {
+            self.shared.state.lock().autosave.took(times.whole.as_secs_f64());
+        }
+        Ok(saved.is_some())
     }
 }
 
@@ -150,11 +215,12 @@ mod tests {
         pen(s, Phase::Up, 200.0, y);
     }
 
-    /// The clock's next save made due now.
+    /// The clock's next save made due now (a busy screen's put-off over).
     fn make_due(s: &Session) {
         s.with(|st| {
             if st.autosave.next.is_some() {
                 st.autosave.next = Some(0.0);
+                st.autosave.hold = None;
             }
         });
     }
@@ -175,10 +241,12 @@ mod tests {
         Session::with_canvas(w, h, 12).save_project(path.to_string_lossy().into_owned()).unwrap();
     }
 
+    /// The project at `path` opened in a new session (its screen set up first: the screen's size
+    /// changing after counts as a change, which makes a save due soon).
     fn opened(path: &Path) -> std::sync::Arc<Session> {
         let s = Session::new();
-        s.open_project(path.to_string_lossy().into_owned()).unwrap();
         s.set_viewport(300.0, 200.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.open_project(path.to_string_lossy().into_owned()).unwrap();
         s
     }
 
@@ -649,7 +717,7 @@ mod tests {
         // no project file open: nothing due, nothing taken
         assert_eq!(a.due(5.0), None);
         assert!(!a.take(100.0, false));
-        a.open(10.0);
+        a.open(10.0, 0);
         assert_eq!(a.due(10.0), Some(30.0));
         assert_eq!(a.due(25.0), Some(15.0));
         assert!(!a.take(39.9, false));
@@ -674,7 +742,7 @@ mod tests {
     #[test]
     fn a_busy_screen_puts_a_save_off_for_30_seconds_at_most() {
         let mut a = Autosave::default();
-        a.open(0.0);
+        a.open(0.0, 0);
         // due at 30; busy from then on, looked at every second
         let mut saved_at = None;
         for t in 30..200 {
@@ -697,7 +765,7 @@ mod tests {
         assert!(a.take(211.0, true));
         // left and opened again: nothing put off carried over
         a.close();
-        a.open(300.0);
+        a.open(300.0, 0);
         assert!(!a.take(330.0, true));
         assert_eq!(a.put_off, Some(330.0));
     }
@@ -705,8 +773,10 @@ mod tests {
     /// The session's clock moved on `seconds` (as far as saves go).
     fn age(s: &Session, seconds: f64) {
         s.with(|st| {
-            st.autosave.next = st.autosave.next.map(|n| n - seconds);
-            st.autosave.put_off = st.autosave.put_off.map(|p| p - seconds);
+            let a = &mut st.autosave;
+            for t in [&mut a.next, &mut a.put_off, &mut a.hold, &mut a.changed, &mut a.began] {
+                *t = t.map(|t| t - seconds);
+            }
         });
     }
 
@@ -775,5 +845,191 @@ mod tests {
         assert_eq!(found, Some(path));
         assert_eq!(painted(&timeline), 2);
         assert!(left.iter().all(|n| !n.ends_with(".saving")), "{left:?}");
+    }
+
+    #[test]
+    fn a_change_makes_a_save_due_soon_spaced_by_how_long_saves_take() {
+        let mut a = Autosave::default();
+        // no project file open: changes looked at make nothing due
+        a.look(1.0, 7);
+        assert_eq!(a.due(1.0), None);
+        a.open(0.0, 7);
+        assert_eq!(a.due(0.0), Some(30.0));
+        // the same changes looked at again: nothing new
+        a.look(2.0, 7);
+        assert_eq!(a.due(2.0), Some(28.0));
+        // a change seen at 3: due 5 seconds on; later ones keep the first's time
+        a.look(3.0, 8);
+        a.look(4.0, 9);
+        assert_eq!(a.due(4.0), Some(SOON_SECONDS - 1.0));
+        assert!(!a.take(7.9, false));
+        assert!(a.take(8.0, false));
+        // nothing changed since: the interval's
+        a.took(0.2);
+        a.look(9.0, 9);
+        assert_eq!(a.due(9.0), Some(29.0));
+        // a quick save: the next change saved 5 seconds after it is seen
+        a.look(10.0, 10);
+        assert_eq!(a.due(10.0), Some(5.0));
+        assert!(a.take(15.0, false));
+        // a slow one (3 s): saves spaced by five times as long, from the last one's start
+        a.took(3.0);
+        a.look(16.0, 11);
+        assert_eq!(a.due(16.0), Some(15.0 + 15.0 - 16.0));
+        assert!(a.take(30.0, false));
+        // slower still: never later than the interval
+        a.took(20.0);
+        a.look(31.0, 12);
+        assert_eq!(a.due(31.0), Some(29.0));
+        // a busy screen puts a soon save off as it does any, for 30 seconds at most
+        assert!(a.take(60.0, false));
+        a.took(0.1);
+        a.look(61.0, 13);
+        assert!(!a.take(66.0, true));
+        assert_eq!(a.due(66.0), Some(1.0));
+        assert!(!a.take(95.0, true));
+        assert!(a.take(96.0, true));
+        // a time that isn't a number never spaces saves
+        a.took(f64::NAN);
+        a.look(97.0, 14);
+        assert_eq!(a.due(97.0), Some(SOON_SECONDS));
+        a.close();
+        a.look(98.0, 15);
+        assert_eq!(a.due(98.0), None);
+    }
+
+    /// A run of work through the clock, in a model of the interface (it looks every second, or
+    /// sooner when a save is due, and asks for none while one runs) and of saves taking `save`
+    /// seconds each (the project copied as one begins, on the disk once it ends): changes at
+    /// `changes` (seconds from the opening), the screen busy over the spans `busy`, until `until`.
+    /// `soon`: the clock looks at the changes (false: the interval alone, as before). The most
+    /// seconds of work a kill at any moment would lose: from the oldest change not yet on the disk.
+    fn most_lost(changes: &[f64], busy: &[(f64, f64)], save: f64, until: f64, soon: bool) -> f64 {
+        let step = 0.01;
+        let mut a = Autosave::default();
+        a.open(0.0, 0);
+        let mut revision = 0u64;
+        let mut made = 0;
+        // the save under way: when it began and ends
+        let mut saving: Option<(f64, f64)> = None;
+        // every change made by this time is on the disk; the oldest that may not be
+        let mut kept = 0.0;
+        let mut oldest = 0;
+        let mut look = 1.0;
+        let mut most: f64 = 0.0;
+        let is_busy = |t: f64| busy.iter().any(|&(from, to)| t >= from && t < to);
+        let mut i = 0u32;
+        loop {
+            let t = f64::from(i) * step;
+            if t > until {
+                break;
+            }
+            while changes.get(made).is_some_and(|&c| c <= t) {
+                made += 1;
+                revision += 1;
+            }
+            if let Some((began, ends)) = saving
+                && t >= ends
+            {
+                kept = began;
+                a.took(save);
+                saving = None;
+            }
+            if t >= look {
+                if soon {
+                    a.look(t, revision);
+                }
+                let due = a.due(t).unwrap_or(1.0);
+                if due <= 0.0 && saving.is_none() && a.take(t, is_busy(t)) {
+                    saving = Some((t, t + save));
+                }
+                let due = a.due(t).unwrap_or(1.0);
+                look = t + due.clamp(0.25, 1.0);
+            }
+            while changes.get(oldest).is_some_and(|&c| c <= kept) {
+                oldest += 1;
+            }
+            if let Some(&c) = changes.get(oldest).filter(|&&c| c <= t) {
+                most = most.max(t - c);
+            }
+            i += 1;
+        }
+        most
+    }
+
+    /// The most seconds of work a kill can lose with saves taking `save` seconds, the screen busy
+    /// (`busy`) or not: a change is seen within a look, saved soon (or spaced, at most an
+    /// interval), asked for within a look, put off while the screen is busy, one under way waited
+    /// for, then written.
+    fn bound(save: f64, busy: bool) -> f64 {
+        let spaced = SOON_SECONDS.max(SAVE_SHARE * save).min(INTERVAL_SECONDS);
+        let waited = if save > spaced { save } else { 0.0 };
+        spaced + 2.0 * RETRY_SECONDS + if busy { LONGEST_PUT_OFF_SECONDS + RETRY_SECONDS } else { 0.0 } + waited + save
+    }
+
+    /// A crash, or the system ending the app, loses only the last few seconds of work: a change is
+    /// on the disk within `bound` (5 seconds, a look, the save's own time; a busy screen's put-off
+    /// on top) where the interval alone left up to half a minute and more, saves that take long
+    /// (a slow device) spaced so they take a fifth of the time at most. Printed: the most lost,
+    /// before (the interval alone) and now.
+    #[test]
+    fn a_kill_at_any_moment_loses_only_the_last_few_seconds_of_work() {
+        // drawing on and on: a stroke every 2 seconds, each a second with the pen down
+        let strokes: Vec<f64> = (1..240).map(|n| f64::from(n) * 2.0).collect();
+        let pen_down: Vec<(f64, f64)> = strokes.iter().map(|&c| (c - 1.0, c)).collect();
+        // a few strokes, then the animation played for two minutes
+        let few = [3.0, 4.5, 6.0];
+        let playing = [(7.0, 127.0)];
+        // a stroke now and then, the screen quiet between
+        let now_and_then: Vec<f64> = (0..40).map(|n| 1.3 + f64::from(n) * 11.7).collect();
+        let mut rows = Vec::new();
+        for save in [0.05, 0.5, 2.0, 6.0, 35.0] {
+            for (name, changes, busy, until, is_busy) in [
+                ("drawing", &strokes[..], &pen_down[..], 480.0, true),
+                ("then playing", &few[..], &playing[..], 140.0, true),
+                ("now and then", &now_and_then[..], &[][..], 480.0, false),
+            ] {
+                let before = most_lost(changes, busy, save, until, false);
+                let now = most_lost(changes, busy, save, until, true);
+                rows.push(format!("save {save:>5} s, {name:<12}: {before:>6.1} s before, {now:>6.1} s now"));
+                assert!(now <= bound(save, is_busy) + 0.05, "save {save} s, {name}: {now} s");
+                // never worse while saves are quick enough to come sooner than the interval (one
+                // slower than it is spaced by the interval alone, as before, its times aside)
+                if save * SAVE_SHARE <= INTERVAL_SECONDS {
+                    assert!(now <= before + 0.05, "save {save} s, {name}: {now} s, before {before} s");
+                }
+                // quick saves: a quiet screen's work is on the disk within seconds
+                if save <= 0.5 && !is_busy {
+                    assert!(now <= SOON_SECONDS + 2.0 * RETRY_SECONDS + save + 0.05, "{name}: {now} s");
+                    assert!(before >= INTERVAL_SECONDS - 1.0, "{name}: {before} s before");
+                }
+            }
+        }
+        println!("{}", rows.join("\n"));
+        // drawing on and on with quick saves: a few seconds, where it was half a minute
+        let drawing = most_lost(&strokes, &pen_down, 0.05, 480.0, true);
+        assert!(drawing <= 10.0, "{drawing}");
+    }
+
+    /// A stroke on a project file is on the disk within seconds of it, as the clock is looked
+    /// at every second, and an app killed then finds it on reopening; a few seconds without a
+    /// change write nothing more.
+    #[test]
+    fn a_stroke_is_on_the_disk_within_seconds_and_found_after_a_kill() {
+        let dir = folder("soon");
+        let path = dir.join("Soon.tsproj");
+        new_file(&path, 200, 100);
+        let s = opened(&path);
+        assert!(tick(&s, 10).is_empty());
+        stroke(&s, 50.0);
+        let saved = tick(&s, 40);
+        println!("a stroke saved {saved:?} s after it");
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert!(saved[0] as f64 <= SOON_SECONDS + 2.0 * RETRY_SECONDS, "{saved:?}");
+        // the app killed now
+        std::mem::forget(s);
+        let back = opened(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(painted(&back.timeline()), 1);
     }
 }

@@ -1628,7 +1628,8 @@ impl Session {
             tooncraft_engine::unpack::unpack_soon(st.editor.pictures_ahead(tooncraft_engine::unpack::room()), false);
             st.autosave = autosave::Autosave::default();
             if file.is_some() {
-                st.autosave.open(now);
+                let revision = st.editor.heard_revision();
+                st.autosave.open(now, revision);
             }
             st.file = file;
             let (clip, gate) = (st.editor.clip().map(|c| c.id), st.backup_gate(false));

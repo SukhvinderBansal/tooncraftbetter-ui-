@@ -207,8 +207,9 @@ fn video_cache_folder() -> PathBuf {
     std::env::temp_dir().join("tooncraft-videos")
 }
 
-/// Saves the open project when the core's clock says (every 30 seconds, if it changed), while the
-/// window is the one in front; on a thread of its own, so the window never waits for a save.
+/// Saves the open project when the core's clock says (soon after a change, every 30 seconds at
+/// most), while the window is the one in front; on a thread of its own, so the window never waits
+/// for a save.
 fn start_autosave(session: Arc<Session>, in_front: Arc<AtomicBool>) {
     let started = std::thread::Builder::new().name("autosave".into()).spawn(move || {
         loop {

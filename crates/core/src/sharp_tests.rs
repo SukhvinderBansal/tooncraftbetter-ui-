@@ -363,27 +363,30 @@ fn a_quick_zoom_out_shows_vector_layers_blended_until_their_pictures_come() {
 
 /// A tester's SVG stayed pixelated: its shapes come in as path layers in a group, and only vector
 /// layers were drawn again at the scale they show at, so a small file scaled up showed its layers'
-/// pictures magnified, blocky. A 32-pixel square file, its group scaled four times at 100 %: its
-/// left edge shows a ramp four pixels wide or more at first, and settles to a pixel or two.
+/// pictures magnified, blocky. A 32-pixel square file imported as the app does, its group scaled
+/// four times with the Transform card, at 100 %: its left edge shows a ramp of three pixels or more
+/// at first (the layer's picture magnified), and settles to a pixel or two.
 #[test]
 fn an_svgs_path_layers_scaled_up_settle_sharp_at_100_percent_through_the_apps_frames() {
     let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
     let size = (512, 512);
     let mut p = Project::new("svg", 256, 256, 24);
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="4.3" y="4" width="20" height="24" fill="#000"/></svg>"##;
-    let mut layers = tooncraft_engine::svg::import(&mut p, svg, "Square", [0.0, 0.0, 256.0, 256.0]).unwrap();
-    assert!(layers.len() >= 2 && layers[0].is_group() && layers[1..].iter().all(|l| l.is_path()));
-    layers[0].transform.scale = Vec2::new(4.0, 4.0);
     let mut row = p.new_animation_layer("Row");
-    let mut d = p.new_drawing(1, 1);
-    d.layers = layers;
-    row.drawings = vec![d];
+    row.drawings = vec![p.new_drawing(1, 1)];
     p.scenes[0].layers = vec![row];
     let s = session_at(p, size, 1.0);
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="4.3" y="4" width="20" height="24" fill="#000"/></svg>"##;
+    s.with(|st| assert!(st.editor.import_svg("Square.svg", svg).is_ok()));
+    // the group (selected as it comes in) scaled four times about its pivot
+    s.tap_tool(crate::Tool::Pointer);
+    assert!(s.set_transform_field(crate::TransformField::ScaleX, 4.0));
+    assert!(s.set_transform_field(crate::TransformField::ScaleY, 4.0));
     let m = s.view_map();
     assert!((m[0] - 1.0).abs() < 1e-3 && m[1] == 0.0, "the view at 100 %: {m:?}");
-    // the square's left edge, x 4.3 in the file: canvas x 128 + (4.3 - 14.3) · 4 = 88
-    let x = (88.0 + m[4]).round() as u32;
+    // the square's left edge, x 4.3 in the file: the group's pivot on the middle of what it holds
+    // (x 3 to 26, the shape's bounds a pixel out) laid on the canvas's middle, so canvas x
+    // 128 + (4.3 - 14.5) · 4 = 87.2
+    let x = (87.2 + m[4]).round() as u32;
     let rows: Vec<u32> = [100.0, 128.0, 156.0].iter().map(|y| (y + m[5]) as u32).collect();
     let xs = x - 12..x + 12;
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
@@ -394,10 +397,16 @@ fn an_svgs_path_layers_scaled_up_settle_sharp_at_100_percent_through_the_apps_fr
     let after = read_texture(&gpu, &out, size.0, size.1).unwrap();
     for &y in &rows {
         let (b, a) = (ramp(&before, size.0, y, xs.clone()), ramp(&after, size.0, y, xs.clone()));
-        eprintln!("row {y}: ramp {b} px at first, {a} px settled ({} frames)", times.len());
+        let first = |px: &[u8]| xs.clone().find(|x| px[((y * size.0 + x) * 4) as usize] < 128);
+        eprintln!(
+            "row {y}: ramp {b} px at first, {a} px settled ({} frames); ink from x {:?} then {:?} (expected about {x})",
+            times.len(),
+            first(&before),
+            first(&after)
+        );
         assert!(b >= 3, "the first frame shows the layer's picture magnified ({b})");
         assert!(a <= 2, "settled: {a} px of ramp");
-        let first = |px: &[u8]| xs.clone().find(|x| px[((y * size.0 + x) * 4) as usize] < 128).unwrap();
-        assert!(first(&before).abs_diff(first(&after)) <= 2, "the edge where it was");
+        let (fb, fa) = (first(&before).unwrap(), first(&after).unwrap());
+        assert!(fb.abs_diff(fa) <= 2 && fa.abs_diff(x) <= 2, "the edge where it was: {fb} then {fa}");
     }
 }

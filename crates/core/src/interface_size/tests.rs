@@ -255,6 +255,7 @@ fn the_interface_size_row_is_on_the_appearance_page_and_its_choice_is_kept() {
     s.settings_choose(size_control(), 5);
     assert!(near(s.interface_scale(1920.0, 1080.0, 1.0, DESKTOP).factor, 1.25));
     assert_eq!(s.interface_size_index(), 5);
+    s.save().unwrap();
     let again = Session::new();
     again.set_settings_folder(dir.to_string_lossy().into_owned());
     assert_eq!(again.interface_size_index(), 5);
@@ -271,6 +272,8 @@ fn the_interface_size_row_is_on_the_appearance_page_and_its_choice_is_kept() {
     again.set_settings_tab(SettingsTab::Appearance);
     again.settings_button(SettingsControl::Button { button: SettingsButton::Reset });
     assert_eq!(again.interface_size_index(), 0);
+    drop(again);
+    drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

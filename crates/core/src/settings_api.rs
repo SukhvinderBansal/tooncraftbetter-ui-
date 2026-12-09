@@ -992,18 +992,49 @@ impl State {
     }
 }
 
-/// Keeps the settings in the settings folder, if there is one and they changed since last kept.
+/// Queues the latest settings snapshot. Disk work runs outside the session lock, with a short
+/// debounce for slider changes. A failed write may be retried even when the values are unchanged.
 pub(crate) fn keep_settings(st: &mut State) {
     let now = st.app_settings();
-    if st.kept_settings.as_ref() == Some(&now) {
+    if st.kept_settings.as_ref() == Some(&now) && !st.settings_writer.as_ref().is_some_and(|w| w.failed()) {
         return;
     }
-    if let Some(dir) = st.settings_dir.clone()
-        && let Err(e) = now.save(&dir)
-    {
-        log::warn!("keeping the settings in {}: {e}", dir.display());
+    if let Some(dir) = st.settings_dir.clone() {
+        if st.settings_writer.is_none() {
+            let writer = crate::settings_writer::Writer::new(
+                std::time::Duration::from_millis(250),
+                move |settings: AppSettings| match settings.save(&dir) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::warn!("keeping the settings in {}: {e}", dir.display());
+                        false
+                    }
+                },
+            );
+            match writer {
+                Ok(writer) => st.settings_writer = Some(std::sync::Arc::new(writer)),
+                Err(e) => {
+                    log::warn!("starting the settings writer: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(writer) = &st.settings_writer {
+            writer.submit(now.clone());
+        }
     }
     st.kept_settings = Some(now);
+}
+
+impl Session {
+    /// Drains queued settings writes without holding the session lock. The interfaces' saves
+    /// already run off their main threads; the writer also drains itself when the session drops.
+    pub(crate) fn flush_settings(&self) {
+        let writer = self.shared.state.lock().settings_writer.clone();
+        if let Some(writer) = writer {
+            writer.flush();
+        }
+    }
 }
 
 #[uniffi::export]
@@ -1011,10 +1042,12 @@ impl Session {
     /// Reads the settings kept in `path` (a folder, made when first kept) and keeps them there
     /// from now on.
     pub fn set_settings_folder(&self, path: String) {
+        self.flush_settings();
         let dir = PathBuf::from(path);
         let kept = AppSettings::load(&dir);
         crate::applog::settings_told::tell(&kept);
-        self.with(|st| {
+        let previous_writer = self.with(|st| {
+            let previous_writer = st.settings_writer.take();
             st.editor.set_fill_settings(kept.fill);
             let x = kept.prefs.on(Pref::FlipCanvasX);
             let y = kept.prefs.on(Pref::FlipCanvasY);
@@ -1041,7 +1074,9 @@ impl Session {
             st.editor.take_settings_changed();
             st.settings_dir = Some(dir);
             st.kept_settings = Some(st.app_settings());
+            previous_writer
         });
+        drop(previous_writer);
     }
 
     /// Settings › General › Split Existing Drawings When Adding New Drawings (on by default).
@@ -1817,6 +1852,7 @@ mod tests {
         assert_eq!(s.pressure_curve_press(0.51, 0.21, 0.04), Some(1));
         s.pressure_curve_move(1, 0.4, 0.3);
         assert!(s.pressure_curve_can_delete(1) && !s.pressure_curve_can_delete(0));
+        s.save().unwrap();
         let again = Session::new();
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         let v = again.pressure_curve();
@@ -1827,6 +1863,66 @@ mod tests {
         again.pressure_curve_press(0.5, 0.9, 0.04);
         again.pressure_curve_reset();
         assert_eq!(again.pressure_curve().xs.len(), 2);
+        drop(again);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_settings_write_never_holds_the_session_and_keeps_the_latest_slider_value() {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let s = Session::new();
+        let (began, writing) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (saved, values) = mpsc::channel();
+        let mut first = true;
+        // Only the first write is held back: changes made meanwhile must stay usable in memory,
+        // and the later write must carry the final value rather than an older queued snapshot.
+        let writer = crate::settings_writer::Writer::new(Duration::ZERO, move |settings: AppSettings| {
+            if first {
+                began.send(()).unwrap();
+                wait.recv().unwrap();
+                first = false;
+            }
+            saved.send(settings.prefs.number(Pref::TouchSensitivity)).is_ok()
+        })
+        .unwrap();
+        s.with(|st| {
+            st.settings_dir = Some(std::env::temp_dir());
+            st.settings_writer = Some(Arc::new(writer));
+        });
+        let slider = SettingsControl::Pref { pref: Pref::TouchSensitivity };
+        s.settings_slider(slider, 0.1);
+        writing.recv_timeout(Duration::from_secs(5)).unwrap();
+        s.settings_slider(slider, 0.5);
+        s.settings_slider(slider, 0.9);
+        let current = s.with(|st| st.prefs.number(Pref::TouchSensitivity));
+        release.send(()).unwrap();
+        s.save().unwrap();
+        assert_eq!(current, 0.9);
+        assert_eq!(values.recv().unwrap(), 0.1);
+        assert_eq!(values.recv().unwrap(), 0.9);
+        assert!(values.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_unchanged_snapshot_is_retried_after_the_settings_folder_becomes_writable() {
+        let dir = std::env::temp_dir().join(format!("tooncraft-settings-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A file in place of the folder makes the first background write fail on every platform.
+        std::fs::write(&dir, b"not a directory").unwrap();
+        let s = Session::new();
+        s.set_settings_folder(dir.to_string_lossy().into_owned());
+        s.settings_toggle(SettingsControl::Pref { pref: Pref::FingerDrawing }, false);
+        s.flush_settings();
+        assert!(s.shared.state.lock().settings_writer.as_ref().unwrap().failed());
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        s.save().unwrap();
+        assert!(!AppSettings::load(&dir).prefs.on(Pref::FingerDrawing));
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1863,7 +1959,7 @@ mod tests {
         s.tap_tool(Tool::Eraser);
         s.set_brush_size(0.2);
         // the sliders are kept as the app leaves the front (its save)
-        let _ = s.save();
+        s.save().unwrap();
         let again = Session::new();
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         let t = again.tool_state();
@@ -1876,6 +1972,8 @@ mod tests {
         again.open_brush_library();
         again.pick_brush(other);
         assert_eq!(again.tool_state().size, 0.7);
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1902,7 +2000,8 @@ mod tests {
         assert!(s.open_brush_editor());
         assert_eq!(s.brush_editor().unwrap().tab, EditorTab::Grain);
         s.close_brush_editor(false);
-        // kept as each was picked (no save needed)
+        // queued as each was picked; the lifecycle save drains the final snapshot
+        s.save().unwrap();
         let again = Session::new();
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         again.open_clip_library();
@@ -1922,6 +2021,8 @@ mod tests {
             (old.library_tab, old.library_sort, old.brush_tab),
             (LibraryTab::AnimationClips, SortOrder::LastModified, 10)
         );
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1944,12 +2045,15 @@ mod tests {
         let theme = row(&page, SettingsControl::Pref { pref: Pref::Theme });
         assert!(matches!(&theme.kind, SettingsKind::Segments { chosen: 1, .. }), "{:?}", theme.kind);
         // kept for the next run
+        s.save().unwrap();
         let again = Session::new();
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         assert!(again.light_theme());
         assert_eq!(again.edit(|e| e.surround()), 0xB4B4B4);
         again.settings_segment(SettingsControl::Pref { pref: Pref::Theme }, 0);
         assert_eq!((again.theme(), again.edit(|e| e.surround())), (crate::chrome::DARK, 0x141414));
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

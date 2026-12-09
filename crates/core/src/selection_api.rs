@@ -203,10 +203,10 @@ mod tests {
         assert_eq!(s.selection_options(), SelectionOptions { subtract: false, mode: SelectionMode::Freehand });
         s.set_selection_subtract(true);
         s.set_selection_mode(SelectionMode::Ellipse);
+        s.save().unwrap();
         let again = Session::with_canvas(200, 100, 12);
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         assert_eq!(again.selection_options(), SelectionOptions { subtract: true, mode: SelectionMode::Ellipse });
-        let _ = std::fs::remove_dir_all(&dir);
         // a rectangle drawn with the pen, points closer than a sixtieth of a second apart left out
         s.set_viewport(200.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0);
         s.fit();
@@ -224,5 +224,8 @@ mod tests {
         assert_eq!(s.selection_actions().len(), 5);
         assert!(s.deselect());
         assert!(!s.has_selection());
+        drop(again);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

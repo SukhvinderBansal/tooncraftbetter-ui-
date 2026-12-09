@@ -172,9 +172,12 @@ mod tests {
         assert_eq!(s.path_options(), PathOptions { snapping: true, mode: PathMode::Freehand });
         s.set_path_mode(PathMode::Ellipse);
         s.set_path_snapping(false);
+        s.save().unwrap();
         let again = Session::with_canvas(400, 300, 12);
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         assert_eq!(again.path_options().mode, PathMode::Ellipse);
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(path_modes().iter().map(|m| path_mode_icon(*m)).collect::<Vec<_>>().len(), 4);
         // two finger taps, two points, the gizmo on them, the last selected

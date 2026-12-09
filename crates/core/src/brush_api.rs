@@ -2075,6 +2075,8 @@ mod tests {
         again.tap_tool(Tool::Brush);
         again.open_brush_library();
         assert_eq!(again.brush_library().shown, brushes);
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

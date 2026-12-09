@@ -273,10 +273,13 @@ mod tests {
         assert_eq!((o.blend, o.gap_size, o.anti_aliasing, o.smart_recolor), (FillBlendMode::Automatic, 40, true, true));
         s.set_fill_threshold(0.5);
         s.set_fill_options(FillOptions { close_gaps: true, expand: 99, ..s.fill_options() });
+        s.save().unwrap();
         let again = Session::new();
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         let o = again.fill_options();
         assert_eq!(((o.threshold * 255.0).round(), o.close_gaps, o.expand), (128.0, true, 20));
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

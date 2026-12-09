@@ -141,6 +141,7 @@ mod tests {
         s.set_settings_folder(dir.to_string_lossy().into_owned());
         s.add_effect(false, tooncraft_engine::effects::BONES);
         s.pick_bone_mode(BoneMode::Transform);
+        s.save().unwrap();
         let again = Session::with_canvas(400, 300, 12);
         again.set_settings_folder(dir.to_string_lossy().into_owned());
         again.add_effect(false, tooncraft_engine::effects::BONES);
@@ -148,6 +149,8 @@ mod tests {
         assert!(again.bone_bar().unwrap().add);
         let kept = crate::settings::AppSettings::load(&dir);
         assert_eq!(kept.bones.mode, 1);
+        drop(again);
+        drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

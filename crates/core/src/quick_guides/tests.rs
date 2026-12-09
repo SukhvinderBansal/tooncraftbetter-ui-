@@ -212,6 +212,7 @@ fn the_session_shows_them_once_kept_with_the_settings_until_reset() {
     s.quick_guide_next();
     assert!(s.quick_guide(744.0, 1133.0).is_none());
     // the next run doesn't show it again
+    s.save().unwrap();
     let again = Session::with_canvas(64, 64, 24);
     again.set_settings_folder(dir.to_string_lossy().into_owned());
     again.editor_shown();
@@ -238,5 +239,7 @@ fn the_session_shows_them_once_kept_with_the_settings_until_reset() {
     again.quick_guide_skip();
     again.show_quick_guide(QuickGuide::IkLoop);
     assert_eq!(again.quick_guide(744.0, 1133.0).map(|v| v.guide), Some(QuickGuide::IkLoop));
+    drop(again);
+    drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

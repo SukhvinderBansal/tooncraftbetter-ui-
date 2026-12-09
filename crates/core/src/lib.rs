@@ -74,6 +74,7 @@ mod reorder_api;
 mod selection_api;
 pub mod settings;
 mod settings_api;
+mod settings_writer;
 mod shape_edit_api;
 mod sharp;
 mod slider_preview;
@@ -1296,9 +1297,10 @@ pub(crate) struct State {
     pub(crate) font_dir: Option<std::path::PathBuf>,
     /// The colour picker's palettes and page, and where they are kept.
     pub(crate) picker: colour_api::Picker,
-    /// The folder the settings are kept in, and the settings as last kept there.
+    /// The settings folder, the last queued snapshot and its serial background writer.
     pub(crate) settings_dir: Option<std::path::PathBuf>,
     pub(crate) kept_settings: Option<settings::AppSettings>,
+    pub(crate) settings_writer: Option<Arc<settings_writer::Writer<settings::AppSettings>>>,
     /// Settings' preferences (those the editor uses are handed to it), the keyboard's shortcuts,
     /// the tab Settings shows, and the shortcut waiting for its keys.
     pub(crate) prefs: settings::Prefs,
@@ -2310,6 +2312,7 @@ impl Session {
             picker: colour_api::Picker::default(),
             settings_dir: None,
             kept_settings: None,
+            settings_writer: None,
             prefs: settings::Prefs::default(),
             keymap: keys::Keymap::default(),
             settings_tab: 0,
@@ -3643,6 +3646,7 @@ impl Session {
     /// are kept first.
     pub fn save(&self) -> Result<bool, FileError> {
         self.with(settings_api::keep_settings);
+        self.flush_settings();
         Ok(self.save_timed()?.is_some())
     }
 

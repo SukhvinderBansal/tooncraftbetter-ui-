@@ -194,7 +194,10 @@ pub use path_api::{
     PathModeLooks, PathOptions, ShapePopoverLooks, path_mode_icon, path_mode_label, path_mode_looks, path_modes,
     shape_popover_looks, shape_preset_picture, shape_presets,
 };
-pub use projects_import::{OPENING, ProjectsImportReport, opening_title};
+pub use projects_import::{
+    LIBRARY_WORK_SHEET_DELAY, LibraryWork, OPENING, ProjectsImportReport, library_work_sheet_delay, library_work_title,
+    opening_title,
+};
 pub use quick_guides::{GuideShape, QuickGuide, QuickGuideView};
 pub use reorder_api::{ListLooks, list_looks, scenes_card};
 pub use selection_api::{

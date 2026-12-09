@@ -18,6 +18,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import io.github.artcraftandroid.tooncraft.core.FileException
 import io.github.artcraftandroid.tooncraft.core.ImportPath
+import io.github.artcraftandroid.tooncraft.core.LibraryWork
+import io.github.artcraftandroid.tooncraft.core.libraryWorkTitle
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.ProjectConfig
 import io.github.artcraftandroid.tooncraft.core.ProjectsImportReport
@@ -558,23 +560,44 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         changed()
     }
 
-    fun duplicateSelected() {
-        try {
-            library.duplicateSelected()
-        } catch (e: FileException) {
-            message = "Not everything could be duplicated: ${e.message}"
+    /**
+     * Project file work under way (Duplicate, Delete, Export's copies), its sheet's title: the projects
+     * screen takes no touches meanwhile and shows the sheet once it takes a moment.
+     */
+    var libraryWork by mutableStateOf<String?>(null)
+        private set
+
+    /** The thread project files are copied, deleted and copied out on: one job at a time, the screen never waiting for it. */
+    private val fileThread: ExecutorService = Executors.newSingleThreadExecutor { job -> Thread(job, "tooncraft-files") }
+    private val fileJobs = FileWork({ fileThread.execute(it) }, { main.post(it) })
+
+    /** [work] run on the files' thread under [kind]'s sheet; [done] with what it returned, or what went wrong, back on this one. */
+    private fun <T> onFiles(kind: LibraryWork, work: () -> T, done: (T?, Exception?) -> Unit) {
+        val started = fileJobs.start(work) { result, e ->
+            libraryWork = null
+            done(result, e)
+            changed()
         }
-        changed()
+        if (started) libraryWork = libraryWorkTitle(kind)
+    }
+
+    /** Why file work failed, to tell: a file's own error as the core says it; anything else logged too. */
+    private fun why(doing: String, e: Exception): String {
+        if (e !is FileException) io.github.artcraftandroid.tooncraft.RunLog.failed(doing, e)
+        return e.message ?: e.javaClass.simpleName
+    }
+
+    fun duplicateSelected() {
+        onFiles(LibraryWork.DUPLICATE, { library.duplicateSelected() }) { _, e ->
+            if (e != null) message = "Not everything could be duplicated: ${why("duplicating", e)}"
+        }
     }
 
     /** The delete alert's Delete: the items it named go for good. */
     fun deleteItems(ids: List<String>) {
-        try {
-            library.deleteItems(ids)
-        } catch (e: FileException) {
-            message = "Not everything could be deleted: ${e.message}"
+        onFiles(LibraryWork.DELETE, { library.deleteItems(ids) }) { _, e ->
+            if (e != null) message = "Not everything could be deleted: ${why("deleting", e)}"
         }
-        changed()
     }
 
     /** The picked files copied for the Import under way, let go of once it is over. */
@@ -677,26 +700,30 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             if (c.moveToFirst()) c.getString(0) else null
         } ?: uri.lastPathSegment ?: uri.toString()
 
-    /** Export: the checked projects handed to the system's share sheet. */
+    /** Export: the checked projects handed to the system's share sheet (copied for it off this thread). */
     fun exportSelected(context: Context) {
-        val files = library.exportSelected()
-        changed()
-        share(context, files)
+        onFiles(LibraryWork.EXPORT, { copyOut(context, library.exportSelected()) }) { out, e -> share(context, out, e) }
     }
 
     /** The damaged project popover's Export (its alert answered OK): its file as it is, shared. */
     fun exportDamaged(context: Context, id: String) {
-        share(context, listOfNotNull(library.exportDamaged(id)))
+        onFiles(LibraryWork.EXPORT, { copyOut(context, listOfNotNull(library.exportDamaged(id))) }) { out, e ->
+            share(context, out, e)
+        }
     }
 
-    /** Project files handed to the system's share sheet. */
-    private fun share(context: Context, files: List<io.github.artcraftandroid.tooncraft.core.ExportFile>) {
-        if (files.isEmpty()) return
+    /** Project files copied for the share sheet: the copies' addresses, and the first that couldn't be copied, told. */
+    private class CopiedOut(val uris: ArrayList<Uri>, val failed: String?)
+
+    /** Project [files] copied where the share sheet hands them out (on the files' thread). */
+    private fun copyOut(context: Context, files: List<io.github.artcraftandroid.tooncraft.core.ExportFile>): CopiedOut {
+        val uris = ArrayList<Uri>()
+        if (files.isEmpty()) return CopiedOut(uris, null)
         val dir = File(context.cacheDir, "export").apply {
             deleteRecursively()
             mkdirs()
         }
-        val uris = ArrayList<Uri>()
+        var failed: String? = null
         for (f in files) {
             val copy = File(dir, f.fileName)
             try {
@@ -704,9 +731,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 uris.add(FileProvider.getUriForFile(context, context.packageName + ".files", copy))
             } catch (e: Exception) {
                 io.github.artcraftandroid.tooncraft.RunLog.failed("exporting a file", e)
-                message = "${f.fileName} couldn't be exported: ${e.message}"
+                if (failed == null) failed = "${f.fileName} couldn't be exported: ${e.message}"
             }
         }
+        return CopiedOut(uris, failed)
+    }
+
+    /** The copies [out] handed to the system's share sheet (on this thread); what went wrong told. */
+    private fun share(context: Context, out: CopiedOut?, e: Exception?) {
+        if (e != null) {
+            message = "It couldn't be exported: ${why("exporting", e)}"
+            return
+        }
+        val copied = out ?: return
+        copied.failed?.let { message = it }
+        val uris = copied.uris
         if (uris.isEmpty()) return
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -722,6 +761,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         plugins.stopAll()
         pauseAutosave()
         saver.shutdown()
+        fileThread.shutdown()
         session.detachWindow()
         session.close()
         library.close()

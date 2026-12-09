@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.artcraftandroid.tooncraft.canvas.CanvasViewModel
+import io.github.artcraftandroid.tooncraft.canvas.FileWork
 import io.github.artcraftandroid.tooncraft.core.Icon
 import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.SettingsButton
@@ -294,6 +295,12 @@ fun SettingsSheet(s: Session, vm: CanvasViewModel, screenW: Float, screenH: Floa
             // the plugins' own cards
             PluginsPage(vm, k.CARD_X, contentTop, cardW, contentH, w, h)
         } else {
+            // Info's sizes read from the disk off the main thread, the page built again once they change
+            if (tab == SettingsTab.INFO) {
+                LaunchedEffect(vm.version) {
+                    if (FileWork.off { s.settingsMeasure() }) vm.settingsChanged(s)
+                }
+            }
             val page = remember(vm.version, tab) { s.settingsPage(tab) }
             val scroll = rememberScrollState()
             val density = LocalDensity.current.density

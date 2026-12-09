@@ -83,6 +83,7 @@ import io.github.artcraftandroid.tooncraft.core.helpRows
 import io.github.artcraftandroid.tooncraft.core.ItemKind
 import io.github.artcraftandroid.tooncraft.core.ProjectLibrary
 import io.github.artcraftandroid.tooncraft.core.openingTitle
+import io.github.artcraftandroid.tooncraft.core.libraryWorkSheetDelay
 import io.github.artcraftandroid.tooncraft.core.LibraryItem
 import io.github.artcraftandroid.tooncraft.core.LibraryView
 import io.github.artcraftandroid.tooncraft.core.ProjectsSizes
@@ -250,7 +251,8 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         val h = maxHeight.value
         val top = 0f
         val bottomInset = 0f
-        val modal = sheet || confirmDelete != null || vm.message != null || exportDamaged != null || lib.importing()
+        val modal = sheet || confirmDelete != null || vm.message != null || exportDamaged != null || lib.importing() ||
+            vm.libraryWork != null
         val covered = modal || popover != null || vm.damaged != null
         val xs = headerPositions(w)
         val widths = headerTextWidths()
@@ -453,7 +455,20 @@ fun ProjectsScreen(vm: CanvasViewModel) {
         ImportSheet(vm, lib, w, h)
         // a project being read (a large one takes a while): over everything, until the editor comes on
         if (vm.opening) ProgressOverlay(w, h, openingTitle(), null, null)
+        // project files being copied or deleted off this thread: its sheet once it takes a moment
+        vm.libraryWork?.let { title -> LibraryWorkSheet(title, w, h) }
     }
+}
+
+/** The sheet over the projects screen while its file work runs ([title]), once it has run a moment. */
+@Composable
+private fun LibraryWorkSheet(title: String, w: Float, h: Float) {
+    var shown by remember(title) { mutableStateOf(false) }
+    LaunchedEffect(title) {
+        delay((libraryWorkSheetDelay() * 1000f).toLong())
+        shown = true
+    }
+    if (shown) ProgressOverlay(w, h, title, null, null)
 }
 
 /**

@@ -213,6 +213,39 @@ pub fn opening_title() -> String {
     OPENING.to_owned()
 }
 
+/// The projects screen's work on project files that the interface runs off its own thread
+/// (Android), the screen waiting under a sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum LibraryWork {
+    /// Duplicate in the select bar.
+    Duplicate,
+    /// Delete, the alert answered.
+    Delete,
+    /// Export: the projects copied where the share sheet hands them out.
+    Export,
+}
+
+/// The sheet's title while `work` runs.
+#[uniffi::export]
+pub fn library_work_title(work: LibraryWork) -> String {
+    match work {
+        LibraryWork::Duplicate => "Duplicating",
+        LibraryWork::Delete => "Deleting",
+        LibraryWork::Export => "Exporting",
+    }
+    .to_owned()
+}
+
+/// How long library work runs before its sheet shows (seconds): a quick one shows none (the
+/// screen takes no touches meanwhile all the same).
+pub const LIBRARY_WORK_SHEET_DELAY: f32 = 0.25;
+
+/// [`LIBRARY_WORK_SHEET_DELAY`], for the interfaces.
+#[uniffi::export]
+pub fn library_work_sheet_delay() -> f32 {
+    LIBRARY_WORK_SHEET_DELAY
+}
+
 #[uniffi::export]
 impl ProjectLibrary {
     /// The projects screen's Import of `files` (picked, dropped on the screen, or one opened with

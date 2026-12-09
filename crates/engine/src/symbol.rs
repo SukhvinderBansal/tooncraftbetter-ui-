@@ -286,6 +286,13 @@ pub const FRAMES_BUDGET: u64 = 64 << 20;
 /// needs some 200 MB of them kept to draw only what changes from frame to frame.
 pub const FRAMES_MOST: u64 = 384 << 20;
 
+/// The most bytes of clip frames a picture drawn when read (see [`Raster::drawn_when_read`]) keeps
+/// while it is drawn: made once and drawn into what holds it, as a thumbnail is, each frame drawn
+/// on the way is needed no more once drawn into its holder (one shown by several holders is drawn
+/// again past it). Kept all, a big rig's frame held some 900 MB more at once on its way, past what
+/// a tablet's allocator gives blocks of a tile's size.
+pub const DRAWN_WHEN_READ_MOST: u64 = FRAMES_BUDGET;
+
 /// The most clip frames kept laid out, and how many beyond those the last frame used.
 pub const LAID_MOST: usize = 4096;
 pub const LAID_BEYOND: usize = 512;
@@ -442,14 +449,17 @@ struct KeptLayout {
 
 /// What a symbol layer's picture given with its layout is drawn from when something reads it: the
 /// project's symbol clips (shared with it as they were), the file's ids, the videos, the open
-/// symbol's stand-in, and the size effects inside clips are worked on within.
-#[derive(Debug)]
+/// symbol's stand-in, the size effects inside clips are worked on within, and the most bytes of
+/// clip frames one drawing keeps on its way.
+#[derive(Clone, Debug)]
 struct Sources {
     symbols: crate::project::Symbols,
     ids: FileIds,
     videos: Vec<crate::video::Video>,
     open: Option<Symbol>,
     effect_cap: u32,
+    /// The most bytes of clip frames one drawing keeps on the way (see [`DRAWN_WHEN_READ_MOST`]).
+    most: u64,
 }
 
 /// A symbol layer's picture made away from the project: the clip, frame and canvas it shows, the
@@ -1575,24 +1585,32 @@ impl Sources {
     /// Clip `clip`'s frame `frame` drawn and cut to `canvas`, as [`clip_frame_cut`] draws it for a
     /// symbol layer inside the clips of `chain`.
     fn draw(&self, clip: Id, frame: u32, canvas: (u32, u32), chain: &[Id]) -> Raster {
+        self.draw_counting(clip, frame, canvas, chain).0
+    }
+
+    /// As [`Sources::draw`], with the most bytes of clip frames it kept at once on the way.
+    fn draw_counting(&self, clip: Id, frame: u32, canvas: (u32, u32), chain: &[Id]) -> (Raster, u64) {
+        // (the frames on the way kept within its budget: each goes to its holder as a copy)
         let mut pictures = SymbolPictures {
             ids: self.ids.clone(),
             videos: self.videos.clone(),
             wait: true,
             open: self.open.clone(),
             effect_cap: Some(self.effect_cap),
+            most: Some(self.most),
             ..SymbolPictures::default()
         };
         let found = match self.open.as_ref() {
             Some(open) if open.clip.id == clip => Some(open),
             _ => self.symbols.iter().find(|s| s.clip.id == clip),
         };
-        match found {
+        let picture = match found {
             Some(s) if !chain.contains(&clip) => {
                 clip_frame_cut(&self.symbols, s, frame, canvas, &mut pictures, &mut chain.to_vec())
             }
             _ => Raster::new(canvas.0, canvas.1),
-        }
+        };
+        (picture, pictures.frames_peak)
     }
 }
 
@@ -1899,6 +1917,7 @@ impl Project {
             videos: self.videos.clone(),
             open,
             effect_cap,
+            most: DRAWN_WHEN_READ_MOST,
         })
     }
 
@@ -3281,6 +3300,71 @@ mod tests {
         let kept: HashSet<u32> = here.frames_made().into_iter().map(|((_, f), _)| f).collect();
         assert_eq!(kept.len(), 3);
         assert!(kept.contains(&8) && !kept.contains(&5), "{kept:?}");
+    }
+
+    /// A picture drawn when read (a symbol layer laid out for the GPU gives one, read when what
+    /// holds it is drawn on the processor) kept every frame drawn on its way until it was done: a
+    /// big rig's frame held some 900 MB more at once, past what a tablet's allocator gives blocks
+    /// of a tile's size, then let all of it go. Within its budget the frames it keeps at once stay
+    /// near the budget, it draws as quickly, and the picture is the same.
+    #[test]
+    fn a_picture_drawn_when_read_keeps_the_frames_on_its_way_within_a_budget() {
+        // a rig of limbs, each a clip of two parts of its own, each part a clip wholly painted
+        const LIMBS: usize = 12;
+        let side = 128;
+        let mut p = Project::new("s", side, side, 24);
+        let mut limbs = Vec::new();
+        for k in 0..LIMBS {
+            let mut parts = Vec::new();
+            for j in 0..2 {
+                let mut row = p.new_animation_layer("Part");
+                let mut d = p.new_drawing(1, 1);
+                let a = 40 + (k * 2 + j) as u8 * 8;
+                d.layers[0].pixels.paste(0, 0, side, side, &[a, 255 - a, 90, 160].repeat((side * side) as usize));
+                row.drawings = vec![d];
+                let id = p.new_symbol(&format!("Part {k}.{j}"), (side, side), 24, vec![row]);
+                parts.push(p.new_symbol_layer("Use", id, Vec2::ZERO));
+            }
+            let mut row = p.new_animation_layer("Limb");
+            let mut d = p.new_drawing(1, 1);
+            d.layers = parts;
+            row.drawings = vec![d];
+            let id = p.new_symbol(&format!("Limb {k}"), (side, side), 24, vec![row]);
+            limbs.push(p.new_symbol_layer("Use", id, Vec2::ZERO));
+        }
+        let mut row = p.new_animation_layer("Rig");
+        let mut d = p.new_drawing(1, 1);
+        d.layers = limbs;
+        row.drawings = vec![d];
+        let rig = p.new_symbol("Rig", (side, side), 24, vec![row]);
+        let scene = p.scenes[0].id;
+        let frame = u64::from(side * side * 4);
+        let src = p.sources(None, 4096);
+        assert_eq!(src.most, DRAWN_WHEN_READ_MOST);
+        let drawn = |most: u64| {
+            let sources = Sources { most, ..(*src).clone() };
+            let started = Instant::now();
+            let (picture, peak) = sources.draw_counting(rig, 1, (side, side), &[scene]);
+            (picture, peak, started.elapsed())
+        };
+        // every frame on the way kept (as before), then within a budget of four of them
+        let budget = 4 * frame;
+        let (before, before_peak, before_took) = drawn(u64::MAX);
+        let (now, now_peak, now_took) = drawn(budget);
+        println!(
+            "a rig of {LIMBS} limbs of 2 parts drawn when read: frames kept at once {} KB before, {} KB within a {} KB \
+             budget; drawn in {:.1} ms before, {:.1} ms now",
+            before_peak >> 10,
+            now_peak >> 10,
+            budget >> 10,
+            before_took.as_secs_f64() * 1000.0,
+            now_took.as_secs_f64() * 1000.0
+        );
+        assert!(before_peak >= (LIMBS as u64 * 3) * frame, "{before_peak}");
+        assert!(now_peak <= budget + frame, "{now_peak}");
+        assert!(now_took <= before_took * 3 + Duration::from_millis(100), "{now_took:?} against {before_took:?}");
+        assert_eq!(now.read_rect(now.bounds()), before.read_rect(before.bounds()));
+        assert!(now.pixel(5, 5)[3] > 0);
     }
 
     /// A frame left owed by a pass (past the frames' budget, to be drawn ahead) and drawn after by

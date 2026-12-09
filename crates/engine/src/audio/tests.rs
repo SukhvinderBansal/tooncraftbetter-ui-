@@ -334,3 +334,81 @@ fn a_sound_is_taken_to_another_rate_between_its_samples() {
     assert!((rr + l).abs() < 1e-4);
     assert_eq!(s.resampled(48_000), s);
 }
+
+/// Every sound kept is a 16-bit WAV file: its samples are read where the file holds them (sharing
+/// the file, no copy beside it), the same ones a copy of them reads, and heard, cut, summed up and
+/// written the same; files of any other kind are read into samples of their own, as before.
+#[test]
+fn a_kept_wav_files_samples_are_read_in_place_as_a_copy_reads_them() {
+    for channels in [1u16, 2] {
+        let pcm = sine(44_100, channels, 440.0, 0.8, 4410);
+        let file = Arc::new(wav::encode(&pcm));
+        let kept = decode_kept(&file).unwrap();
+        assert!(kept.samples.is_in_file() && kept.samples.own_bytes() == 0);
+        assert_eq!(Arc::strong_count(&file), 2, "the file shared");
+        assert_eq!(kept, pcm);
+        assert_eq!(kept, wav::decode(&file).unwrap());
+        // heard, cut, taken to another rate, summed up and written as the copy is
+        let copy = Arc::new(pcm.clone());
+        let kept = Arc::new(kept);
+        let piece =
+            |pcm: &Arc<Pcm>| Piece { pcm: pcm.clone(), at: 0.01, from: 0.02, length: 0.05, volume: Volume::plain(0.7) };
+        assert_eq!(mix(&[piece(&kept)], 48_000, 2, 0.0, 4000), mix(&[piece(&copy)], 48_000, 2, 0.0, 4000));
+        assert_eq!(kept.slice(100, 300), copy.slice(100, 300));
+        assert_eq!(kept.resampled(48_000), copy.resampled(48_000));
+        assert_eq!(Peaks::of(&kept), Peaks::of(&copy));
+        assert_eq!(wav::encode(&kept), *file);
+        // a copy of it shares the file too
+        let again = (*kept).clone();
+        assert!(again.samples.is_in_file() && Arc::strong_count(&file) == 3);
+    }
+    // a chunk of another kind before the data and a stray byte past the last whole frame
+    let mut d = Vec::new();
+    for v in [1000i16, -1000, 32767, -32768, 5] {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.push(7);
+    let file = Arc::new(wav_of(1, 2, 48_000, 16, &d));
+    let kept = decode_kept(&file).unwrap();
+    assert!(kept.samples.is_in_file());
+    assert_eq!((kept.rate, kept.channels), (48_000, 2));
+    assert_eq!(kept.samples, vec![1000, -1000, 32767, -32768]);
+    assert_eq!(kept, wav::decode(&file).unwrap());
+    // a sound made of the file reads it in place
+    let sound = Sound::new(1, "Song", SoundType::Wav, wav::encode(&sine(44_100, 2, 220.0, 0.5, 1000)));
+    assert!(sound.pcm.as_ref().is_some_and(|p| p.samples.is_in_file()) && Arc::strong_count(&sound.bytes) == 2);
+    assert_eq!((sound.channels, sound.rate, sound.duration), (2, 44_100, 1000.0 / 44_100.0));
+    // other kinds: samples of their own, as a copy reads them
+    let mut d24 = Vec::new();
+    for v in [0x40_0000i32, -0x40_0000, 0x7F_FFFF] {
+        d24.extend_from_slice(&v.to_le_bytes()[..3]);
+    }
+    let mut d4 = Vec::new();
+    for v in [16384i16, 8192, -16384, -8192] {
+        d4.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut be = Vec::new();
+    for v in [1000i16, -1000] {
+        be.extend_from_slice(&v.to_be_bytes());
+    }
+    let others = [
+        wav_of(1, 1, 8000, 8, &[128, 192, 64, 255]),
+        wav_of(1, 1, 48_000, 24, &d24),
+        wav_of(3, 1, 48_000, 32, &0.5f32.to_le_bytes()),
+        wav_of(1, 4, 22_050, 16, &d4),
+        aiff_of(b"AIFF", None, 1, 16, &be),
+    ];
+    for f in others {
+        let p = decode_kept(&Arc::new(f.clone())).unwrap();
+        assert!(!p.samples.is_in_file() && p.samples.own_bytes() == p.samples.len() * 2);
+        assert_eq!(Some(p), decode(&f));
+    }
+    // samples asked for past the bytes, or off a sample's boundary in memory, aren't read in place
+    let bytes = Arc::new(vec![0u8; 9]);
+    assert!(Samples::in_file(&bytes, 0, 4).is_some());
+    assert!(Samples::in_file(&bytes, 2, 4).is_none());
+    assert!(Samples::in_file(&bytes, usize::MAX, 1).is_none());
+    if (bytes.as_ptr() as usize).is_multiple_of(2) {
+        assert!(Samples::in_file(&bytes, 1, 2).is_none());
+    }
+}

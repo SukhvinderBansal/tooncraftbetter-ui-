@@ -1431,7 +1431,7 @@ fn movie_sound(project: &Project, steps: &[Step], rate: u32, fps: u32) -> Option
         // the k-th) and how far into it
         let into = u64::from(at.frame.max(1) - 1) * fps + (k as u64 * rate) % fps;
         let start = (sr * into as f64 / (fps as f64 * clip.rate())).trunc() / sr;
-        samples.extend(audio::mix::mix_pcm(own, audio::RATE, 2, start, n).samples);
+        samples.extend(audio::mix::mix_pcm(own, audio::RATE, 2, start, n).samples.iter());
     }
     Some(Pcm::new(audio::RATE, 2, samples))
 }

@@ -11,10 +11,11 @@ impl Editor {
         self.effects.kept_bytes()
     }
 
-    /// The bytes the project's sound files take, and their decoded samples.
+    /// The bytes the project's sound files take, and their decoded samples beside them (none for
+    /// those read in place from their files).
     pub(crate) fn sound_bytes(&self) -> (u64, u64) {
         self.project.sounds.iter().fold((0, 0), |(files, samples), s| {
-            let decoded = s.pcm.as_ref().map_or(0, |p| p.samples.len() as u64 * 2);
+            let decoded = s.pcm.as_ref().map_or(0, |p| p.samples.own_bytes() as u64);
             (files + s.bytes.len() as u64, samples + decoded)
         })
     }

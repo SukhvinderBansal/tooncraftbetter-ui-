@@ -156,7 +156,8 @@ impl Editor {
         let id = self.project.new_id();
         let mut sound = Sound::new(id, &name, SoundType::Wav, Vec::new());
         sound.bytes = Arc::new(wav::encode(&kept));
-        sound.set_pcm(kept);
+        // (its samples read where the file holds them, not kept again beside it)
+        sound.set_pcm(audio::decode_kept(&sound.bytes).unwrap_or(kept));
         sound.duration = pcm.seconds();
         self.project.sounds.push(sound);
         Some(id)

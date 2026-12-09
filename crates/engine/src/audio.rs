@@ -8,7 +8,9 @@
 //!
 //! Every sound is kept as a 16-bit WAV file at 44.1 kHz (with the channels it came with): sounds
 //! taken in are turned into one (the system decodes MP3, AAC and FLAC; WAV and AIFF are read here),
-//! recordings are made as one. Samples are kept as 16-bit numbers, one or two channels interleaved.
+//! recordings are made as one. Samples are kept as 16-bit numbers, one or two channels interleaved:
+//! a 16-bit WAV file's are read where the file holds them ([`Samples`]), so that a sound takes the
+//! memory of its file once, not again beside it.
 //!
 //! A piece's volume is in decibels: 0 leaves it as it is, −30 and below is silence, +10 the
 //! loudest; it may be keyed. Its offset is in frames: at scene frame `f` a piece on frames
@@ -88,7 +90,106 @@ pub const MOST_CHANNELS: u16 = 2;
 pub struct Pcm {
     pub rate: u32,
     pub channels: u16,
-    pub samples: Vec<i16>,
+    pub samples: Samples,
+}
+
+/// A sound's 16-bit samples, read as a slice: held on their own, or read where a 16-bit WAV file's
+/// bytes hold them (shared with the file, never copied: a ten-minute stereo sound is 106 MB once
+/// rather than twice).
+#[derive(Clone)]
+pub struct Samples(Held);
+
+#[derive(Clone)]
+enum Held {
+    Own(Vec<i16>),
+    /// `len` samples from byte `at` of a file, little-endian, as the machine reads them (checked
+    /// when made: the bytes lie on a sample's boundary in memory).
+    InFile {
+        bytes: Arc<Vec<u8>>,
+        at: usize,
+        len: usize,
+    },
+}
+
+impl Samples {
+    /// The `len` samples from byte `at` of `bytes` (16-bit, little-endian), read in place; none
+    /// where the bytes don't hold them, or can't be read as samples where they lie (a machine
+    /// reading numbers the other way round, or bytes off a sample's boundary in memory).
+    pub fn in_file(bytes: &Arc<Vec<u8>>, at: usize, len: usize) -> Option<Samples> {
+        let end = len.checked_mul(2).and_then(|n| n.checked_add(at))?;
+        let part = bytes.get(at..end)?;
+        if !cfg!(target_endian = "little") || bytemuck::try_cast_slice::<u8, i16>(part).is_err() {
+            return None;
+        }
+        Some(Samples(Held::InFile { bytes: Arc::clone(bytes), at, len }))
+    }
+
+    /// Whether they are read in place from a file's bytes (taking no memory of their own).
+    pub fn is_in_file(&self) -> bool {
+        matches!(self.0, Held::InFile { .. })
+    }
+
+    /// The bytes they take beside the file they came from.
+    pub fn own_bytes(&self) -> usize {
+        match &self.0 {
+            Held::Own(v) => v.len() * 2,
+            Held::InFile { .. } => 0,
+        }
+    }
+}
+
+impl std::ops::Deref for Samples {
+    type Target = [i16];
+
+    fn deref(&self) -> &[i16] {
+        match &self.0 {
+            Held::Own(v) => v,
+            Held::InFile { bytes, at, len } => {
+                let part = bytes.get(*at..at.saturating_add(len.saturating_mul(2))).unwrap_or_default();
+                bytemuck::try_cast_slice(part).unwrap_or_default()
+            }
+        }
+    }
+}
+
+impl From<Vec<i16>> for Samples {
+    fn from(v: Vec<i16>) -> Samples {
+        Samples(Held::Own(v))
+    }
+}
+
+impl Default for Samples {
+    fn default() -> Samples {
+        Samples(Held::Own(Vec::new()))
+    }
+}
+
+impl PartialEq for Samples {
+    fn eq(&self, other: &Samples) -> bool {
+        **self == **other
+    }
+}
+
+impl PartialEq<Vec<i16>> for Samples {
+    fn eq(&self, other: &Vec<i16>) -> bool {
+        **self == *other.as_slice()
+    }
+}
+
+impl std::fmt::Debug for Samples {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+/// A frame of more than two channels (−1..1) folded into two 16-bit samples: the even channels'
+/// mean on the left, the odd ones' on the right.
+pub(crate) fn folded(frame: &[f32]) -> [i16; 2] {
+    let n = frame.len().max(1);
+    let (left, right) = (n.div_ceil(2) as f32, (n / 2).max(1) as f32);
+    let l: f32 = frame.iter().step_by(2).sum();
+    let r: f32 = frame.iter().skip(1).step_by(2).sum();
+    [to_i16(l / left), to_i16(r / right)]
 }
 
 /// A sample in −1..1 as a 16-bit number (1 is the largest, 32767).
@@ -111,7 +212,7 @@ impl Pcm {
         let channels = if (1..=MOST_CHANNELS).contains(&channels) { channels } else { 1 };
         let mut samples = samples;
         samples.truncate(samples.len() - samples.len() % usize::from(channels));
-        Pcm { rate: rate.max(1), channels, samples }
+        Pcm { rate: rate.max(1), channels, samples: samples.into() }
     }
 
     /// Samples in −1..1 of any number of channels interleaved; more than two folded into two
@@ -121,13 +222,9 @@ impl Pcm {
         if n <= usize::from(MOST_CHANNELS) {
             return Pcm::new(rate, channels.max(1), samples.iter().map(|v| to_i16(*v)).collect());
         }
-        let (left, right) = (n.div_ceil(2) as f32, (n / 2) as f32);
         let mut out = Vec::with_capacity(samples.len() / n * 2);
         for frame in samples.chunks_exact(n) {
-            let l: f32 = frame.iter().step_by(2).sum();
-            let r: f32 = frame.iter().skip(1).step_by(2).sum();
-            out.push(to_i16(l / left));
-            out.push(to_i16(r / right));
+            out.extend(folded(frame));
         }
         Pcm::new(rate, 2, out)
     }
@@ -145,7 +242,8 @@ impl Pcm {
     /// Frame `i` as left and right (a single channel heard on both); silence past the end.
     pub fn frame(&self, i: usize) -> (f32, f32) {
         let c = usize::from(self.channels.max(1));
-        let at = |k: usize| self.samples.get(i * c + k).map_or(0.0, |v| from_i16(*v));
+        let samples: &[i16] = &self.samples;
+        let at = |k: usize| samples.get(i * c + k).map_or(0.0, |v| from_i16(*v));
         if c == 1 {
             let v = at(0);
             (v, v)
@@ -199,7 +297,7 @@ impl Pcm {
         Pcm {
             rate: self.rate,
             channels: self.channels,
-            samples: self.samples.get(start..end).unwrap_or_default().to_vec(),
+            samples: self.samples.get(start..end).unwrap_or_default().to_vec().into(),
         }
     }
 }
@@ -269,7 +367,7 @@ impl Sound {
             video: None,
         };
         if kind.read_here()
-            && let Some(pcm) = decode(&s.bytes)
+            && let Some(pcm) = decode_kept(&s.bytes)
         {
             s.set_pcm(pcm);
         }
@@ -284,6 +382,12 @@ impl Sound {
         self.peaks = Some(Arc::new(peaks::Peaks::of(&pcm)));
         self.pcm = Some(Arc::new(pcm));
     }
+}
+
+/// As [`decode`], for a file kept: a 16-bit WAV file's samples (every sound kept is one) read in
+/// place from its bytes, shared with them rather than copied.
+pub fn decode_kept(bytes: &Arc<Vec<u8>>) -> Option<Pcm> {
+    wav::in_place(bytes).or_else(|| decode(bytes))
 }
 
 /// Reads a sound file of a kind the engine reads itself (WAV, AIFF), by what its bytes show.

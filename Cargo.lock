@@ -3817,6 +3817,7 @@ dependencies = [
 name = "tooncraft-engine"
 version = "0.0.1"
 dependencies = [
+ "bytemuck",
  "delaunator",
  "harfrust",
  "i_overlay",

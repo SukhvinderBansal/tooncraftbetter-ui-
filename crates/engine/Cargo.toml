@@ -11,6 +11,8 @@ description = "ToonCraft's animation and drawing engine: the document model, str
 workspace = true
 
 [dependencies]
+# Sounds: a 16-bit WAV file's bytes read in place as its samples.
+bytemuck = { workspace = true }
 serde_json = { workspace = true }
 miniz_oxide = { workspace = true }
 i_overlay = { workspace = true }

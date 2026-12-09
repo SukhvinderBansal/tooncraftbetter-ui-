@@ -50,7 +50,9 @@ pub(crate) struct SharpVectors {
     shown: Option<Arc<Sharp>>,
     making: Option<Making>,
     target: (u32, u32),
-    /// Whether the renderer was still sending the last ones (see `Renderer::sharp_sending`).
+    /// Whether the renderer is sending the pictures (see `Renderer::sharp_sending`): as it was at
+    /// the frame's start, and from when new ones are handed to it until the next frame's start
+    /// says otherwise (those taking more than the frame to send are wanted further frames).
     sending: bool,
 }
 
@@ -144,6 +146,7 @@ impl SharpVectors {
                 let (plane, holds, done) = (m.plane, m.holds, std::mem::take(&mut m.done));
                 self.making = None;
                 gpu::let_go(self.shown.replace(Arc::new(Sharp::new(plane, holds, done))));
+                self.sending = true;
             } else {
                 return self.shown.clone();
             }
@@ -175,6 +178,7 @@ impl SharpVectors {
             if kept.is_some() && done.len() != before {
                 // (a layer no longer shown: its picture goes)
                 gpu::let_go(self.shown.replace(Arc::new(Sharp::new(plane, holds, done))));
+                self.sending = true;
             }
             return self.shown.clone();
         }

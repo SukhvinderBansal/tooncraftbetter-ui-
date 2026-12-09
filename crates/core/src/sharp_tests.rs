@@ -109,6 +109,7 @@ fn until_settled_noted(
         one(r);
     }
     assert!(!s.wants_frames(), "settled within 20 s");
+    assert!(!r.sharp_sending(), "the frames stopped with sharp pictures still to send");
     // (and one more: the pictures sent last frame shown)
     one(r);
     (times, notes.join(" "))
@@ -202,6 +203,53 @@ fn twenty_vector_layers_at_400_percent_never_hold_a_frame_up() {
         assert!(most(times) < Duration::from_millis(20), "{what}: a frame took {:?}", most(times));
     }
     assert!(settled < Duration::from_secs(5), "sharp in {settled:?}");
+}
+
+/// A zoom's sharp pictures, handed to the renderer by the frame that finds them drawn and taking
+/// more than that frame to send, keep the frames coming until they are all sent and shown: the
+/// frames stopped there before, the pictures left half sent (the last ones showing, scaled) until
+/// something else asked for a frame, which then sent the rest and showed them all at once.
+#[test]
+fn a_zooms_sharp_pictures_sent_over_frames_are_shown_before_the_frames_stop() {
+    let Some(gpu) = Gpu::headless().map_err(|e| eprintln!("skipped: {e}")).ok() else { return };
+    let size = (1024, 1024);
+    let quads: Vec<([f32; 4], u32)> = (0..12)
+        .map(|i| {
+            let x = 150.3 + 7.0 * i as f32;
+            ([x, 140.0, 380.0, 370.0], 0x0a0a0a * (i % 15 + 1))
+        })
+        .collect();
+    let s = session_at(vector_project((512, 512), &quads), size, 1.0);
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let out = target(&gpu, size);
+    until_settled(&s, &gpu, &mut r, &out, size);
+    let mid = Vec2::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
+    s.with(|st| st.editor.gesture(mid, Vec2::ZERO, 4.0, 0.0));
+    // frames as the app makes them: while the session wants them
+    let (mut frames, mut sending) = (0, 0);
+    let began = Instant::now();
+    loop {
+        frame(&s, &gpu, &mut r, &out, size);
+        frames += 1;
+        sending += usize::from(r.sharp_sending());
+        if !s.wants_frames() {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "settled within 20 s");
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    eprintln!("zoomed to 400 %: {frames} frames, {sending} of them with sharp pictures left to send after them");
+    assert!(!r.sharp_sending(), "the frames stopped with sharp pictures still to send");
+    assert!(sending >= 2, "sent over more than a frame ({sending})");
+    // what shows then is what shows once every picture is sent
+    let shown = read_texture(&gpu, &out, size.0, size.1).unwrap();
+    for _ in 0..100 {
+        frame(&s, &gpu, &mut r, &out, size);
+        if !r.sharp_sending() {
+            break;
+        }
+    }
+    assert!(read_texture(&gpu, &out, size.0, size.1).unwrap() == shown, "the frames stopped before it showed");
 }
 
 #[test]

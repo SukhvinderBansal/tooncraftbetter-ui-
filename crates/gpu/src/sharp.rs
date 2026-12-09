@@ -39,6 +39,11 @@ pub const SHARP_SEND_TILES: usize = 384;
 /// millisecond).
 pub(crate) const SHARP_LET_GO_TEXTURES: usize = 4;
 
+/// Textures of sharp pictures no longer shown are kept for the next ones (see
+/// `Renderer::sharp_spare`) while they take at most this part (one in so many) of the budget for
+/// pictures not shown.
+pub(crate) const SHARP_SPARE_PART: u64 = 2;
+
 /// `t` dropped away from the frames, on a thread of its own: a screen's worth of pictures' tiles
 /// takes milliseconds to let go of. (Here, should the thread not start.)
 pub fn let_go<T: Send + 'static>(t: T) {
@@ -231,12 +236,20 @@ pub(crate) fn view_in(view: ViewMap, plane: [f32; 6]) -> ViewMap {
     invert(plane).map_or(view, |back| then(back, view))
 }
 
+/// The bit set in every sharp picture's texture id (see [`texture_id`]), in no layer's id.
+const TEXTURE_ID_BIT: u64 = 1 << 63;
+
 /// The id of `s`'s texture, `layer`'s sharp picture: one for each picture, so that the next one
 /// is sent while this one shows.
 pub(crate) fn texture_id(layer: u64, s: &SharpLayer) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (layer, s.pixels.stamp(), s.at, s.pixels.width(), s.pixels.height()).hash(&mut h);
-    h.finish() | (1 << 63)
+    h.finish() | TEXTURE_ID_BIT
+}
+
+/// Whether `id` is a sharp picture's texture's (see [`texture_id`]): a picture that never changes.
+pub(crate) fn is_texture_id(id: u64) -> bool {
+    id & TEXTURE_ID_BIT != 0
 }
 
 /// Whether a picture placed by `transform` is scaled up past [`NEAREST_ABOVE`].

@@ -178,37 +178,107 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
     let s = sharp_of(&ids, view, size);
     let drawing = started.elapsed() / 20;
     let f = frame(canvas, ids.iter().map(|(id, _, own)| layer(*id, own)).collect());
-    let time = |r: &mut Renderer| {
+    let out = target(&gpu, size);
+    let out_view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    // a frame as the app has it (drawn, submitted, done on the GPU), then read back apart (a
+    // tablet's GPU takes 12-17 ms to read back the 16 MB): its time and textures made, the pixels
+    let time = |r: &mut Renderer, view: [f32; 6]| {
+        let made = r.textures_made();
         let t = Instant::now();
-        let px = shown(&gpu, r, &f, view, size);
-        (t.elapsed(), px)
+        let cmds = r.render(&gpu.device, &gpu.queue, &f, &out_view, size, view, [0.2, 0.2, 0.2, 1.0]);
+        gpu.queue.submit([cmds]);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let took = t.elapsed();
+        let t = Instant::now();
+        let px = read_texture(&gpu, &out, size.0, size.1).unwrap();
+        (took, r.textures_made() - made, px, t.elapsed())
     };
     // the canvas's pictures shown first (as the app shows them until the sharp ones come)
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-    let (p_first, _) = time(&mut r);
-    let (p_held, plain) = time(&mut r);
-    // then the sharp ones: sent a frame's share at a time, the canvas's showing meanwhile
-    r.set_sharp(Some(s));
-    let mut sending = Vec::new();
-    while r.sharp_sending() {
-        let (t, px) = time(&mut r);
-        assert!(!r.sharp_sending() || px == plain, "the last pictures show while the next are sent");
-        sending.push(t);
-        assert!(sending.len() < 100);
+    let (p_first, ..) = time(&mut r, view);
+    let (p_held, _, plain, read) = time(&mut r, view);
+    // then the sharp ones: sent a frame's share at a time, the last ones showing meanwhile; at each
+    // pan the next ones (from the second pan on in the textures those before the last left, as far
+    // as they fit: the last ones show while the next are sent)
+    let painted = |s: &Sharp| -> u64 {
+        let bytes = |l: &tooncraft_gpu::SharpLayer| {
+            let b = l.pixels.content_tile_bounds();
+            u64::from(b.width()) * u64::from(b.height()) * 4
+        };
+        s.layers.values().map(bytes).sum::<u64>()
+    };
+    let canvas_bytes = r.texture_bytes().layers;
+    let pan = |dx: f32, dy: f32| [4.0, 0.0, 0.0, 4.0, -2560.0 - dx, -1400.0 - dy];
+    let mut rounds = Vec::new();
+    for (round, view) in [view, pan(37.0, 21.0), pan(70.0, 45.0)].into_iter().enumerate() {
+        let s = if round == 0 { s.clone() } else { sharp_of(&ids, view, size) };
+        let before = if round == 0 { plain.clone() } else { time(&mut r, view).2 };
+        r.set_sharp(Some(s.clone()));
+        let (mut sending, mut made) = (Vec::new(), 0);
+        while r.sharp_sending() {
+            let (t, m, px, _) = time(&mut r, view);
+            assert!(!r.sharp_sending() || px == before, "the last pictures show while the next are sent");
+            sending.push((t, m));
+            made += m;
+            assert!(sending.len() < 100);
+        }
+        let (s_first, _, sharp, _) = time(&mut r, view);
+        // (at a pan the last ones show the same pixels: only the canvas's differ)
+        assert!(round > 0 || sharp != before);
+        let (s_held, ..) = time(&mut r, view);
+        let most = sending.iter().map(|s| s.0).max().unwrap_or_default();
+        let each: Vec<String> = sending
+            .iter()
+            .map(|(t, m)| format!("{:.1}{}", t.as_secs_f64() * 1000.0, "*".repeat(*m as usize)))
+            .collect();
+        eprintln!(
+            "round {round}: sent over {} frames (ms, * a texture made): {}; first sharp {s_first:?}, held {s_held:?}",
+            sending.len(),
+            each.join(" ")
+        );
+        if round == 0 {
+            // (sharp pictures never change: their textures hold what is painted, no room round it)
+            let bytes = r.texture_bytes().layers - canvas_bytes;
+            eprintln!("the sharp pictures' textures {} MB, {} MB painted", bytes >> 20, painted(&s) >> 20);
+            assert!(bytes <= painted(&s) * 3 / 2, "sharp textures {} MB", bytes >> 20);
+        } else {
+            // the textures written over show what a renderer making them anew shows
+            let mut fresh = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            fresh.set_sharp(Some(s.clone()));
+            let mut anew = time(&mut fresh, view).2;
+            while fresh.sharp_sending() {
+                anew = time(&mut fresh, view).2;
+            }
+            assert!(anew == sharp, "a texture written over shows what it held");
+        }
+        rounds.push((made, most, s_first, s_held));
     }
-    let (s_first, sharp) = time(&mut r);
-    assert!(sharp != plain);
-    let (s_held, _) = time(&mut r);
-    let most = sending.iter().max().copied().unwrap_or_default();
-    eprintln!("20 vector layers at 400 %: a picture {drawing:?}; the canvas's first {p_first:?}, held {p_held:?}");
     eprintln!(
-        "sent over {} frames, the longest {most:?}; first sharp {s_first:?}, held {s_held:?} (with reading back)",
-        sending.len()
+        "20 vector layers at 400 %: a picture {drawing:?}; the canvas's first {p_first:?}, held {p_held:?}; reading \
+         back {read:?} (not in the frames' times)"
     );
     assert!(drawing < Duration::from_millis(250), "a layer's picture {drawing:?}");
-    for t in [most, s_first, s_held] {
-        assert!(t < Duration::from_millis(20), "a frame took {t:?}");
+    let (made, ..) = rounds[2];
+    assert!(made <= 5, "at the second pan {made} of 20 textures made anew, not taken from those let go of");
+    for (_, most, s_first, s_held) in rounds {
+        for t in [most, s_first, s_held] {
+            assert!(t < Duration::from_millis(20), "a frame took {t:?}");
+        }
     }
+}
+
+/// A target `size` pixels to draw into and read back.
+fn target(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test target"),
+        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
 }
 
 /// Bars 2 pixels wide every 5 across a 256² square: scaled down four times they are finer than

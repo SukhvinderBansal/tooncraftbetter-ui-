@@ -264,6 +264,9 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tooncraft"),
             required_limits: adapter.limits(),
+            // (memory taken in blocks of 8 to 64 MB: with blocks of 16 MB at most a tablet's frames
+            // came slower, each 2048² picture's texture filling a block alone, taken and let go of
+            // with it)
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
@@ -960,6 +963,32 @@ fn cover_within(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), w
     let (x0, y0) = ((x0 - margin).max(within[0]), (y0 - margin).max(within[1]));
     let x1 = (x1 + margin).min(within[2]).max(x0 + 1);
     let y1 = (y1 + margin).min(within[3]).max(y0 + 1);
+    placed([x0, y0, x1, y1], grid, full)
+}
+
+/// The tiles a sharp picture's texture covers more than it needs each way, as a whole number of
+/// [`STILL_STEP`] tiles: a texture let go of then fits the next ones more often (see
+/// [`Renderer::sharp_spare`]).
+const STILL_STEP: i32 = 4;
+
+/// As [`cover_within`] for a picture that never changes (a sharp picture: one drawn again is
+/// another texture): what is painted, with no margin to be painted further into (four times the
+/// bytes for a screen's worth of them, each new memory block the device takes for them holding a
+/// frame up), only grown to a whole number of [`STILL_STEP`] tiles each way.
+fn cover_still(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), within: [i32; 4]) -> Placement {
+    let [x0, y0, x1, y1] = painted.unwrap_or([0, 0, 1, 1]);
+    // grown on past the end, or back past the start where the end can't go further
+    let grow = |a: i32, b: i32, lo: i32, hi: i32| {
+        let want = ((b - a).max(1) + STILL_STEP - 1) / STILL_STEP * STILL_STEP;
+        let end = a.saturating_add(want).min(hi).max(a + 1);
+        (end.saturating_sub(want).max(lo).min(a), end)
+    };
+    let ((x0, x1), (y0, y1)) = (grow(x0, x1, within[0], within[2]), grow(y0, y1, within[1], within[3]));
+    placed([x0, y0, x1, y1], grid, full)
+}
+
+/// The placement over tiles `[x0, y0, x1, y1)` of a picture `full` pixels across a grid of `grid`.
+fn placed([x0, y0, x1, y1]: [i32; 4], grid: (u32, u32), full: (u32, u32)) -> Placement {
     let tiles = ((x1 - x0) as u32, (y1 - y0) as u32);
     // on the grid the last tiles end at the picture's edge; past it, whole
     let t = i64::from(TILE);
@@ -1677,6 +1706,11 @@ pub struct Renderer {
     /// Textures of sharp pictures no longer shown, let go of a few a frame: a screen's worth at
     /// once holds a frame up.
     sharp_retired: Vec<LayerTex>,
+    /// Textures of sharp pictures no longer shown kept for the next ones, the longest kept first:
+    /// one of the size a new picture needs is written over whole in place of a texture made anew
+    /// (a new memory block the device takes for them holds a frame up: 10-16 ms for 64 MB on a
+    /// tablet's GPU). At most [`sharp::SHARP_SPARE_PART`] of the budget for pictures not shown.
+    sharp_spare: Vec<LayerTex>,
     /// The most tiles [`Renderer::sync_layer`] sends, while sending sharp pictures.
     tile_allowance: Option<usize>,
     /// Whether the frame being composited was carried into a sharp plane: each of its pictures
@@ -1703,6 +1737,8 @@ pub struct Renderer {
     strip: Vec<u8>,
     /// The texture writes the last render sent.
     writes: usize,
+    /// The layer textures made since the renderer was (see [`Renderer::textures_made`]).
+    made: u64,
     /// The pixels the last render's composite laid (each draw's part of its target added).
     laid: AtomicU64,
     /// The bindings made for composites' slots since the last render began (see
@@ -2001,6 +2037,7 @@ impl Renderer {
             sharp_next: None,
             sharp_sent: HashMap::new(),
             sharp_retired: Vec::new(),
+            sharp_spare: Vec::new(),
             tile_allowance: None,
             in_sharp_plane: false,
             sampler,
@@ -2017,6 +2054,7 @@ impl Renderer {
             renders: 0,
             strip: Vec::new(),
             writes: 0,
+            made: 0,
             laid: AtomicU64::new(0),
             bound: AtomicU64::new(0),
             kept_binds: KeptBinds::default(),
@@ -2069,13 +2107,16 @@ impl Renderer {
     }
 
     /// Lets go of all it keeps only to draw quicker (the system short of memory): the textures of
-    /// pictures and symbol frames the last render didn't draw, the passes' and effects' shared
+    /// pictures and symbol frames the last render didn't draw (sharp pictures' spare ones with
+    /// them), the passes' and effects' shared
     /// textures and the picture kept under the item changing. The composite on the canvas stays;
     /// the next render that lays it again makes what it needs anew. The bytes let go of.
     pub fn trim(&mut self) -> u64 {
         let before = self.texture_bytes().total();
         let renders = self.renders;
         self.layers.retain(|_, t| t.used >= renders);
+        self.sharp_spare.clear();
+        self.sharp_retired.clear();
         self.nested.retain(|_, t| t.used >= renders);
         self.pass = PassTextures::default();
         self.nested_pass = PassTextures::default();
@@ -2090,7 +2131,7 @@ impl Renderer {
 
     /// The bytes of GPU memory its textures take now.
     pub fn texture_bytes(&self) -> TextureBytes {
-        let layers = self.layers.values().map(|t| t.placement.bytes()).sum();
+        let layers = self.layers.values().chain(&self.sharp_spare).map(|t| t.placement.bytes()).sum();
         let side = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
         let canvas = self.canvas.as_ref().map_or(0, |c| {
             (0..c.levels.len() as u32).map(|l| side((c.size.0 >> l).max(1), (c.size.1 >> l).max(1))).sum()
@@ -2139,6 +2180,8 @@ impl Renderer {
             for id in std::mem::take(&mut self.sharp_sent).into_keys() {
                 self.retire_sharp(id);
             }
+            // (none wanted now: the spare ones let go of too, a few a frame)
+            self.sharp_retired.append(&mut self.sharp_spare);
             return;
         };
         let same = |s: &Option<Arc<Sharp>>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, &sharp));
@@ -2182,12 +2225,29 @@ impl Renderer {
         self.sharp_next = None;
     }
 
-    /// `id`'s texture, a sharp picture's no longer shown, let go of a few a frame later (once no
-    /// binding holds it).
+    /// `id`'s texture, a sharp picture's no longer shown, kept for the next ones (see
+    /// [`Renderer::sharp_spare`]); those kept longest past what they may take let go of a few a
+    /// frame later (once no binding holds them).
     fn retire_sharp(&mut self, id: u64) {
-        if let Some(t) = self.layers.remove(&id) {
-            self.sharp_retired.push(t);
+        let Some(t) = self.layers.remove(&id) else { return };
+        self.sharp_spare.push(t);
+        let most = self.unshown_budget.min(self.budget) / sharp::SHARP_SPARE_PART;
+        let mut kept: u64 = self.sharp_spare.iter().map(|t| t.placement.bytes()).sum();
+        let mut over = 0;
+        for t in &self.sharp_spare {
+            if kept <= most {
+                break;
+            }
+            kept -= t.placement.bytes();
+            over += 1;
         }
+        self.sharp_retired.extend(self.sharp_spare.drain(..over));
+    }
+
+    /// A spare texture (see [`Renderer::sharp_spare`]) `size` pixels, the one kept last.
+    fn spare_of(&mut self, size: (u32, u32)) -> Option<LayerTex> {
+        let at = self.sharp_spare.iter().rposition(|t| t.placement.size == size)?;
+        Some(self.sharp_spare.remove(at))
     }
 
     pub fn render(
@@ -2663,14 +2723,15 @@ impl Renderer {
 
     /// Where the texture of picture `id` (`pixels`) is to lie: where it lies, while that still
     /// covers what is painted and isn't more than four times what that needs; else round what is
-    /// painted.
+    /// painted (a sharp picture, which never changes, without room to be painted further).
     fn placement(&self, id: u64, pixels: &Raster) -> Placement {
         let full = (pixels.width(), pixels.height());
         let painted = painted_tiles(pixels);
         // (past the canvas, the last tiles whole: pixels past its edge may lie in them)
         let (cols, rows) = pixels.grid();
         let sized = if pixels.has_beyond() { (cols * TILE, rows * TILE) } else { full };
-        let need = cover_within(painted, pixels.grid(), sized, reach_tiles(pixels));
+        let cover = if sharp::is_texture_id(id) { cover_still } else { cover_within };
+        let need = cover(painted, pixels.grid(), sized, reach_tiles(pixels));
         match self.layers.get(&id) {
             Some(t)
                 if t.full == full
@@ -2708,21 +2769,32 @@ impl Renderer {
             .get(&id)
             .filter(|t| t.full == full && t.placement != place)
             .map(|t| (t.placement, t.versions.clone(), t.sent));
+        // (a new sharp picture: a spare texture of its size written over whole, if there is one)
+        let lies = self.layers.get(&id).is_some_and(|t| t.full == full && t.placement == place);
+        let spare = if !lies && sharp::is_texture_id(id) { self.spare_of(size) } else { None };
         let tex = match self.layers.get_mut(&id) {
             Some(t) if t.full == full && t.placement == place => t,
             _ => {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("layer"),
-                    size: extent(size.0, size.1),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: CANVAS_FORMAT,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let versions = vec![0; (place.tiles.0 * place.tiles.1) as usize];
+                let tiles = (place.tiles.0 * place.tiles.1) as usize;
+                let (texture, view, versions) = match spare {
+                    // (no tile's version: every one sent, those clear too, over what it held)
+                    Some(t) => (t.texture, t.view, vec![u64::MAX; tiles]),
+                    None => {
+                        let texture = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("layer"),
+                            size: extent(size.0, size.1),
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: CANVAS_FORMAT,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        });
+                        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                        self.made += 1;
+                        (texture, view, vec![0; tiles])
+                    }
+                };
                 let made = LayerTex {
                     texture,
                     view,
@@ -2846,6 +2918,11 @@ impl Renderer {
     /// How many texture writes the last render sent (each run of changed tiles along a row is one).
     pub fn writes(&self) -> usize {
         self.writes
+    }
+
+    /// How many layer textures have been made since the renderer was.
+    pub fn textures_made(&self) -> u64 {
+        self.made
     }
 
     /// How many pixels the last render's composite laid: each layer, group and paper drawn, the
@@ -4328,6 +4405,17 @@ mod tests {
         // a whole picture: the picture; none painted: a tile
         assert_eq!(cover(Some([0, 0, 64, 64]), (64, 64), (4096, 4096)).size, (4096, 4096));
         assert_eq!(cover(None, (32, 32), (2048, 2048)).size, (64, 64));
+        // a picture that never changes: what is painted, grown to four tiles each way within
+        let still = |p, g: (u32, u32), f| cover_still(Some(p), g, f, [0, 0, g.0 as i32, g.1 as i32]);
+        let p = still([6, 3, 9, 5], (32, 32), (2048, 2048));
+        assert_eq!((p.origin, p.tiles, p.size), ((6, 3), (4, 4), (256, 256)));
+        let p = still([29, 30, 32, 32], (32, 32), (2048, 2000));
+        assert_eq!((p.origin, p.tiles, p.size), ((28, 28), (4, 4), (256, 208)));
+        let p = still([0, 0, 2, 2], (2, 2), (100, 70));
+        assert_eq!((p.origin, p.tiles, p.size), ((0, 0), (2, 2), (100, 70)));
+        let p = still([3, 1, 24, 14], (64, 64), (4096, 4096));
+        assert_eq!((p.origin, p.tiles), ((3, 1), (24, 16)));
+        assert!(p.bytes() * 3 / 2 < cover(Some([3, 1, 24, 14]), (64, 64), (4096, 4096)).bytes());
     }
 
     #[test]

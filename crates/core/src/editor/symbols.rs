@@ -80,6 +80,26 @@ pub(crate) struct Entered {
     pub alone: bool,
 }
 
+/// What the picture behind an open symbol is made for: each clip entered, the layer it was
+/// entered through and the frame of the clip it was entered from, innermost last; and the open
+/// canvas.
+pub(crate) type ContextPlace = (Vec<(Id, Option<Id>, u32)>, (u32, u32));
+
+/// The place of the picture behind the clips `entered` open on a canvas `canvas`.
+pub(crate) fn place_of(entered: &[Entered], canvas: (u32, u32)) -> ContextPlace {
+    (entered.iter().map(|e| (e.clip, e.through.map(|(l, _)| l), e.parent_frame)).collect(), canvas)
+}
+
+/// The picture behind an open symbol made last (none: there was nothing to make), the place it is
+/// for, and the number of what it was made from (`frame_work::Kept::context`): shown while that
+/// place is open, made again once the number moves on.
+#[derive(Debug)]
+pub(crate) struct ContextShown {
+    pub pixels: Option<Raster>,
+    pub place: ContextPlace,
+    pub kept: u64,
+}
+
 /// The Symbol and Time cards of the selected symbol layer.
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct SymbolCard {
@@ -196,6 +216,7 @@ impl Editor {
         if self.symbol_context != (show, opacity) {
             self.symbol_context = (show, opacity);
             self.context_picture = None;
+            self.let_go_context();
             self.kept.symbols = super::frame_work::fresh();
             self.changed();
         }
@@ -242,7 +263,7 @@ impl Editor {
         self.symbol_pictures.forget_clips(&gone);
         self.context_symbols.forget_clips(&gone);
         if self.context_shows_any(&clips, &gone) {
-            self.context_picture = None;
+            self.let_go_context();
         }
         // (pictures made away from the editor before now aren't taken in)
         self.kept.symbols = super::frame_work::fresh();
@@ -302,7 +323,7 @@ impl Editor {
     pub(crate) fn forget_symbol_pictures(&mut self) {
         self.symbol_pictures.forget();
         self.context_symbols.forget();
-        self.context_picture = None;
+        self.let_go_context();
         // (pictures made away from the editor before now aren't taken in)
         self.kept.symbols = super::frame_work::fresh();
         self.ahead.call_off();
@@ -313,8 +334,9 @@ impl Editor {
     pub(crate) fn show_symbols(&mut self) {
         let (scene, open, frame) = (self.scene, self.open_symbol(), self.frame);
         self.project.show_symbols(scene, open, frame, &mut self.symbol_pictures);
-        if self.context_picture.is_none() {
-            self.context_picture = self.make_context();
+        if self.context_wanted() {
+            let made = self.make_context();
+            self.keep_context(made, self.kept.context, self.context_place());
         }
     }
 
@@ -345,9 +367,88 @@ impl Editor {
     /// nor kept: see `SymbolPictures::fresh_for`).
     fn open_clip_changed(&mut self) {
         self.context_picture = None;
+        self.let_go_context();
         // (pictures made away from the editor for the clip open before aren't taken in)
         self.kept.symbols = super::frame_work::fresh();
         self.ahead.call_off();
+    }
+
+    /// What the picture behind the open symbol is drawn from changed (or it is let go of): it is
+    /// made again, the one there shown meanwhile while it is for the place open (see
+    /// [`ContextShown`]); one being made is no longer taken in.
+    fn let_go_context(&mut self) {
+        self.kept.context = super::frame_work::fresh();
+        self.context_asked = None;
+        self.context_ahead.call_off();
+        // (one for another place no longer shows)
+        if self.context_picture.as_ref().is_some_and(|c| c.place != self.context_place()) {
+            self.context_picture = None;
+        }
+    }
+
+    /// Where the picture behind the open symbol is for (see [`ContextPlace`]).
+    fn context_place(&self) -> ContextPlace {
+        place_of(&self.entered, self.canvas_size())
+    }
+
+    /// Keeps `picture`, made for the picture behind numbered `kept` at `place`, while that is
+    /// still what it is drawn from (shown while that place is open).
+    fn keep_context(&mut self, picture: Option<Raster>, kept: u64, place: ContextPlace) {
+        if kept == self.kept.context && self.context_wanted() {
+            self.context_picture = Some(ContextShown { pixels: picture, place, kept });
+        }
+    }
+
+    /// Whether the picture behind the open symbol is wanted and being made on its thread (the
+    /// screen is drawn again as it comes).
+    pub(crate) fn context_coming(&self) -> bool {
+        self.drawn_ahead
+            && self.context_asked == Some(self.kept.context)
+            && self.context_wanted()
+            && self.context_ahead.making(self.kept.context)
+    }
+
+    /// The picture behind the open symbol asked of its thread when it is wanted and the canvas
+    /// leaves the symbols to the thread drawing ahead (see `context_ahead`). Whether the thread
+    /// makes it (else a frame makes it itself).
+    pub(crate) fn ask_context(&mut self) -> bool {
+        if !self.drawn_ahead || !self.context_wanted() || self.context_ahead.failed() {
+            return false;
+        }
+        let kept = self.kept.context;
+        if self.context_asked == Some(kept) && self.context_ahead.making(kept) {
+            return true;
+        }
+        let job = super::context_ahead::ContextJob {
+            project: self.project.frame_copy(self.scene),
+            entered: self.entered.clone(),
+            canvas: self.canvas_size(),
+            pictures: self.context_symbols.clone(),
+            kept,
+            symbols: self.kept.symbols,
+        };
+        let asked = self.context_ahead.want(job);
+        self.context_asked = asked.then_some(kept);
+        asked
+    }
+
+    /// Takes in the picture behind the open symbol its thread made since this was last done, while
+    /// it is still what is drawn from (and the symbols' frames it kept, while those it started
+    /// from are still kept).
+    pub(crate) fn take_context_made(&mut self) {
+        if self.context_asked.is_none() {
+            return;
+        }
+        let kept = self.kept.context;
+        if let Some(made) = self.context_ahead.take(kept) {
+            self.context_asked = None;
+            if made.symbols == self.kept.symbols
+                && let Some(pictures) = made.pictures
+            {
+                self.context_symbols = pictures;
+            }
+            self.keep_context(made.picture, kept, made.place);
+        }
     }
 
     /// Whether the clips the open symbol was entered from are drawn faintly behind it (Settings
@@ -356,9 +457,14 @@ impl Editor {
         self.symbol_context.0 && self.entered.last().is_some_and(|e| e.through.is_some())
     }
 
-    /// Whether the picture of the clips the open symbol was entered from shows and isn't made yet.
+    /// Whether the picture of the clips the open symbol was entered from shows and isn't made yet
+    /// from what it is drawn from now, for the place open (its canvas cropped since, say).
     pub(crate) fn context_wanted(&self) -> bool {
-        self.context_picture.is_none() && self.context_behind()
+        self.context_behind()
+            && self
+                .context_picture
+                .as_ref()
+                .is_none_or(|c| c.kept != self.kept.context || c.place != self.context_place())
     }
 
     /// The symbol clips entered, for making their context away from the editor.
@@ -366,16 +472,20 @@ impl Editor {
         &self.entered
     }
 
-    /// Takes the context picture made away from the editor, while it is still wanted.
-    pub(crate) fn take_context(&mut self, picture: Option<Raster>) {
-        if self.context_wanted() {
-            self.context_picture = picture;
-        }
+    /// Takes the context picture made away from the editor for the picture behind numbered
+    /// `kept` at `place`, while it is still wanted and drawn from the same.
+    pub(crate) fn take_context(&mut self, picture: Option<Raster>, kept: u64, place: ContextPlace) {
+        self.keep_context(picture, kept, place);
     }
 
-    /// The picture drawn behind the open symbol and how strongly, if any.
+    /// The picture drawn behind the open symbol and how strongly, if any: the one made last for
+    /// the place open (while it is made again, as it was).
     pub(crate) fn symbol_context_picture(&self) -> Option<(&Raster, f32)> {
-        self.context_picture.as_ref().filter(|_| self.symbol_context.0).map(|r| (r, self.symbol_context.1))
+        let c = self.context_picture.as_ref().filter(|_| self.symbol_context.0 && self.context_behind())?;
+        if c.place != self.context_place() {
+            return None;
+        }
+        c.pixels.as_ref().map(|r| (r, self.symbol_context.1))
     }
 
     /// The breadcrumb's names while a symbol is open.
@@ -1082,24 +1192,30 @@ mod tests {
 
     /// The picture behind an open symbol stays through an edit inside it that it doesn't show (the
     /// symbol entered through its only layer there), and is made again after one it shows (the
-    /// scene showing the symbol on another layer too); made again, the frames of the symbols in it
-    /// that didn't change are taken from those kept, not drawn again.
+    /// scene showing the symbol on another layer too), shown as it was until then; made again,
+    /// the frames of the symbols in it that didn't change are taken from those kept, not drawn
+    /// again.
     #[test]
     fn the_picture_behind_an_open_symbol_stays_through_an_edit_it_doesnt_show() {
         for twice in [false, true] {
             let (mut e, [inner, outer, other]) = three_symbols(twice);
             assert!(e.edit_clip(0));
             let _ = e.render_frame();
-            assert!(e.context_picture.is_some());
+            assert!(!e.context_wanted() && e.symbol_context_picture().is_some());
             let kept = e.context_symbols.kept_clips();
             assert!(kept.contains(&other) && kept.contains(&inner) == twice, "{kept:?}");
             assert!(paint(&mut e, outer));
-            assert_eq!(e.context_picture.is_some(), !twice, "kept unless it shows the symbol");
+            assert_eq!(e.context_wanted(), twice, "kept unless it shows the symbol");
+            assert!(e.symbol_context_picture().is_some(), "shown as it was meanwhile");
             let _ = e.render_frame();
-            assert!(e.context_picture.is_some());
+            assert!(!e.context_wanted() && e.symbol_context_picture().is_some());
             assert!(e.context_symbols.kept_clips().contains(&other));
             assert!(paint(&mut e, other));
-            assert!(e.context_picture.is_none(), "made again: it shows Other");
+            assert!(e.context_wanted(), "made again: it shows Other");
+            assert!(e.symbol_context_picture().is_some(), "shown as it was meanwhile");
+            // left, it no longer shows (nor is wanted)
+            assert!(e.leave_symbol());
+            assert!(!e.context_wanted() && e.symbol_context_picture().is_none());
         }
     }
 

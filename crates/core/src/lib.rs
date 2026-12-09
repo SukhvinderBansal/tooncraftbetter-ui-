@@ -1276,6 +1276,9 @@ pub(crate) struct State {
     pub(crate) unpacked_seen: u64,
     /// How many symbols' frames had been drawn ahead when the screen was last drawn for them.
     pub(crate) ahead_seen: u64,
+    /// How many pictures behind an open symbol had been made on their thread when the screen was
+    /// last drawn for one.
+    pub(crate) context_seen: u64,
     /// What the system said of the device's memory (see [`Session::set_memory`]).
     pub(crate) memory: MemoryFacts,
     /// How often unpacking a picture had been refused for want of memory when the screen was last
@@ -2296,6 +2299,7 @@ impl Session {
             drawn: 0,
             unpacked_seen: 0,
             ahead_seen: 0,
+            context_seen: 0,
             memory,
             refusals_seen: tooncraft_engine::unpack::short_of_memory(),
             opens: 0,
@@ -2812,17 +2816,20 @@ impl Session {
     }
 
     /// Whether pictures the project's file left packed are being unpacked, or symbols' frames
-    /// the frame shown owes are being drawn ahead (the screen is drawn again as they come), or
-    /// one came since this was last asked.
+    /// the frame shown owes are being drawn ahead, or the picture behind an open symbol is being
+    /// made (the screen is drawn again as they come), or one came since this was last asked.
     pub fn pictures_unpacking(&self) -> bool {
         let count = tooncraft_engine::raster::unpacked_count();
         let ahead = editor::symbols_ahead::made_count();
+        let contexts = editor::context_ahead::made_count();
         let (came, owed) = self.with(|st| {
+            let coming = st.editor.context_coming();
             let owed = st.editor.symbols_owed();
             let unpacked = std::mem::replace(&mut st.unpacked_seen, count) != count;
             let drawn = owed && std::mem::replace(&mut st.ahead_seen, ahead) != ahead;
-            let came = unpacked || drawn;
-            (came, owed)
+            let made = std::mem::replace(&mut st.context_seen, contexts) != contexts;
+            let came = unpacked || drawn || made;
+            (came, owed || coming)
         });
         came || owed || tooncraft_engine::unpack::unpacking()
     }
@@ -3796,6 +3803,8 @@ mod playback_tests;
 mod pointer_tests;
 #[cfg(test)]
 mod sharp_tests;
+#[cfg(test)]
+mod symbol_context_tests;
 #[cfg(test)]
 mod vendored_tests;
 

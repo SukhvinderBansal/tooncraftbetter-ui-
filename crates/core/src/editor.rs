@@ -41,6 +41,7 @@ pub mod camera;
 pub mod cell_strip;
 mod clip_library;
 mod clipboard;
+pub(crate) mod context_ahead;
 pub mod crop;
 mod effect_list;
 pub mod effect_menu;
@@ -1001,11 +1002,16 @@ pub struct Editor {
     /// The frame whose owed symbols' frames were last asked of the thread by name.
     owed_named: Option<((usize, Option<Id>), u32)>,
     /// Settings' symbol context (the clips a symbol was entered from, drawn behind it): shown,
-    /// and how strongly; its picture, made when it is first drawn; and the frames of the symbols in
-    /// it drawn on the way, kept for the next time it is made.
+    /// and how strongly; its picture, made when it is first drawn (shown while it is made again
+    /// for the same place); and the frames of the symbols in it drawn on the way, kept for the
+    /// next time it is made.
     symbol_context: (bool, f32),
-    context_picture: Option<Raster>,
+    context_picture: Option<symbols::ContextShown>,
     context_symbols: tooncraft_engine::symbol::SymbolPictures,
+    /// The thread making that picture while the canvas leaves it to it (with the symbols drawn
+    /// ahead, see `context_ahead`), and the number of the picture last asked of it.
+    context_ahead: context_ahead::ContextAhead,
+    context_asked: Option<u64>,
     /// The Library sheet's tab, select mode and search.
     clip_library: clip_library::LibraryState,
     /// The smudge tool's Liquify: its settings, its session and its stroke.
@@ -1293,6 +1299,8 @@ impl Editor {
             symbol_context: (true, 0.5),
             context_picture: None,
             context_symbols: tooncraft_engine::symbol::SymbolPictures::default().within(symbols::CONTEXT_FRAMES_MOST),
+            context_ahead: context_ahead::ContextAhead::default(),
+            context_asked: None,
             clip_library: clip_library::LibraryState::default(),
             lq: liquify::LiquifyState::default(),
             vsmudge: None,
@@ -5650,6 +5658,8 @@ impl Editor {
     pub(crate) fn trim_caches(&mut self) {
         self.clear_effects();
         self.forget_symbol_pictures();
+        // (the picture behind an open symbol too, not shown on while it is made again)
+        self.context_picture = None;
     }
 
     fn frame_layers(&self) -> Frame<'_> {

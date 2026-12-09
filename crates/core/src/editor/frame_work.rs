@@ -7,7 +7,9 @@
 //! and question waits for them. So a frame is drawn in three steps: [`Editor::frame_work`] (the
 //! session held, quick) takes what they are made from, copies sharing the pictures' tiles;
 //! [`FrameWork::run`] makes them with the session let go; [`Editor::frame_after`] (held again,
-//! quick) takes them in and gives the frame, making nothing itself.
+//! quick) takes them in and gives the frame, making nothing itself. (While the session draws the
+//! canvas, the picture of the clips a symbol was entered from is made on a thread of its own, see
+//! `context_ahead`: no frame waits for it.)
 //!
 //! What changed meanwhile is drawn by the next frame: the frame is drawn for the session as it was
 //! when its work was taken, a picture made from what changed since shows for that one frame, one
@@ -24,7 +26,7 @@ use tooncraft_engine::symbol::SymbolPictures;
 
 use super::liquify::LiquifyWork;
 use super::selection::LiftWork;
-use super::symbols::{Entered, context_picture};
+use super::symbols::{Entered, context_picture, place_of};
 use super::{Editor, Frame, open_clip_of};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -35,17 +37,20 @@ pub(crate) fn fresh() -> u64 {
 }
 
 /// What the editor's kept pictures belong to: each a [`fresh`] number, new when they are let go of
-/// (the project opened, the symbols' pictures forgotten, the effects' cache emptied).
+/// (the project opened, the symbols' pictures forgotten, the effects' cache emptied), or, for the
+/// picture behind an open symbol, when what it is drawn from changes (an edit it shows, another
+/// clip open): one made from what it was drawn from before isn't taken in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub project: u64,
     pub symbols: u64,
     pub effects: u64,
+    pub context: u64,
 }
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { project: fresh(), symbols: fresh(), effects: fresh() }
+        Kept { project: fresh(), symbols: fresh(), effects: fresh(), context: fresh() }
     }
 }
 
@@ -152,6 +157,10 @@ impl Editor {
         self.liquify_settle();
         // symbols' frames drawn ahead since, in the copy the frame's pictures are made with
         self.take_ahead();
+        // the picture behind an open symbol: taken in once its thread made it, asked of it when
+        // wanted (made here only without the thread)
+        self.take_context_made();
+        let context_away = self.ask_context();
         let place = (self.scene, self.open_symbol(), self.frame);
         // the last frame's pictures all there for the same (the view moved since, or nothing):
         // nothing to make, nor to copy the project for
@@ -166,7 +175,7 @@ impl Editor {
         };
         let fx = self.effects_shown();
         let (symbols, effects) = self.clip().map_or((false, false), |c| (shows_per_frame(c), fx && has_effects(c)));
-        let context = self.context_wanted();
+        let context = self.context_wanted() && !context_away;
         if (symbols || effects || context) && !reused {
             work.pictures = Some(Pictures {
                 project: Some(self.project.frame_copy(self.scene)),
@@ -216,22 +225,30 @@ impl Editor {
                 self.effects = cache;
                 took_effects = true;
             }
-            if p.context.is_some() && kept.symbols == self.kept.symbols {
-                self.take_context(p.made_context);
-                if let Some(drawn) = p.context_symbols {
+            // (made from what it is drawn from still, whatever else changed meanwhile: an edit
+            // inside the symbol that it doesn't show; the frames of the symbols in it while those
+            // it started from are still kept)
+            if let Some(entered) = p.context.as_deref() {
+                let same = kept.context == self.kept.context;
+                self.take_context(p.made_context, kept.context, place_of(entered, p.canvas));
+                if let Some(drawn) = p.context_symbols.filter(|_| same && kept.symbols == self.kept.symbols) {
                     self.take_context_symbols(drawn);
                 }
             }
         }
-        // symbols' frames drawn ahead since the work was taken
+        // symbols' frames drawn ahead since the work was taken, and the picture behind an open
+        // symbol made on its thread
         self.take_ahead();
+        self.take_context_made();
         if let Some(w) = liquify.filter(|_| ours) {
             current &= self.liquify_take(w);
         }
         if let Some(w) = lift.filter(|_| ours) {
             current &= self.lift_take(w);
         }
-        current &= frame == now && !self.liquify_stale() && !self.lift_stale() && !self.context_wanted();
+        // (a picture behind an open symbol being made on its thread: shown as it comes)
+        let coming = self.context_coming();
+        current &= frame == now && !self.liquify_stale() && !self.lift_stale() && (!self.context_wanted() || coming);
         current &= self.project.show_kept_symbols(scene, open, frame, &mut self.symbol_pictures);
         // symbol layers left showing what they showed: drawn on the thread drawing ahead (and the
         // frames coming next while playing or resting), the frame drawn again as they come
@@ -247,7 +264,8 @@ impl Editor {
         }
         // the next frame for the same needs nothing made
         let same = ours && shown == self.shown_revision && place == (scene, open, now);
-        self.pictures_current = (current && same && !owed).then_some((self.kept, self.shown_revision, place));
+        self.pictures_current =
+            (current && same && !owed && !coming).then_some((self.kept, self.shown_revision, place));
         let this = &*self;
         (this.frame_layers_at(frame), current)
     }

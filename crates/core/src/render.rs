@@ -254,6 +254,19 @@ fn draw_until_lost(
                     shared.wake.wait_for(&mut st, Duration::from_millis(16));
                     break;
                 }
+                // the picture behind an open symbol being made on its thread: drawn again as it
+                // comes (looked for every 16 ms while it is made)
+                if st.editor.context_coming() {
+                    let made = crate::editor::context_ahead::made_count();
+                    if st.context_seen != made {
+                        st.context_seen = made;
+                        break;
+                    }
+                    if !st.editor.symbols_owed() {
+                        shared.wake.wait_for(&mut st, Duration::from_millis(16));
+                        continue;
+                    }
+                }
                 // symbols' frames the frame owes drawn ahead: drawn again as they come (looked for
                 // every 16 ms while it owes them)
                 if st.editor.symbols_owed() {

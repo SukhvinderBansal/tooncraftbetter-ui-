@@ -301,12 +301,15 @@ fn run(shared: &Arc<Mutex<Work>>) {
 
 impl super::Editor {
     /// With `on`, the symbol layers past the GPU's budget are drawn on the thread drawing ahead,
-    /// a frame showing what is made meanwhile (else the canvas draws them itself, as before).
+    /// and the picture behind an open symbol on a thread of its own (see `context_ahead`), a frame
+    /// showing what is made meanwhile (else the canvas draws them itself, as before).
     pub(crate) fn set_symbols_drawn_ahead(&mut self, on: bool) {
         self.drawn_ahead = on;
         self.symbol_pictures.set_drawn_ahead(on);
         if !on {
             self.ahead.call_off();
+            self.context_ahead.call_off();
+            self.context_asked = None;
         }
     }
 

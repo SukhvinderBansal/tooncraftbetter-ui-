@@ -460,6 +460,12 @@ fn shown(name: &str) -> bool {
     !name.starts_with('.') && !name.ends_with(".saving")
 }
 
+/// Takes `path` (a project file or a folder) away for good.
+fn delete_for_good(path: &Path) -> Result<(), FileError> {
+    let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    gone.map_err(|e| io(e, path))
+}
+
 fn is_project_file(name: &str) -> bool {
     Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case(projfile::EXTENSION))
 }
@@ -864,71 +870,6 @@ impl Inner {
         write_whole(to, &out).map_err(|e| io(e, to))
     }
 
-    /// A copy of the project at `path` in `dir`, made (and so opened) now.
-    fn duplicate_project(&mut self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
-        let mut opened = projfile::read_path(path)?;
-        let p = &mut opened.project;
-        p.name = format!("{} {COPY}", p.name);
-        // a copy is a project of its own: its own id, made now
-        p.file.project = projfile::random_uuid();
-        p.file.created = None;
-        let to = unused(dir, &safe_stem(&p.name), Some(projfile::EXTENSION), None)
-            .ok_or_else(|| FileError::Io { reason: "no free name for the copy".into() })?;
-        let now = self.stamp();
-        let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
-        write_whole(&to, &out).map_err(|e| io(e, &to))?;
-        if let Some(id) = self.id_of(&to) {
-            self.made.insert(id.clone(), now);
-            self.settings.opened.insert(id, now);
-            self.save_settings();
-        }
-        Ok(to)
-    }
-
-    /// A copy of the folder at `from` made at `to` (`depth` folders down), the projects in it all
-    /// made at the moment `now`.
-    fn duplicate_folder(&mut self, from: &Path, to: &Path, depth: usize, now: i64) -> Result<(), FileError> {
-        std::fs::create_dir(to).map_err(|e| io(e, to))?;
-        // the copy starts with the original's dates; what goes into it changes it now
-        if let (Some(from_id), Some(to_id), Ok(meta)) = (self.id_of(from), self.id_of(to), std::fs::metadata(from)) {
-            let mut d = self.folder_dates(&from_id, &meta);
-            let holds = std::fs::read_dir(from)
-                .is_ok_and(|mut l| l.any(|e| e.is_ok_and(|e| shown(&e.file_name().to_string_lossy()))));
-            if holds {
-                d.modified = now;
-            }
-            self.settings.folders.insert(to_id, d);
-        }
-        if depth > MOST_DEPTH {
-            return Ok(());
-        }
-        let mut first_error = None;
-        for entry in std::fs::read_dir(from).map_err(|e| io(e, from))?.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            if !shown(&name) {
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
-            let result = if meta.is_dir() {
-                self.duplicate_folder(&entry.path(), &to.join(&name), depth + 1, now)
-            } else if is_project_file(&name) {
-                // each project inside keeps its name: only the folder is the copy
-                projfile::read_path(&entry.path()).map_err(FileError::from).and_then(|mut opened| {
-                    opened.project.file.project = projfile::random_uuid();
-                    opened.project.file.created = None;
-                    let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
-                    write_whole(&to.join(&name), &out).map_err(|e| io(e, &to.join(&name)))
-                })
-            } else {
-                Ok(())
-            };
-            if let Err(e) = result {
-                first_error.get_or_insert(e);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    }
-
     /// Moves the items `ids` into the folder `into` (its names from the library's folder): each
     /// keeps its file name (made its own beside what is there). Skipped: what is there already, a
     /// folder into itself or into what it holds, what isn't there. How many moved.
@@ -990,12 +931,6 @@ impl Inner {
         }
         let items = self.items();
         items.iter().find(|i| i.id == *id && i.kind == ItemKind::Folder).map(|i| i.id.clone())
-    }
-
-    /// Takes `path` (a project file or a folder) away for good.
-    fn delete_for_good(&self, path: &Path) -> Result<(), FileError> {
-        let gone = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-        gone.map_err(|e| io(e, path))
     }
 
     /// The demo project is put in at the top of the library whenever it isn't there, unless it was
@@ -1415,34 +1350,37 @@ impl ProjectLibrary {
     /// folder "… Copy" holding copies of what it holds under their own names), beside it. Leaves
     /// select mode.
     pub fn duplicate_selected(&self) -> Result<(), FileError> {
-        let mut st = self.inner.lock();
-        let picked = st.selected_items();
-        st.leave_select_mode();
-        let dir = st.dir();
-        let mut first_error = None;
-        for item in picked.into_iter().take(1) {
-            let Some(path) = st.path_of(&item.id) else { continue };
-            let result = match item.kind {
-                ItemKind::Project => st.duplicate_project(&path, &dir).map(|_| ()),
-                ItemKind::Folder => match unused(&dir, &safe_stem(&format!("{} {COPY}", item.name)), None, None) {
-                    Some(to) => {
-                        let now = st.stamp();
-                        st.duplicate_folder(&path, &to, 0, now)
-                    }
+        // what is copied and where, with the library held a moment: the copy is made with it let go of
+        let (item, path, dir, open) = {
+            let mut st = self.inner.lock();
+            let picked = st.selected_items();
+            st.leave_select_mode();
+            let Some(item) = picked.into_iter().next() else { return Ok(()) };
+            let Some(path) = st.path_of(&item.id) else { return Ok(()) };
+            (item, path, st.dir(), st.folder.clone())
+        };
+        let result = match item.kind {
+            ItemKind::Project => self.duplicate_project(&path, &dir).map(|_| ()),
+            ItemKind::Folder => {
+                let (to, now) = {
+                    let mut st = self.inner.lock();
+                    (unused(&dir, &safe_stem(&format!("{} {COPY}", item.name)), None, None), st.stamp())
+                };
+                match to {
+                    Some(to) => self.duplicate_folder(&path, &to, 0, now),
                     None => Err(FileError::Io { reason: "no free folder name".into() }),
-                },
-                ItemKind::Damaged => Ok(()),
-            };
-            if let Err(e) = result {
-                log::error!("duplicating {}: {e}", item.id);
-                first_error.get_or_insert(e);
+                }
             }
-            // the copy went into the open folder
-            let open = st.folder.clone();
-            st.touch_folder(&open);
-            st.save_settings();
+            ItemKind::Damaged => Ok(()),
+        };
+        if let Err(e) = &result {
+            log::error!("duplicating {}: {e}", item.id);
         }
-        first_error.map_or(Ok(()), Err)
+        // the copy went into the folder open then
+        let mut st = self.inner.lock();
+        st.touch_folder(&open);
+        st.save_settings();
+        result
     }
 
     /// Delete in the select bar: select mode ends at once; what the alert asks (naming the one
@@ -1472,15 +1410,20 @@ impl ProjectLibrary {
     /// The alert's Delete: the items `ids` (and all a folder holds) go for good. Deleting the demo
     /// project keeps it from coming back.
     pub fn delete_items(&self, ids: Vec<String>) -> Result<(), FileError> {
-        let mut st = self.inner.lock();
         let mut first_error = None;
         for id in ids {
-            let Some(path) = st.path_of(&id) else { continue };
+            let Some(path) = self.inner.lock().path_of(&id) else { continue };
             if !path.exists() {
                 continue;
             }
+            // taken away with the library let go of (a folder of big projects takes a while, and
+            // the screen lists the projects meanwhile)
+            #[cfg(test)]
+            tests::pause_at(&path);
+            let gone = delete_for_good(&path);
+            let mut st = self.inner.lock();
             let within = |l: &str| l == id || l.starts_with(&format!("{id}/"));
-            match st.delete_for_good(&path) {
+            match gone {
                 Ok(()) => {
                     if st.settings.last.as_deref().is_some_and(within) {
                         st.settings.last = None;
@@ -1593,6 +1536,91 @@ impl ProjectLibrary {
 }
 
 impl ProjectLibrary {
+    /// A copy of the project at `path` in `dir`, made (and so opened) now. It is read and written
+    /// with the library let go of (a big project takes a while, and the screen lists the projects
+    /// meanwhile), under a name the screen doesn't list, then given a free name with it held.
+    fn duplicate_project(&self, path: &Path, dir: &Path) -> Result<PathBuf, FileError> {
+        #[cfg(test)]
+        tests::pause_at(path);
+        let mut opened = projfile::read_path(path)?;
+        let p = &mut opened.project;
+        p.name = format!("{} {COPY}", p.name);
+        // a copy is a project of its own: its own id, made now
+        p.file.project = projfile::random_uuid();
+        p.file.created = None;
+        let now = self.inner.lock().stamp();
+        let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
+        let beside = dir.join(format!(".{}.saving", opened.project.file.project));
+        write_whole(&beside, &out).map_err(|e| io(e, &beside))?;
+        let mut st = self.inner.lock();
+        let named = unused(dir, &safe_stem(&opened.project.name), Some(projfile::EXTENSION), None)
+            .ok_or_else(|| FileError::Io { reason: "no free name for the copy".into() })
+            .and_then(|to| std::fs::rename(&beside, &to).map(|()| to.clone()).map_err(|e| io(e, &to)));
+        let to = match named {
+            Ok(to) => to,
+            Err(e) => {
+                let _ = std::fs::remove_file(&beside);
+                return Err(e);
+            }
+        };
+        if let Some(id) = st.id_of(&to) {
+            st.made.insert(id.clone(), now);
+            st.settings.opened.insert(id, now);
+            st.save_settings();
+        }
+        Ok(to)
+    }
+
+    /// A copy of the folder at `from` made at `to` (`depth` folders down), the projects in it all
+    /// made at the moment `now`: copied with the library let go of, held a moment for each
+    /// folder's dates.
+    fn duplicate_folder(&self, from: &Path, to: &Path, depth: usize, now: i64) -> Result<(), FileError> {
+        #[cfg(test)]
+        tests::pause_at(from);
+        std::fs::create_dir(to).map_err(|e| io(e, to))?;
+        // the copy starts with the original's dates; what goes into it changes it now
+        if let Ok(meta) = std::fs::metadata(from) {
+            let holds = std::fs::read_dir(from)
+                .is_ok_and(|mut l| l.any(|e| e.is_ok_and(|e| shown(&e.file_name().to_string_lossy()))));
+            let mut st = self.inner.lock();
+            if let (Some(from_id), Some(to_id)) = (st.id_of(from), st.id_of(to)) {
+                let mut d = st.folder_dates(&from_id, &meta);
+                if holds {
+                    d.modified = now;
+                }
+                st.settings.folders.insert(to_id, d);
+            }
+        }
+        if depth > MOST_DEPTH {
+            return Ok(());
+        }
+        let mut first_error = None;
+        for entry in std::fs::read_dir(from).map_err(|e| io(e, from))?.flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if !shown(&name) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
+            let result = if meta.is_dir() {
+                self.duplicate_folder(&entry.path(), &to.join(&name), depth + 1, now)
+            } else if is_project_file(&name) {
+                // each project inside keeps its name: only the folder is the copy
+                projfile::read_path(&entry.path()).map_err(FileError::from).and_then(|mut opened| {
+                    opened.project.file.project = projfile::random_uuid();
+                    opened.project.file.created = None;
+                    let out = projfile::write(&opened.project, &opened.state, now.div_euclid(1000))?;
+                    write_whole(&to.join(&name), &out).map_err(|e| io(e, &to.join(&name)))
+                })
+            } else {
+                Ok(())
+            };
+            if let Err(e) = result {
+                first_error.get_or_insert(e);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
     /// As [`ProjectLibrary::import_file`], a PSD's `progress` told how far it is as its layers are
     /// taken in (and heard: false calls it off).
     pub(crate) fn import_told(
@@ -2157,6 +2185,83 @@ mod tests {
         go_on.send(()).unwrap();
         let t = making.join().unwrap().unwrap();
         assert_eq!((t.width, t.height), (48, 27));
+    }
+
+    /// What the library lists (asked on a thread of its own, as the screen's) while `work` runs on
+    /// another and waits at `path` (see [`pause_at`]), and what `work` returned once let go on.
+    fn listed_while_waiting_at<T: Send + 'static>(
+        l: &Arc<ProjectLibrary>,
+        path: &Path,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> (Vec<String>, T) {
+        let (go_on, wait) = std::sync::mpsc::channel();
+        PAUSES.lock().push((path.to_path_buf(), wait));
+        let working = std::thread::spawn(work);
+        let started = std::time::Instant::now();
+        while PAUSES.lock().iter().any(|(q, _)| q == path) {
+            assert!(started.elapsed().as_secs() < 10, "the work never came to {path:?}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let (told, listed) = std::sync::mpsc::channel();
+        {
+            let l = Arc::clone(l);
+            std::thread::spawn(move || told.send(names(&l)));
+        }
+        let listed = listed.recv_timeout(std::time::Duration::from_secs(5));
+        go_on.send(()).unwrap();
+        let done = working.join().unwrap();
+        (listed.expect("the library was held while its files were worked on"), done)
+    }
+
+    /// Duplicate and Delete read, write and take away files with the library let go of (#66): the
+    /// screen lists the projects while a big project is copied or deleted (the interface runs them
+    /// off its own thread), and the copy comes in under its name with nothing left beside it.
+    #[test]
+    fn duplicate_and_delete_work_on_files_with_the_library_let_go_of() {
+        let dir = Scratch::new("file-work-unheld");
+        let l = dir.library();
+        let path = PathBuf::from(l.create(config("Walk", 64, 36, 12)).unwrap());
+        std::fs::create_dir(dir.0.join("Shelf")).unwrap();
+        l.create(config("Pan", 64, 36, 12)).unwrap();
+        let pan = dir.0.join("Pan.tsproj");
+        std::fs::rename(&pan, dir.0.join("Shelf").join("Pan.tsproj")).unwrap();
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(names(&l)), ["Shelf", "Walk"]);
+        // a project copied
+        l.long_press("Walk.tsproj".into());
+        let copying = Arc::clone(&l);
+        let (listed, done) = listed_while_waiting_at(&l, &path, move || copying.duplicate_selected());
+        assert_eq!(sorted(listed), ["Shelf", "Walk"]);
+        done.unwrap();
+        assert_eq!(sorted(names(&l)), ["Shelf", "Walk", "Walk Copy"]);
+        let left: Vec<String> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !shown(n))
+            .collect();
+        assert!(left.iter().all(|n| n == SETTINGS), "left beside the copy: {left:?}");
+        // a folder copied
+        l.long_press("Shelf".into());
+        let copying = Arc::clone(&l);
+        let shelf = dir.0.join("Shelf");
+        let (listed, done) = listed_while_waiting_at(&l, &shelf, move || copying.duplicate_selected());
+        assert_eq!(sorted(listed), ["Shelf", "Walk", "Walk Copy"]);
+        done.unwrap();
+        assert!(dir.0.join("Shelf Copy").join("Pan.tsproj").is_file());
+        // the copies deleted
+        let copy = dir.0.join("Walk Copy.tsproj");
+        let deleting = Arc::clone(&l);
+        let (listed, done) = listed_while_waiting_at(&l, &copy, move || {
+            deleting.delete_items(vec!["Walk Copy.tsproj".into(), "Shelf Copy".into()])
+        });
+        assert_eq!(listed.len(), 4, "{listed:?}");
+        done.unwrap();
+        assert_eq!(sorted(names(&l)), ["Shelf", "Walk"]);
+        assert!(!copy.exists() && !dir.0.join("Shelf Copy").exists());
     }
 
     impl ProjectLibrary {

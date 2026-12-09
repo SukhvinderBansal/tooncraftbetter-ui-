@@ -217,8 +217,57 @@ pub const MOST_WORKERS: usize = 8;
 #[derive(Default)]
 struct Queue {
     waiting: VecDeque<Arc<Packed>>,
+    /// The pictures waiting or being unpacked, by where they are in memory: each is in line once
+    /// (asked for again, it keeps its place; urgently, it moves to the front), and asked for after
+    /// it was done (let go of since), it is lined up again.
+    lined: HashSet<usize>,
     busy: usize,
     workers: usize,
+}
+
+/// Where picture `p` is in memory (the same while anything holds it).
+fn spot(p: &Arc<Packed>) -> usize {
+    Arc::as_ptr(p) as usize
+}
+
+impl Queue {
+    /// `pictures` lined up as [`unpack_soon`] says, each once: those in line already keep their
+    /// places, or (`urgent`) move to the front, in the order given; one being unpacked is left as
+    /// it is. How many are waiting after.
+    fn line_up(&mut self, pictures: Vec<Arc<Packed>>, urgent: bool) -> usize {
+        let fresh = pictures.into_iter().filter(|x| !x.is_unpacked());
+        if urgent {
+            for x in fresh.collect::<Vec<_>>().into_iter().rev() {
+                if self.lined.insert(spot(&x)) {
+                    self.waiting.push_front(x);
+                } else if let Some(at) = self.waiting.iter().position(|w| Arc::ptr_eq(w, &x))
+                    && let Some(w) = self.waiting.remove(at)
+                {
+                    self.waiting.push_front(w);
+                }
+            }
+        } else {
+            for x in fresh {
+                if self.lined.insert(spot(&x)) {
+                    self.waiting.push_back(x);
+                }
+            }
+        }
+        self.waiting.len()
+    }
+
+    /// The next picture to unpack, counted as being unpacked.
+    fn take(&mut self) -> Option<Arc<Packed>> {
+        let x = self.waiting.pop_front()?;
+        self.busy += 1;
+        Some(x)
+    }
+
+    /// Picture `x` (taken) unpacked or left: out of line.
+    fn done(&mut self, x: &Arc<Packed>) {
+        self.lined.remove(&spot(x));
+        self.busy = self.busy.saturating_sub(1);
+    }
 }
 
 struct Pool {
@@ -236,16 +285,8 @@ fn pool() -> &'static Pool {
 pub fn unpack_soon(pictures: Vec<Arc<Packed>>, urgent: bool) {
     let p = pool();
     let Ok(mut q) = p.queue.lock() else { return };
-    let fresh = pictures.into_iter().filter(|x| !x.is_unpacked());
-    if urgent {
-        for x in fresh.collect::<Vec<_>>().into_iter().rev() {
-            q.waiting.push_front(x);
-        }
-    } else {
-        q.waiting.extend(fresh);
-    }
-    let wanted =
-        std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, MOST_WORKERS).min(q.waiting.len());
+    let waiting = q.line_up(pictures, urgent);
+    let wanted = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, MOST_WORKERS).min(waiting);
     while q.workers < wanted {
         let spawned = std::thread::Builder::new().name("unpack".into()).spawn(work);
         if spawned.is_err() {
@@ -263,8 +304,7 @@ fn work() {
         let next = {
             let Ok(mut q) = p.queue.lock() else { return };
             loop {
-                if let Some(x) = q.waiting.pop_front() {
-                    q.busy += 1;
+                if let Some(x) = q.take() {
                     break x;
                 }
                 q = match p.wake.wait(q) {
@@ -278,10 +318,10 @@ fn work() {
         if Arc::strong_count(&next) > 1 {
             Packed::unpack(&next);
         }
-        drop(next);
         if let Ok(mut q) = p.queue.lock() {
-            q.busy -= 1;
+            q.done(&next);
         }
+        drop(next);
     }
 }
 
@@ -395,6 +435,44 @@ mod tests {
         let kept: Vec<bool> = pictures.iter().map(Raster::is_unpacked).collect();
         assert_eq!(kept, [true, false, false, false, false, false, false, false]);
         assert_eq!(h.bytes, each);
+    }
+
+    /// A picture asked for again while it waits (each frame drawn asks for those not ready yet,
+    /// playing asks ahead) is in line once, holding it once: an urgent ask moves it to the front,
+    /// one being unpacked isn't lined up again, and one asked for after it was done is.
+    #[test]
+    fn a_picture_asked_for_again_waits_in_line_once() {
+        let pictures: Vec<Raster> = (0..3u8).map(|k| packed(16, k)).collect();
+        let [a, b, c] = [0, 1, 2].map(|k| pictures[k].packed_part().unwrap());
+        let order = |q: &Queue| -> Vec<usize> {
+            q.waiting.iter().map(|w| [&a, &b, &c].iter().position(|x| Arc::ptr_eq(w, x)).unwrap()).collect()
+        };
+        let mut q = Queue::default();
+        for _ in 0..100 {
+            q.line_up(vec![a.clone()], false);
+            q.line_up(vec![a.clone()], true);
+        }
+        eprintln!("asked for 200 times: {} waiting, held {} times", q.waiting.len(), Arc::strong_count(&a));
+        assert_eq!((q.waiting.len(), Arc::strong_count(&a)), (1, 2));
+        q.line_up(vec![b.clone(), c.clone(), b.clone()], false);
+        assert_eq!(order(&q), [0, 1, 2]);
+        // urgent: moved to the front in the order asked, none twice
+        q.line_up(vec![c.clone(), b.clone(), c.clone()], true);
+        assert_eq!(order(&q), [2, 1, 0]);
+        // one being unpacked isn't lined up again; asked for once it is done, it is
+        let taken = q.take().unwrap();
+        assert!(Arc::ptr_eq(&taken, &c) && q.busy == 1);
+        q.line_up(vec![c.clone()], true);
+        assert_eq!(order(&q), [1, 0]);
+        q.done(&taken);
+        drop(taken);
+        assert_eq!(q.busy, 0);
+        q.line_up(vec![c.clone()], false);
+        assert_eq!(order(&q), [1, 0, 2]);
+        // (one unpacked already isn't lined up at all)
+        let mut q = Queue::default();
+        Packed::unpack(&a);
+        assert_eq!(q.line_up(vec![a.clone(), b.clone()], true), 1);
     }
 
     /// Pictures asked for now are all unpacked when the call returns.

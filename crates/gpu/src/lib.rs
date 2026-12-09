@@ -1725,6 +1725,12 @@ pub struct Renderer {
     sharp_next: Option<Arc<Sharp>>,
     /// The textures of both, kept while they are, and whether each is sent whole.
     sharp_sent: HashMap<u64, bool>,
+    /// Whether the next ones took more than a frame to send: the frame sending their last tiles
+    /// leaves showing them to the next, their first composite a frame of its own (on a tablet's GPU
+    /// the two together took 14-20 ms).
+    sharp_spread: bool,
+    /// The tiles of sharp pictures the last render sent (see [`Renderer::sharp_tiles_sent`]).
+    sharp_tiles: usize,
     /// Textures of sharp pictures no longer shown, let go of a few a frame: a screen's worth at
     /// once holds a frame up.
     sharp_retired: Vec<LayerTex>,
@@ -2059,6 +2065,8 @@ impl Renderer {
             sharp: None,
             sharp_next: None,
             sharp_sent: HashMap::new(),
+            sharp_spread: false,
+            sharp_tiles: 0,
             sharp_retired: Vec::new(),
             sharp_spare: Vec::new(),
             tile_allowance: None,
@@ -2196,10 +2204,12 @@ impl Renderer {
     /// they don't hold it (a zoom out faster than they are drawn), the frame is still composited
     /// there, those layers showing their own pictures blended rather than as the canvas's pixels.
     /// New pictures are shown once their textures are all sent, a frame's share at a time (see
-    /// [`SHARP_SEND_TILES`]); the last ones show meanwhile.
+    /// [`SHARP_SEND_TILES`]); the last ones show meanwhile. Those sent over more than one frame are
+    /// shown by the frame after the one sending their last tiles; those sent in one, by that frame.
     pub fn set_sharp(&mut self, sharp: Option<Arc<Sharp>>) {
         let Some(sharp) = sharp else {
             sharp::let_go((self.sharp.take(), self.sharp_next.take()));
+            self.sharp_spread = false;
             for id in std::mem::take(&mut self.sharp_sent).into_keys() {
                 self.retire_sharp(id);
             }
@@ -2210,6 +2220,7 @@ impl Renderer {
         let same = |s: &Option<Arc<Sharp>>| s.as_ref().is_some_and(|s| Arc::ptr_eq(s, &sharp));
         if !same(&self.sharp) && !same(&self.sharp_next) {
             sharp::let_go(self.sharp_next.replace(sharp));
+            self.sharp_spread = false;
         }
     }
 
@@ -2218,9 +2229,17 @@ impl Renderer {
         self.sharp_next.is_some()
     }
 
+    /// How many tiles of sharp pictures' textures the last render sent.
+    pub fn sharp_tiles_sent(&self) -> usize {
+        self.sharp_tiles
+    }
+
     /// A frame's share of the next sharp pictures' textures sent; once all are, they are shown and
-    /// the textures only the last ones had go.
+    /// the textures only the last ones had go: by this frame when it sent them all, else by the
+    /// one after the frame sending the last tiles (that frame's tiles and the first composite of
+    /// them all, together, held a frame up).
     fn send_sharp(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.sharp_tiles = 0;
         let Some(next) = self.sharp_next.clone() else { return };
         let mut allowance = SHARP_SEND_TILES;
         for (id, s) in &next.layers {
@@ -2229,6 +2248,8 @@ impl Renderer {
                 continue;
             }
             if allowance == 0 {
+                self.sharp_tiles = SHARP_SEND_TILES;
+                self.sharp_spread = true;
                 return;
             }
             let place = self.placement(key, &s.pixels);
@@ -2238,6 +2259,13 @@ impl Renderer {
             // (one that took all that was left is looked at again next frame)
             self.sharp_sent.insert(key, allowance > 0);
         }
+        self.sharp_tiles = SHARP_SEND_TILES - allowance;
+        // (the last one may have tiles left when it took all that was left: looked at next frame)
+        if allowance == 0 || (self.sharp_spread && self.sharp_tiles > 0) {
+            self.sharp_spread = true;
+            return;
+        }
+        self.sharp_spread = false;
         let keep: HashSet<u64> = next.layers.iter().map(|(id, s)| sharp::texture_id(*id, s)).collect();
         let gone: Vec<u64> = self.sharp_sent.keys().filter(|id| !keep.contains(id)).copied().collect();
         for id in gone {

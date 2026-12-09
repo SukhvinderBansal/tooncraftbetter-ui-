@@ -13,8 +13,8 @@ use tooncraft_engine::layered::Layered;
 use tooncraft_engine::raster::{Raster, TILE};
 use tooncraft_engine::vector::{VectorArt, VectorShape};
 use tooncraft_gpu::{
-    Frame, FrameLayer, Gpu, Renderer, Sharp, UNMOVED, canvas_holds, draw_sharp, holds, holds_for, in_sight, plane_for,
-    read_texture, wgpu,
+    Frame, FrameLayer, Gpu, Renderer, SHARP_SEND_TILES, Sharp, UNMOVED, canvas_holds, draw_sharp, holds, holds_for,
+    in_sight, plane_for, read_texture, wgpu,
 };
 
 fn gpu() -> Option<Gpu> {
@@ -214,14 +214,17 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
         let s = if round == 0 { s.clone() } else { sharp_of(&ids, view, size) };
         let before = if round == 0 { plain.clone() } else { time(&mut r, view).2 };
         r.set_sharp(Some(s.clone()));
-        let (mut sending, mut made) = (Vec::new(), 0);
+        let (mut sending, mut made, mut tiles) = (Vec::new(), 0, Vec::new());
         while r.sharp_sending() {
             let (t, m, px, _) = time(&mut r, view);
             assert!(!r.sharp_sending() || px == before, "the last pictures show while the next are sent");
             sending.push((t, m));
+            tiles.push(r.sharp_tiles_sent());
             made += m;
             assert!(sending.len() < 100);
         }
+        // (sent over frames: the frame showing them sends none, their first composite alone)
+        assert!(tiles.len() > 1 && tiles.last() == Some(&0), "tiles sent each frame: {tiles:?}");
         let (s_first, _, sharp, _) = time(&mut r, view);
         // (at a pan the last ones show the same pixels: only the canvas's differ)
         assert!(round > 0 || sharp != before);
@@ -232,7 +235,8 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
             .map(|(t, m)| format!("{:.1}{}", t.as_secs_f64() * 1000.0, "*".repeat(*m as usize)))
             .collect();
         eprintln!(
-            "round {round}: sent over {} frames (ms, * a texture made): {}; first sharp {s_first:?}, held {s_held:?}",
+            "round {round}: sent over {} frames (ms, * a texture made): {}; first sharp {s_first:?}, \
+             held {s_held:?}; tiles {tiles:?}",
             sending.len(),
             each.join(" ")
         );
@@ -265,6 +269,62 @@ fn twenty_vector_layers_at_400_percent_keep_frames_quick() {
             assert!(t < Duration::from_millis(20), "a frame took {t:?}");
         }
     }
+}
+
+/// New pictures sent over several frames are shown by the frame after the one sending their last
+/// tiles, which sends none: on a tablet's GPU the last tiles and the first composite of twenty
+/// pictures at 2560 × 1600 together held a frame up (14-20 ms). Those sent in one frame are shown
+/// by it.
+#[test]
+fn pictures_sent_over_frames_show_the_frame_after_their_last_tiles() {
+    let Some(gpu) = gpu() else { return };
+    let (canvas, size) = ((512, 512), (1024, 1024));
+    let view = [4.0, 0.0, 0.0, 4.0, -512.0, -512.0];
+    // twelve squares over most of the part in sight (canvas 128..384), their edges in it
+    let arts: Vec<VectorArt> = (0..12)
+        .map(|i| {
+            let x = 150.3 + 7.0 * i as f32;
+            VectorArt { shapes: vec![quad(x, 140.0, 380.0, 370.0, 0x0a0a0a * (i % 15 + 1))] }
+        })
+        .collect();
+    let owns: Vec<Raster> = arts.iter().map(|a| a.render_reaching(canvas.0, canvas.1)).collect();
+    let ids: Vec<(u64, &VectorArt, &Raster)> = (0..12).map(|i| (40 + i as u64, &arts[i], &owns[i])).collect();
+    let f = frame(canvas, ids.iter().map(|(id, _, own)| layer(*id, own)).collect());
+    let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let before = shown(&gpu, &mut r, &f, view, size);
+    r.set_sharp(Some(sharp_of(&ids, view, size)));
+    let (mut tiles, mut after) = (Vec::new(), before.clone());
+    while r.sharp_sending() {
+        after = shown(&gpu, &mut r, &f, view, size);
+        tiles.push(r.sharp_tiles_sent());
+        assert!(!r.sharp_sending() || after == before, "the last pictures show while the next are sent");
+        assert!(tiles.len() < 100);
+    }
+    eprintln!("tiles sent each frame: {tiles:?}");
+    let n = tiles.len();
+    assert!(n >= 4, "sent over {n} frames");
+    assert!(tiles.iter().all(|t| *t <= SHARP_SEND_TILES));
+    assert_eq!(tiles[n - 1], 0, "the frame showing them sends no tiles");
+    assert!(tiles[n - 2] > 0, "shown by the frame after the last tiles");
+    assert!(after != before, "shown sharp");
+    // as one sent in a frame shows them
+    let mut fresh = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    shown(&gpu, &mut fresh, &f, view, size);
+    fresh.set_sharp(Some(sharp_of(&ids, view, size)));
+    let mut anew = shown(&gpu, &mut fresh, &f, view, size);
+    while fresh.sharp_sending() {
+        anew = shown(&gpu, &mut fresh, &f, view, size);
+    }
+    assert!(anew == after);
+    // one picture, sent in a frame: shown by that frame
+    let mut one = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+    let small = VectorArt { shapes: vec![quad(200.3, 200.0, 230.3, 240.0, 0x000000)] };
+    let own = small.render_reaching(canvas.0, canvas.1);
+    let f = frame(canvas, vec![layer(7, &own)]);
+    let plain = shown(&gpu, &mut one, &f, view, size);
+    one.set_sharp(Some(sharp_of(&[(7, &small, &own)], view, size)));
+    let sharp = shown(&gpu, &mut one, &f, view, size);
+    assert!(one.sharp_tiles_sent() > 0 && !one.sharp_sending() && sharp != plain, "shown by the frame sending it");
 }
 
 /// A target `size` pixels to draw into and read back.

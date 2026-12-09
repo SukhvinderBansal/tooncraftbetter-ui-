@@ -80,16 +80,38 @@ fn frame(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u
 /// Frames of `s` until its sharp pictures are drawn and shown (at most `most`), a display's
 /// frame apart: each frame's time.
 fn until_settled(s: &Session, gpu: &Gpu, r: &mut Renderer, out: &wgpu::Texture, size: (u32, u32)) -> Vec<Duration> {
-    let mut times = vec![frame(s, gpu, r, out, size)];
+    until_settled_noted(s, gpu, r, out, size).0
+}
+
+/// As [`until_settled`], with each frame noted: its time (ms), `s` while sharp pictures are still
+/// being sent after it, `*` for each layer texture it made.
+fn until_settled_noted(
+    s: &Session,
+    gpu: &Gpu,
+    r: &mut Renderer,
+    out: &wgpu::Texture,
+    size: (u32, u32),
+) -> (Vec<Duration>, String) {
+    let mut times = Vec::new();
+    let mut notes = Vec::new();
+    let mut one = |r: &mut Renderer| {
+        let made = r.textures_made();
+        let t = frame(s, gpu, r, out, size);
+        let sending = if r.sharp_sending() { "s" } else { "" };
+        let made = "*".repeat((r.textures_made() - made) as usize);
+        notes.push(format!("{:.1}{sending}{made}", t.as_secs_f64() * 1000.0));
+        times.push(t);
+    };
+    one(r);
     let began = Instant::now();
     while s.wants_frames() && began.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(8));
-        times.push(frame(s, gpu, r, out, size));
+        one(r);
     }
     assert!(!s.wants_frames(), "settled within 20 s");
     // (and one more: the pictures sent last frame shown)
-    times.push(frame(s, gpu, r, out, size));
-    times
+    one(r);
+    (times, notes.join(" "))
 }
 
 /// How many pixels of row `y` within `xs` are part way between the paper and the ink.
@@ -143,7 +165,7 @@ fn twenty_vector_layers_at_400_percent_never_hold_a_frame_up() {
     let mid = Vec2::new(size.0 as f32 / 2.0, size.1 as f32 / 2.0);
     s.with(|st| st.editor.gesture(mid, Vec2::ZERO, 4.0, 0.0));
     let settle = Instant::now();
-    let zoomed = until_settled(&s, &gpu, &mut r, &out, size);
+    let (zoomed, zoomed_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
     let settled = settle.elapsed();
     // a pinch of ten frames from there, then resting again
     let mut pinch = Vec::new();
@@ -152,7 +174,7 @@ fn twenty_vector_layers_at_400_percent_never_hold_a_frame_up() {
         pinch.push(frame(&s, &gpu, &mut r, &out, size));
         std::thread::sleep(Duration::from_millis(8));
     }
-    let rested = until_settled(&s, &gpu, &mut r, &out, size);
+    let (rested, rested_notes) = until_settled_noted(&s, &gpu, &mut r, &out, size);
     let held: Vec<Duration> = (0..5).map(|_| frame(&s, &gpu, &mut r, &out, size)).collect();
     // and back to 100 %, the sharp pictures let go of (a few frames' share of their textures each)
     s.with(|st| {
@@ -173,6 +195,8 @@ fn twenty_vector_layers_at_400_percent_never_hold_a_frame_up() {
         most(&held),
         most(&back),
     );
+    eprintln!("zoomed frames (ms, s still sending, * a texture made): {zoomed_notes}");
+    eprintln!("rested frames: {rested_notes}");
     let all = [("zoomed", &zoomed), ("pinch", &pinch), ("rested", &rested), ("held", &held), ("back", &back)];
     for (what, times) in all {
         assert!(most(times) < Duration::from_millis(20), "{what}: a frame took {:?}", most(times));

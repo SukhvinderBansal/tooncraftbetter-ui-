@@ -79,6 +79,13 @@ pub fn scrolled_by(ui: &Ui, session: &Session, state: &UiState, list: LayerList)
     }
 }
 
+/// How far a drag in `list` has scrolled it (held near the top or bottom of the list's part on
+/// the screen): the list shows that scroll, and keeps it after; none while its own scroll stands.
+pub fn drag_scrolled(ui: &Ui, session: &Session, list: LayerList) -> Option<f32> {
+    let now = ui.input(|i| i.time);
+    session.list_drag(now).filter(|v| v.list == list).and_then(|v| v.scrolled)
+}
+
 /// The rows of `list` with their actions out (or going back) as the frame starts: what they
 /// cover of the row (its eye, a group's triangle) is under the actions, so a press there is theirs.
 pub fn rows_out(ui: &Ui, session: &Session, list: LayerList) -> Vec<usize> {

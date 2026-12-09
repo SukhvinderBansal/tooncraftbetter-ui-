@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -276,19 +277,20 @@ fun Timeline(
     val rowTop = { i: Int -> tops.getOrElse(i) { 0f } }
     val keyLines = (0..tl.rows.size).sumOf { linesUnder(tl, it) }
     val rowsVisible = (bottomTop - rowsTop).coerceAtLeast(0f)
-    val vs = rowsScroll(vscroll, rowCount.toUInt(), keyLines.toUInt(), rowsVisible)
+    // the layer column: the rows' headers where a drag puts them; a press held on one lifts it to
+    // drag it elsewhere (the eyes, a name being typed and the property labels take their own presses,
+    // over the column's). A drag held near the rows' top or bottom scrolls them as far as the core
+    // says, kept after
+    val drag = rememberListDrag(s, LayerList.ROWS)
+    val view = drag.view()
+    val vs = rowsScroll(view?.scrolled ?: vscroll, rowCount.toUInt(), keyLines.toUInt(), rowsVisible)
+    SideEffect { view?.scrolled?.let { vscroll = it } }
     val latestVs by rememberUpdatedState(vs)
     val latestRowsSpan by rememberUpdatedState(Triple(rowCount, keyLines, rowsVisible))
     val scrollRows = { d: Float ->
         val (n, k, v) = latestRowsSpan
         vscroll = rowsScroll(latestVs + d, n.toUInt(), k.toUInt(), v)
     }
-
-    // the layer column: the rows' headers where a drag puts them; a press held on one lifts it to
-    // drag it elsewhere (the eyes, a name being typed and the property labels take their own presses,
-    // over the column's)
-    val drag = rememberListDrag(s, LayerList.ROWS)
-    val view = drag.view()
     val out = drag.swipes()
     val headerTop = { i: Int -> drag.top(view, i, rowTop(i)) }
     val cellBelow = { i: Int -> linesUnder(tl, i) * z.keyRow }

@@ -60,6 +60,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, panel: Rect) {
     if ui.rect_contains_pointer(list) && !crate::menu_guard::over_card(ui) {
         scroll -= ui.input(|i| i.smooth_scroll_delta.y);
     }
+    // (a drag held near the list's top or bottom scrolls it: the list follows)
+    if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::DrawingLayers) {
+        scroll = s;
+    }
     let scroll = chrome::scroll_within(scroll, content, list.height().max(0.0));
     state.layers_scroll = scroll;
     let area = ListArea {

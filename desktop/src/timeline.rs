@@ -98,6 +98,10 @@ pub fn show(ui: &mut Ui, session: &Session, state: &mut UiState, rect: Rect, tl:
             chrome::timeline_follow(tl.frame, tl.frame_width, state.timeline_scroll, cells.width(), tl.length, first);
         state.timeline_followed = Some(tl.frame);
     }
+    // (a row's drag held near the rows' top or bottom scrolls them: they follow)
+    if let Some(s) = crate::reorder::drag_scrolled(ui, session, LayerList::Rows) {
+        state.timeline_vscroll = s;
+    }
     state.timeline_vscroll = chrome::rows_scroll(state.timeline_vscroll, row_count, lines, rows.height());
     let vs = state.timeline_vscroll;
     // the first row's top, scrolled

@@ -2241,8 +2241,14 @@ fn a_timeline_row_dragged_by_the_mouse_moves_among_the_rows_at_once_or_after_the
     mouse_row_drag(&ctx, &session, &mut state, (row_header(&session, 60.0, 0), to), 7);
     assert_eq!(ids(&session), b);
     assert_eq!((state.popover, state.list_press), (None, None));
-    // a click is still a tap: on another row it picks it
-    feed(&ctx, click_at(row_header(&session, 60.0, 2)), |ui| ui::editor(ui, &session, &mut state));
+    // (held near the bottom of the rows' part on the screen, they scrolled on: a row at most, the
+    // paper's row coming into view)
+    let vs = state.timeline_vscroll;
+    assert!((0.0..=tooncraft_core::chrome::TIMELINE_ROW).contains(&vs), "{vs}");
+    // a click is still a tap: on another row (where it shows now) it picks it
+    feed(&ctx, click_at(row_header(&session, 60.0, 2) - egui::vec2(0.0, vs)), |ui| {
+        ui::editor(ui, &session, &mut state)
+    });
     assert!(session.timeline().rows[2].selected);
 }
 

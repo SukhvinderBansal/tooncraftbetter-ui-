@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
@@ -122,10 +123,12 @@ fun LayersPanel(s: Session, vm: CanvasViewModel, w: Float, h: Float, top: Float,
     val latestRenaming by rememberUpdatedState(renaming?.first?.let { r -> layers.indexOfFirst { it.index.toInt() == r } })
     val latestBottom by rememberUpdatedState(bottom)
     val latestListTop by rememberUpdatedState(listTop)
-    // the rows scroll up and down once they don't fit
+    // the rows scroll up and down once they don't fit (and under a drag held near the list's top
+    // or bottom, as far as the core says, kept after)
     var listScroll by remember { mutableFloatStateOf(0f) }
     val listVisible = (bottom - listTop).coerceAtLeast(0f)
-    val ls = scrollWithin(listScroll, layers.size * z.panelRow, listVisible)
+    val ls = scrollWithin(view?.scrolled ?: listScroll, layers.size * z.panelRow, listVisible)
+    SideEffect { view?.scrolled?.let { listScroll = it } }
     val latestLs by rememberUpdatedState(ls)
     val latestListSpan by rememberUpdatedState(layers.size * z.panelRow to listVisible)
     val scrollList = { d: Float -> listScroll = scrollWithin(latestLs + d, latestListSpan.first, latestListSpan.second) }

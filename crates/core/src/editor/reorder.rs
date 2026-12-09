@@ -11,9 +11,12 @@
 //! beside it in its group; over a group's row, its top [`GROUP_EDGE`] above it, its bottom one below
 //! it (below an open group: at its top), between them into the group (at its top, no room made).
 //! Above the list it goes first, below the list last (never under the timeline's paper), beside
-//! the list nowhere. Letting go lands it as one undo step, the picture sliding into its place (or
-//! shrinking into the group's row); with nowhere to land, or leaving or joining a locked group (which
-//! asks to unlock it), the picture fades away drifting and nothing moves. A lifted row let go without
+//! the list nowhere. Held within [`EDGE_SCROLL_BAND`] of the top or bottom of the list's part on the
+//! screen, the Layers panel and the timeline's rows scroll under the pointer, so a row reaches the
+//! rows scrolled out of sight (a group's members among them). Letting go lands it as one undo step,
+//! the picture sliding into its place (or shrinking into the group's row); with nowhere to land, or
+//! leaving or joining a locked group (which asks to unlock it), the picture fades away drifting and
+//! nothing moves. A lifted row let go without
 //! moving shrinks back, and a press let go before the lift is a tap. A drawing layer moves within its
 //! own drawing only. Masks and the selection go by what each layer is: a masked layer is masked by
 //! whatever is under it now, and the selected layer stays selected wherever it goes.
@@ -45,6 +48,8 @@ use super::multi::DropOn;
 use crate::chrome;
 
 pub(crate) mod actions;
+#[cfg(test)]
+mod group_tests;
 pub(crate) use actions::Reveal;
 pub use actions::{SwipeButton, SwipeOutcome, SwipeView};
 
@@ -66,6 +71,15 @@ pub const CANCEL_DRIFT: f32 = 40.0;
 /// The share of a group's row at its top (and at its bottom) where a row lands beside the group
 /// rather than in it.
 pub const GROUP_EDGE: f32 = 0.15;
+/// Within this far of the top (or bottom) of the list's part on the screen, a dragged row's pointer
+/// scrolls the Layers panel or the timeline's rows up (or down), the deeper the faster: this many
+/// units a second for each unit of depth (past the edge as deep as it is). Top first where the two
+/// meet in a short list.
+pub const EDGE_SCROLL_BAND: f32 = 80.0;
+pub const EDGE_SCROLL_SPEED: f32 = 2.5;
+/// The longest a frame's step of that scrolling counts for (seconds): a late frame scrolls no
+/// further.
+const EDGE_SCROLL_STEP: f64 = 0.1;
 
 /// A press moved past [`HOLD_SLOP`] before the lift swipes its row when it moved less than this up
 /// or down, or that much less than [`SWIPE_RATIO`] times as far across; the next
@@ -180,8 +194,27 @@ pub struct ListDragView {
     pub in_place: bool,
     pub scale: f32,
     pub preview: Option<DragPreview>,
+    /// How far the list is scrolled now, once the drag has scrolled it (its pointer held near the
+    /// top or bottom of the list's part on the screen): the list shows this scroll and keeps it
+    /// after; none while the list's own scroll stands.
+    pub scrolled: Option<f32>,
     /// Something is still changing (or waiting for the lift): draw again next frame.
     pub animating: bool,
+}
+
+/// How fast a list scrolls (units a second, down above 0) with a dragged row's pointer `y` down
+/// from the top of the list's part on the screen, `visible` tall: see [`EDGE_SCROLL_BAND`].
+pub(super) fn edge_speed(y: f32, visible: f32) -> f32 {
+    if !(y.is_finite() && visible.is_finite()) {
+        return 0.0;
+    }
+    if y < EDGE_SCROLL_BAND {
+        -(EDGE_SCROLL_BAND - y) * EDGE_SCROLL_SPEED
+    } else if y > visible - EDGE_SCROLL_BAND {
+        (y - (visible - EDGE_SCROLL_BAND)) * EDGE_SCROLL_SPEED
+    } else {
+        0.0
+    }
 }
 
 /// A row's top moving from one place to another.
@@ -265,6 +298,10 @@ pub(crate) struct ListDrag {
     /// How far the list is scrolled: its part on the screen runs from `scrolled` to `scrolled +
     /// visible` down from its first row's top.
     scrolled: f32,
+    /// Whether the drag has scrolled the list (held near an edge of its part on the screen), and
+    /// when it last looked at doing so.
+    edge_scrolled: bool,
+    ticked: f64,
     /// How far the row's actions reach when it is swiped to the left (none: no left swipe), and
     /// whether it swipes to the right.
     left: f32,
@@ -405,6 +442,48 @@ impl ListDrag {
                 *slide = Slide { from: slide.at(now), to: *to, since: now, seconds };
             }
         }
+    }
+
+    /// Dragging: where the held row (place `index` in `items`, the list as it shows) would land
+    /// with the pointer where it is now, the other rows sent to make room there.
+    fn follow(&mut self, items: &[Item], index: usize, now: f64) {
+        let Phase::Dragging { target } = self.phase else { return };
+        let held = items.get(index).map_or(0.0, |i| i.height);
+        let others: Items = items.iter().copied().filter(|i| i.id != self.id && !self.riding.contains(&i.id)).collect();
+        let now_target = self.target(&others, target, held);
+        self.phase = Phase::Dragging { target: now_target };
+        let tops = lay(&others, now_target.and_then(|t| t.gap).map(|g| (g, held)));
+        self.retarget(&tops, now, SLIDE_SECONDS);
+    }
+
+    /// Dragging with the pointer near the top or bottom of the list's part on the screen (and
+    /// over the list): the list (`items`, as it shows) scrolls on to `now` as far as it goes, the
+    /// pointer staying where it is on the screen. True when it scrolled.
+    fn edge_scroll(&mut self, items: &[Item], now: f64) -> bool {
+        let dt = now - self.ticked;
+        // (no time on: a clock gone back, or not a number)
+        if dt.is_nan() || dt <= 0.0 {
+            return false;
+        }
+        self.ticked = now;
+        let scrolls = matches!(self.list, LayerList::DrawingLayers | LayerList::Rows);
+        if !scrolls || !matches!(self.phase, Phase::Dragging { .. }) || !(0.0..=self.width).contains(&self.at.x) {
+            return false;
+        }
+        let speed = edge_speed(self.at.y - self.scrolled, self.visible);
+        if speed == 0.0 {
+            return false;
+        }
+        let content: f32 = items.iter().map(|i| i.height).sum();
+        let most = (content - self.visible).max(0.0);
+        let to = (self.scrolled + speed * dt.min(EDGE_SCROLL_STEP) as f32).clamp(0.0, most);
+        if !to.is_finite() || to == self.scrolled {
+            return false;
+        }
+        self.at.y += to - self.scrolled;
+        self.scrolled = to;
+        self.edge_scrolled = true;
+        true
     }
 
     /// Where the held row would land among `others` (the list without it and what rides along)
@@ -595,6 +674,8 @@ impl Editor {
             width,
             visible,
             scrolled,
+            edge_scrolled: false,
+            ticked: now,
             left,
             right,
             at_once,
@@ -654,16 +735,10 @@ impl Editor {
             let next = items.iter().skip(index + 1).find(|i| !drag.riding.contains(&i.id) && i.id != PAPER);
             let on = next.map(|i| (i.id, How::Above));
             drag.phase = Phase::Dragging { target: Some(Target { on, gap: Some(gap) }) };
+            // the list scrolls near its edges from now on
+            drag.ticked = now;
         }
-        if let Phase::Dragging { target } = drag.phase {
-            let held = items.get(index).map_or(0.0, |i| i.height);
-            let others: Items =
-                items.iter().copied().filter(|i| i.id != drag.id && !drag.riding.contains(&i.id)).collect();
-            let now_target = drag.target(&others, target, held);
-            drag.phase = Phase::Dragging { target: now_target };
-            let tops = lay(&others, now_target.and_then(|t| t.gap).map(|g| (g, held)));
-            drag.retarget(&tops, now, SLIDE_SECONDS);
-        }
+        drag.follow(&items, index, now);
         self.changed();
     }
 
@@ -814,6 +889,12 @@ impl Editor {
         let actions = self.drag.as_ref().map_or_else(Vec::new, |d| self.swipe_buttons(d.list, d.id));
         let drag = self.drag.as_mut()?;
         drag.advance(now);
+        // held near the top or bottom of the list's part on the screen, the list scrolls under the
+        // pointer, and where the row would land follows
+        if drag.edge_scroll(&items, now) {
+            drag.follow(&items, index, now);
+        }
+        let scrolled = drag.edge_scrolled.then_some(drag.scrolled);
         let natural = lay(&items, None);
         let tops: Vec<f32> = natural.iter().map(|(id, top)| drag.slides.get(id).map_or(*top, |s| s.at(now))).collect();
         let sliding = drag.slides.values().any(|s| !s.done(now));
@@ -904,6 +985,7 @@ impl Editor {
             in_place,
             scale,
             preview,
+            scrolled,
             animating: busy || sliding,
         })
     }

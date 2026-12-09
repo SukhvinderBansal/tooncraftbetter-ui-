@@ -314,3 +314,68 @@ fn a_pen_stroke_s_line_tells_its_lag() {
         .expect("the most");
     assert!(most <= took.as_secs_f32() * 1000.0, "{most} ms of {took:?}");
 }
+
+/// A Round Line pen stroke along canvas row `y` on `s` (pointer `id`): the width of the line it
+/// made (canvas pixels).
+fn round_line(s: &Session, y: f32, id: u64) -> f32 {
+    let pen = |phase, x: f32| PointerEvent { id, kind: PointerKind::Pen, pressure: 0.5, ..event(phase, on_screen(s, (x, y))) };
+    s.pointer(pen(Phase::Down, 50.0));
+    for k in 1..=10 {
+        s.pointer(pen(Phase::Move, 50.0 + 25.0 * k as f32));
+    }
+    s.pointer(pen(Phase::Up, 300.0));
+    s.edit(|e| {
+        let d = e.current_drawing().unwrap();
+        let art = d.layers.iter().find_map(|l| l.vector.as_ref()).unwrap();
+        art.shapes.last().unwrap().stroke_width
+    })
+}
+
+/// #71: a line drawn after the app was left mid-stroke and came back to is as wide as one drawn
+/// before: the stroke called off as the system takes the pointer (and one never called off,
+/// taken over by the pen's next press), the project saved and the caches let go of as the app
+/// leaves the front; and as wide after a restart from what was kept.
+#[test]
+fn a_line_after_leaving_mid_stroke_and_coming_back_is_as_wide_as_before() {
+    let dir = std::env::temp_dir().join(format!("tooncraft-leaving-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let open = || {
+        let s = Session::new();
+        s.set_brush_folder(dir.join("brushes").to_string_lossy().into_owned());
+        s.set_settings_folder(dir.join("settings").to_string_lossy().into_owned());
+        s.with(|st| st.editor.open(Project::new("p", 400, 300, 24), &EditState::default()));
+        s.set_viewport(1000.0, 800.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        s.fit();
+        s
+    };
+    let s = open();
+    s.tap_tool(Tool::Brush);
+    let (c, b) = s.with(|st| st.editor.library().find("tooncraft.brush.round_line")).unwrap();
+    s.open_brush_library();
+    s.show_brush_collection(c as u32);
+    s.pick_brush(b as u32);
+    s.set_brush_size(0.05);
+    let before = round_line(&s, 40.0, 1);
+    // leaving mid-stroke: called off, saved, the caches let go of
+    let pen = |phase, x: f32| PointerEvent { id: 1, kind: PointerKind::Pen, ..event(phase, on_screen(&s, (x, 80.0))) };
+    s.pointer(pen(Phase::Down, 50.0));
+    s.pointer(pen(Phase::Move, 120.0));
+    s.pointer(pen(Phase::Cancel, 120.0));
+    let _ = s.save();
+    s.with(|st| st.editor.trim_caches());
+    let back = round_line(&s, 120.0, 1);
+    // a stroke left under way (no word it was called off): the next press takes over
+    s.pointer(pen(Phase::Down, 50.0));
+    s.pointer(pen(Phase::Move, 120.0));
+    let _ = s.save();
+    let taken_over = round_line(&s, 160.0, 2);
+    let _ = s.save();
+    drop(s);
+    let again = open();
+    let restarted = round_line(&again, 200.0, 1);
+    eprintln!("widths: {before} before, {back} back, {taken_over} after one left under way, {restarted} restarted");
+    assert!(before > 0.0);
+    assert_eq!([back, taken_over, restarted], [before; 3]);
+    drop(again);
+    let _ = std::fs::remove_dir_all(&dir);
+}

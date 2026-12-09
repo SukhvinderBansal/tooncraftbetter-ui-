@@ -59,8 +59,9 @@ impl Cooked {
 }
 
 /// `rgba` (`width` across) cut to `depth` bits, or none once it uses `most` colours (the
-/// transparent value apart): the rest isn't looked at.
-fn cook_within(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions, most: usize) -> Option<Cooked> {
+/// transparent value apart): the rest isn't looked at. Its values kept only when `keep` (else
+/// only which colours it uses and how many: a trial depth holds no picture's worth of them).
+fn cook_within(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions, most: usize, keep: bool) -> Option<Cooked> {
     let rb = RED_BITS.get(depth).copied().unwrap_or(5);
     let gb = GREEN_BITS.get(depth).copied().unwrap_or(6);
     let bb = BLUE_BITS.get(depth).copied().unwrap_or(5);
@@ -75,7 +76,7 @@ fn cook_within(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions, most:
     };
     let width = width.max(1);
     let pixels = rgba.as_chunks::<4>().0;
-    let mut values = Vec::with_capacity(pixels.len());
+    let mut values = Vec::with_capacity(if keep { pixels.len() } else { 0 });
     let mut used = vec![0u64; ((transparent as usize) >> 6) + 1];
     let (mut colours, mut has_transparent) = (0usize, false);
     for (y, row) in pixels.chunks(width).enumerate() {
@@ -84,12 +85,16 @@ fn cook_within(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions, most:
         for (x, &[r, g, b, a]) in row.iter().enumerate() {
             if a < opts.alpha_threshold {
                 has_transparent = true;
-                values.push(transparent);
+                if keep {
+                    values.push(transparent);
+                }
                 continue;
             }
             let d = if opts.dithering { pattern.get(x & 3).copied().unwrap_or(0) << 12 } else { 0 };
             let v = level(d, r, gr, rb) | level(d, g, gg, gb) << rb | level(d, b, gbl, bb) << (rb + gb);
-            values.push(v);
+            if keep {
+                values.push(v);
+            }
             if let Some(word) = used.get_mut((v >> 6) as usize) {
                 let bit = 1u64 << (v & 63);
                 if *word & bit == 0 {
@@ -111,12 +116,15 @@ const DEPTHS_AT_ONCE: usize = 8;
 /// `rgba` (`width` across) cut from `depth` bits down a bit at a time until the colours it uses
 /// fit in a table beside its transparent entry; how many colours it uses. The first depth is tried
 /// alone (a frame like the one before usually fits it); past it, several depths at once on threads
-/// of their own, the highest that fits winning, as trying them one by one would find it.
+/// of their own, the highest that fits winning, as trying them one by one would find it. Those
+/// count the colours alone: only the winner's values are made, once it is known, so the trials
+/// hold no more than a table of the colours each (several whole frames' values at once took up
+/// to eight times the frame's memory).
 fn cut(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> (Cooked, usize) {
     // (a depth whose colours pass the table's room is left as soon as they do)
     let most = |d: usize| if d <= 1 { usize::MAX } else { 256 };
-    let fits = |d: usize| cook_within(rgba, width, d, opts, most(d));
-    if let Some(cooked) = fits(depth) {
+    let fits = |d: usize, keep: bool| cook_within(rgba, width, d, opts, most(d), keep);
+    if let Some(cooked) = fits(depth, true) {
         let colours = cooked.colours;
         return (cooked, colours);
     }
@@ -124,15 +132,16 @@ fn cut(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> (Cooked, u
     let mut top = depth.saturating_sub(1).max(1);
     loop {
         let tries: Vec<usize> = (0..at_once).filter_map(|k| top.checked_sub(k)).filter(|&d| d >= 1).collect();
-        let found: Vec<Option<Cooked>> = if tries.len() < 2 {
-            tries.iter().map(|&d| fits(d)).collect()
+        let found: Vec<bool> = if tries.len() < 2 {
+            tries.iter().map(|&d| fits(d, false).is_some()).collect()
         } else {
             std::thread::scope(|scope| {
-                let running: Vec<_> = tries.iter().map(|&d| scope.spawn(move || fits(d))).collect();
-                running.into_iter().map(|t| t.join().ok().flatten()).collect()
+                let running: Vec<_> = tries.iter().map(|&d| scope.spawn(move || fits(d, false).is_some())).collect();
+                running.into_iter().map(|t| t.join().unwrap_or(false)).collect()
             })
         };
-        if let Some(cooked) = found.into_iter().flatten().next() {
+        // the highest that fits, its values made now (it fits again: the same colours)
+        if let Some(cooked) = tries.iter().zip(found).filter(|(_, f)| *f).find_map(|(&d, _)| fits(d, true)) {
             let colours = cooked.colours;
             return (cooked, colours);
         }
@@ -381,7 +390,7 @@ mod tests {
 
     /// `rgba` (`width` across) cut to `depth` bits.
     fn cook(rgba: &[u8], width: usize, depth: usize, opts: &GifOptions) -> Cooked {
-        cook_within(rgba, width, depth, opts, usize::MAX).unwrap()
+        cook_within(rgba, width, depth, opts, usize::MAX, true).unwrap()
     }
 
     /// The writer as it was first written (hash sets, sorting and a hashed LZW table), to check
@@ -872,5 +881,32 @@ mod tests {
         colours.dedup();
         assert!(colours.len() < 256 && colours.len() > 64, "{}", colours.len());
         assert_eq!(frames[0].0, 10);
+    }
+
+    /// A frame of many colours tried at several depths at once (#69): each trial counts its
+    /// colours without holding a value a pixel (a whole frame's worth each, up to eight at once,
+    /// took several times the frame's memory), and the depth found and its values are those
+    /// trying each depth in turn, keeping all, finds.
+    #[test]
+    fn depth_trials_hold_no_values_and_find_what_trying_each_in_turn_finds() {
+        let opts = GifOptions { bit_depth: 16, dithering: false, alpha_threshold: 128 };
+        let (w, h) = (256usize, 256usize);
+        // the 4096 colours of channel levels 0, 17 … 255, a few clear pixels among them
+        let px: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let k = i % 4096;
+                let a = if i % 97 == 0 { 0 } else { 255 };
+                [(k % 16 * 17) as u8, (k / 16 % 16 * 17) as u8, (k / 256 * 17) as u8, a]
+            })
+            .collect();
+        let trial = cook_within(&px, w, 12, &opts, usize::MAX, false).unwrap();
+        let kept = cook_within(&px, w, 12, &opts, usize::MAX, true).unwrap();
+        assert_eq!((trial.values.capacity(), trial.colours, &trial.used), (0, kept.colours, &kept.used));
+        assert_eq!(kept.values.len(), w * h);
+        let (found, colours) = cut(&px, w, 16, &opts);
+        let one_by_one = (1..=16).rev().find_map(|d| cook_within(&px, w, d, &opts, if d <= 1 { usize::MAX } else { 256 }, true)).unwrap();
+        eprintln!("depth found: {:?} bits, {colours} colours", found.bits);
+        assert_eq!((found.bits, found.colours, &found.values), (one_by_one.bits, one_by_one.colours, &one_by_one.values));
+        assert!(colours < 256);
     }
 }

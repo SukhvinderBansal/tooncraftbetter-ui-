@@ -1,4 +1,4 @@
-//! Vector layers kept sharp on the canvas past 100 %: each vector layer the frame shows as drawn
+//! Vector and path layers kept sharp on the canvas past 100 %: each one the frame shows as drawn
 //! has its shapes drawn again at the view's scale over the part in sight (see
 //! `tooncraft_gpu::Sharp`), away from the frames on a worker of its own, so that no frame waits
 //! for them. A batch is begun for the view as it is, and when it is done the next one for the view
@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use tooncraft_engine::vector::VectorArt;
+use tooncraft_engine::vector::{VectorArt, path_layer};
 use tooncraft_gpu as gpu;
 use tooncraft_gpu::{Sharp, SharpLayer};
 
@@ -54,17 +54,22 @@ pub(crate) struct SharpVectors {
     sending: bool,
 }
 
-/// The open clip's vector layers: their shapes and their pictures' stamps, by id. One a stroke is
-/// under way on is left out: its picture runs ahead of its shapes until the pen lifts, so one
-/// drawn from its shapes would show it without the stroke.
+/// The open clip's vector and path layers (an SVG's shapes come in as path layers): their shapes
+/// and their pictures' stamps, by id. A path layer's shapes are what it drew last, so one whose
+/// keys change it from frame to frame is left out (its picture may be drawn elsewhere, ahead of
+/// them). One a stroke is under way on is left out: its picture runs ahead of its shapes until
+/// the pen lifts, so one drawn from its shapes would show it without the stroke.
 fn vector_layers(editor: &Editor) -> HashMap<u64, (&VectorArt, u64)> {
     let mut out = HashMap::new();
     let stroked = editor.vector_stroked();
     for row in editor.clip().map_or(&[][..], |c| &c.layers[..]) {
         for l in row.drawings.iter().flat_map(|d| &d.layers).filter(|l| Some(l.id) != stroked) {
-            if let Some(art) = l.vector.as_ref() {
-                out.insert(l.id, (art, l.pixels.stamp()));
-            }
+            let art = match (l.vector.as_ref(), l.path.as_ref()) {
+                (Some(art), _) => art,
+                (None, Some(p)) if !path_layer::keyed(&l.keyframes) => &p.drawn,
+                _ => continue,
+            };
+            out.insert(l.id, (art, l.pixels.stamp()));
         }
     }
     out

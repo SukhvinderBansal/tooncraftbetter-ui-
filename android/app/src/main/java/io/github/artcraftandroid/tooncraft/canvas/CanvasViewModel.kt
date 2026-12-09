@@ -129,10 +129,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** The thread saves run on: one at a time, below the screen's threads. */
+    /** The thread saves run on: one at a time, below the screen's threads (see [SaverThread]). */
     private val saver: ExecutorService = Executors.newSingleThreadExecutor { job ->
         Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            Process.setThreadPriority(SaverThread.PRIORITY)
             job.run()
         }, "tooncraft-save")
     }

@@ -37,6 +37,9 @@ pub struct Manifest {
     /// Its settings as `ui.settings` takes them (rows of switch, slider and colour): what its card
     /// shows before it first runs.
     pub settings: Vec<serde_json::Value>,
+    /// The domains its network requests may reach once the person lets it (`network`; none: any),
+    /// see [`crate::network`].
+    pub network: Vec<String>,
     /// Its files, as checked.
     pub files: Vec<Listed>,
     /// What its file holds ([`content_digest`]): the app's own plugins are known by it alone.
@@ -66,6 +69,8 @@ struct Raw {
     apps: Option<BTreeMap<String, String>>,
     #[serde(default)]
     settings: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    network: Option<Vec<String>>,
 }
 
 /// The most apps a manifest names, and settings rows it carries.
@@ -105,6 +110,10 @@ pub fn read(text: &[u8], files: Vec<Listed>, app: &App) -> Result<Manifest, Refu
     if !apps_hold || raw.settings.as_ref().is_some_and(|rows| rows.len() > MOST_SETTINGS) {
         return Err(Refusal::Described);
     }
+    let network = raw.network.unwrap_or_default();
+    if network.len() > crate::network::MOST_DOMAINS || !network.iter().all(|d| crate::network::valid_domain(d)) {
+        return Err(Refusal::Described);
+    }
     // what it needs: an interface this app has, and an app at least this one (the one its apps
     // name for this app, or, naming none, its minimum)
     let needs = match (&raw.min_app_version, apps.get(app.id)) {
@@ -134,6 +143,7 @@ pub fn read(text: &[u8], files: Vec<Listed>, app: &App) -> Result<Manifest, Refu
         funding_url: raw.funding_url,
         apps,
         settings: raw.settings.unwrap_or_default(),
+        network,
         files,
         digest,
     })
@@ -196,7 +206,7 @@ pub(crate) mod tests {
         assert_eq!((m.api, m.author.as_str(), m.min_app_version.as_deref()), (1, "Jane Doe", Some("0.0.1")));
         assert_eq!(m.author_url.as_deref(), Some("https://example.com/jane"));
         assert_eq!(m.repo.as_deref(), Some("jane/craft-grid-tools"));
-        assert!(m.apps.is_empty() && m.settings.is_empty());
+        assert!(m.apps.is_empty() && m.settings.is_empty() && m.network.is_empty());
         assert_eq!(m.digest, content_digest(manifest_json().to_string().as_bytes(), Some(&[])));
     }
 
@@ -212,6 +222,20 @@ pub(crate) mod tests {
         for field in ["authorUrl", "repo"] {
             assert!(without(field).is_ok(), "{field}");
         }
+    }
+
+    #[test]
+    fn the_domains_a_manifest_names_for_the_network_are_host_names() {
+        let mut m = manifest_json();
+        m["network"] = json!(["api.example.com", "*.example.org"]);
+        assert_eq!(read_json(&m).unwrap().network, ["api.example.com", "*.example.org"]);
+        for bad in [json!(["https://api.example.com"]), json!(["Example.com"]), json!("api.example.com"), json!([1])] {
+            m["network"] = bad.clone();
+            assert_eq!(read_json(&m).err(), Some(Refusal::Described), "{bad}");
+        }
+        let many: Vec<String> = (0..=crate::network::MOST_DOMAINS).map(|i| format!("d{i}.test")).collect();
+        m["network"] = json!(many);
+        assert_eq!(read_json(&m).err(), Some(Refusal::Described));
     }
 
     #[test]

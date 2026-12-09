@@ -40,12 +40,29 @@ copied into each app (ProCraft: `crates/craft-plugin-host`) by its `tools/sync_c
   `files.pick_folder` asks the platform's picker (`PluginPlatform::pick_folder`); `picked` grants
   what came back and makes the plugin's `folder_picked` message; `revoke` takes one back, and
   `regrant` points a handle at the folder picked again on the card.
+- `network`: the network as a permission. `check` before each `http.request`: made only once the
+  person let the plugin (`Grant`, kept with it; its first request is kept as asked, so the app shows
+  a switch on its card, labelled by `label`), and only to the domains its manifest names
+  (`network`; `host_of` reads the host past any user, port or trailing dot). `set` keeps the
+  person's choice and makes the plugin's `network` message.
 - `documents`: the app's documents as a plugin reaches them (`DocumentAccess`): `gallery.list`,
   `document.export` (the file Share makes, into a folder or handed over) and `gallery.import`.
 - `dispatch`: plugins stepping in on the app's own commands however a person runs them
   (`commands.wrap`: told `before` and `after`; `commands.replace`: told `instead`, `commands.pass`
   lets the app's own go ahead), a replacement that fails, runs over its two seconds or stops never
   taking a command away.
+- `draw`: drawn panels, a panel a plugin draws itself and the app paints with its own painter
+  (`ui.draw_panel`, `read_panel`): a `draw` message asks for its picture, the plugin answers with
+  `ui.draw { panel, ops }`, a display list `read` checks (rects, rounded rects, lines, paths,
+  text, its own images, clips; an op the app doesn't know passed over), touches go back as
+  `pointer` messages, and `Drawing` keeps one draw out at a time and the last good picture.
+- `web`: web-view panels, a plugin's own page in the platform's web view (`ui.web_panel`,
+  `read_panel`): served from a host of its own only from its assets (`route`, `mime`), under a
+  content policy that lets in nothing else and the internet only once the person lets it, to the
+  domains its manifest names (`content_policy`); the page goes nowhere but its own pages
+  (`navigates`); `craft.post` in the page (the `BRIDGE` script) reaches the plugin as a `web`
+  message, `ui.web_post` reaches the page as a `message` event (`deliver_script`), waiting for it
+  to load (`Posts`).
 
 Nothing here names an app's document, interface or bindings.
 

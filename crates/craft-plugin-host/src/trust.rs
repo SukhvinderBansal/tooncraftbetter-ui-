@@ -122,7 +122,7 @@ pub const RESTRICTED_NOTE: &str = "Restricted mode is on, so plugins from outsid
 /// What turning Restricted mode off asks first.
 pub fn full_access_warning(app: &App) -> String {
     format!(
-        "Plugins can do anything {} can do, including reading and changing your {} and using the internet. Only turn on plugins from people you trust.",
+        "Plugins can do anything {} can do, including reading and changing your {}, and use the internet once you let each one. Only turn on plugins from people you trust.",
         app.name, app.documents
     )
 }
@@ -130,7 +130,7 @@ pub fn full_access_warning(app: &App) -> String {
 /// What a plugin's card says of the trust it has.
 pub fn full_access_sentence(app: &App) -> String {
     format!(
-        "This plugin can do anything {} can do, including reading and changing your {}, reading and writing its own files and using the internet. Only turn it on if you trust who made it.",
+        "This plugin can do anything {} can do, including reading and changing your {} and reading and writing its own files, and it can use the internet once you let it. Only turn it on if you trust who made it.",
         app.name, app.documents
     )
 }
@@ -209,7 +209,7 @@ mod tests {
         let toon = App::new("tooncraft", "ToonCraft", "0.3.0").calling_documents("projects");
         assert!(
             full_access_sentence(&toon)
-                .contains("anything ToonCraft can do, including reading and changing your projects,")
+                .contains("anything ToonCraft can do, including reading and changing your projects and reading")
         );
     }
 }

@@ -204,7 +204,8 @@ pub trait PluginPlatform: Send + Sync {
     /// The interface is to look again (a plugin changed what it shows).
     fn wake(&self);
 
-    /// `request` made of the network (on a plugin's thread: it may take long).
+    /// `request` made of the network (on a plugin's thread: it may take long), following no redirect:
+    /// a redirect comes back as it was answered, for [`crate::network::follow`] to check and follow.
     fn fetch(&self, request: Request) -> Response;
 
     /// The file picker shown for plugin `plugin`'s request `request`, taking files of `accept`

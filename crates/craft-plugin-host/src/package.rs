@@ -27,11 +27,12 @@ pub const MODULE: &str = "plugin.wasm";
 /// The list of a kept plugin's files, which the app writes as it keeps one.
 pub const FILES: &str = "files.json";
 /// What a plugin keeps beside its versions in its home: its own files, its settings and what it
-/// stores, the folders granted to it and their notes. An update keeps them, and removing the plugin
-/// deletes them.
+/// stores, the folders granted to it and their notes, and whether it may use the network. An update
+/// keeps them, and removing the plugin deletes them.
 pub const DATA: &str = "data";
 pub const STORAGE: &str = "storage.json";
-pub const KEPT_BESIDE: [&str; 4] = [DATA, STORAGE, crate::folders::GRANTS_FILE, crate::folders::NOTES_FOLDER];
+pub const KEPT_BESIDE: [&str; 5] =
+    [DATA, STORAGE, crate::folders::GRANTS_FILE, crate::folders::NOTES_FOLDER, crate::network::GRANT_FILE];
 
 /// The most bytes of a plugin file, entries it holds, bytes of one entry, of all of them unpacked,
 /// and of its manifest.

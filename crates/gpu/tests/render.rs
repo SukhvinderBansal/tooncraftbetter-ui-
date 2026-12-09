@@ -329,6 +329,69 @@ fn the_canvas_shows_through_the_view_over_the_surround() {
     assert!(close(at(&px, tw, 91, 50), [20, 20, 20, 255]));
 }
 
+/// The canvas on the screen read at the level its view makes (the display takes no derivatives
+/// of its own): magnified it shows each canvas pixel whole and crisp, at 100 % as it is, and
+/// zoomed out to a quarter from its smaller copies, smooth (one white column in four reads a
+/// quarter white, where its full-size picture would read black between the white columns).
+#[test]
+fn the_canvas_is_read_crisp_when_magnified_and_from_its_smaller_copies_when_zoomed_out() {
+    let Some(gpu) = gpu() else { return };
+    let mut ink = Raster::new(64, 64);
+    fill(&mut ink, 0, 0, 64, 64, [0, 0, 0, 255]);
+    for x in (0..64).step_by(4) {
+        fill(&mut ink, x, 0, x + 1, 64, [255, 255, 255, 255]);
+    }
+    let frame = Frame {
+        canvas: (64, 64),
+        paper: Some([1.0, 1.0, 1.0]),
+        paper_infinite: false,
+        layers: vec![Layered::One(FrameLayer {
+            nested: None,
+            id: 3,
+            pixels: &ink,
+            opacity: 1.0,
+            tint: None,
+            transform: UNMOVED,
+            nearest: false,
+            blend: BlendMode::Normal,
+        })],
+        selection: None,
+        revision: 1,
+    };
+    let surround = [0.0, 0.0, 1.0, 1.0];
+    let shown = |map: [f32; 6], size: u32| {
+        let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let out = target(&gpu, size, size);
+        let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, &frame, &view, (size, size), map, surround)]);
+        read_texture(&gpu, &out, size, size).unwrap()
+    };
+    let (white, black) = ([255, 255, 255, 255], [0, 0, 0, 255]);
+    // twice the size: each canvas pixel 2 x 2 screen pixels, whole (never blended with the next)
+    let px = shown([2.0, 0.0, 0.0, 2.0, 0.0, 0.0], 64);
+    for y in [1, 10, 33, 62] {
+        for x in 0..64 {
+            let want = if (x / 2) % 4 == 0 { white } else { black };
+            assert_eq!(at(&px, 64, x, y), want, "at 200 %, ({x}, {y})");
+        }
+    }
+    // at 100 %: as it is
+    let px = shown([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 64);
+    for x in 0..64 {
+        let want = if x % 4 == 0 { white } else { black };
+        assert_eq!(at(&px, 64, x, 20), want, "at 100 %, x {x}");
+    }
+    // a quarter the size: a quarter white everywhere on the canvas, the surround round it
+    let px = shown([0.25, 0.0, 0.0, 0.25, 0.0, 0.0], 32);
+    for y in 1..15 {
+        for x in 1..15 {
+            let got = at(&px, 32, x, y);
+            assert!(got[..3].iter().all(|&c| c.abs_diff(64) <= 3) && got[3] == 255, "at 25 %, ({x}, {y}): {got:?}");
+        }
+    }
+    assert_eq!(at(&px, 32, 24, 24), [0, 0, 255, 255]);
+}
+
 #[test]
 fn only_changed_tiles_go_again_and_a_change_shows_even_at_the_same_revision() {
     let Some(gpu) = gpu() else { return };

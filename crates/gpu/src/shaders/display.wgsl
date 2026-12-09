@@ -2,6 +2,12 @@
 // pixels), its picture sampled smooth when small and crisp when large. Premultiplied. The
 // composite covers the page and what shows past it, from its corner on the canvas; its texture
 // may be larger than it.
+//
+// It takes no derivatives: the level of the composite's smaller copies it reads comes with the
+// view (`screen.z`, the same all over the canvas, as the view only moves, turns and scales it),
+// not from the GPU's own reckoning between neighbouring pixels. It was the one shader of the
+// renderer that took them, and old and weak drivers that get them wrong draw nothing of the
+// canvas while all else (the layers, their thumbnails) is right.
 
 struct Display {
     // the view's linear part: a, b, c, d
@@ -10,7 +16,7 @@ struct Display {
     t: vec4<f32>,
     // the composite's width and height; how far across its texture they reach
     size: vec4<f32>,
-    // the screen's width and height
+    // the screen's width and height; the level of the composite read (see `display_lod`)
     screen: vec4<f32>,
 };
 
@@ -36,5 +42,5 @@ fn vs_display(@builtin(vertex_index) i: u32) -> Out {
 
 @fragment
 fn fs_display(in: Out) -> @location(0) vec4<f32> {
-    return textureSample(canvas, canvas_sampler, in.uv);
+    return textureSampleLevel(canvas, canvas_sampler, in.uv, d.screen.z);
 }

@@ -847,8 +847,30 @@ struct DisplayParams {
     t: [f32; 4],
     /// The composite's width and height, and how far across its texture they reach.
     size: [f32; 4],
+    /// The screen's width and height, and the level of the composite read (see [`display_lod`]).
     screen: [f32; 4],
 }
+
+/// The level of the composite's smaller copies the canvas is read at on the screen through the
+/// view `view` (canvas pixels to screen pixels): the log2 of the most canvas pixels a screen pixel
+/// spans, across or down, as a GPU works it out from neighbouring pixels for a sample that takes
+/// its own level. At or below 0 the canvas is magnified, read crisp; above it, smooth from the
+/// smaller copies. The same all over the canvas (the view only moves, turns and scales it), so the
+/// display's shader takes it from here and takes no derivatives of its own: a driver that gets
+/// those wrong draws nothing of the canvas while all else draws right. A view that flattens the
+/// canvas (or isn't finite) reads the smallest copy.
+pub(crate) fn display_lod(view: ViewMap) -> f32 {
+    let [a, b, c, d, _, _] = view;
+    let det = a * d - b * c;
+    // the canvas pixels a screen pixel spans along the screen's x and y: the inverse map's columns
+    let across = d.hypot(b) / det.abs();
+    let down = c.hypot(a) / det.abs();
+    let lod = across.max(down).log2();
+    if lod.is_nan() { DISPLAY_LOD_MOST } else { lod.clamp(-DISPLAY_LOD_MOST, DISPLAY_LOD_MOST) }
+}
+
+/// The farthest [`display_lod`] goes either way: past every level a texture can have.
+const DISPLAY_LOD_MOST: f32 = 32.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1900,7 +1922,8 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
-                uniform_entry(2, wgpu::ShaderStages::VERTEX, false, size_of::<DisplayParams>() as u64),
+                // (the fragment shader reads the level the view picks: see `display_lod`)
+                uniform_entry(2, wgpu::ShaderStages::VERTEX_FRAGMENT, false, size_of::<DisplayParams>() as u64),
             ],
         });
         let hatch_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3666,7 +3689,7 @@ impl Renderer {
             m: [va, vb, vc, vd],
             t: [ve, vf, a.x as f32, a.y as f32],
             size: [w, h, w / canvas.size.0.max(1) as f32, h / canvas.size.1.max(1) as f32],
-            screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, 0.0, 0.0],
+            screen: [target_size.0.max(1) as f32, target_size.1.max(1) as f32, display_lod(view), 0.0],
         };
         queue.write_buffer(&self.display_params, 0, bytemuck::bytes_of(&p));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -4002,6 +4025,84 @@ fn wait_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No shader the renderer draws or works with takes derivatives, nor samples at a level the
+    /// GPU works out from them. The canvas's display was the one that did (`textureSample` of the
+    /// composite): a legacy device showed the canvas black while its layers' thumbnails showed
+    /// the drawing, as a driver that gets derivatives wrong would. Its level comes with the view
+    /// now (see [`display_lod`]).
+    #[test]
+    fn no_shader_takes_derivatives_the_display_s_level_coming_with_the_view() {
+        use wgpu::naga::{Expression, Function, SampleLevel};
+        let by_derivatives = |f: &Function| {
+            f.expressions.iter().any(|(_, e)| match e {
+                Expression::Derivative { .. } => true,
+                Expression::ImageSample { level, .. } => {
+                    matches!(level, SampleLevel::Auto | SampleLevel::Bias(_) | SampleLevel::Gradient { .. })
+                }
+                _ => false,
+            })
+        };
+        let sources = [
+            ("display", include_str!("shaders/display.wgsl").to_owned()),
+            ("down", include_str!("shaders/down.wgsl").to_owned()),
+            ("hatch", include_str!("shaders/hatch.wgsl").to_owned()),
+            ("grid", include_str!("shaders/grid.wgsl").to_owned()),
+            ("layer", concat!(include_str!("shaders/blend.wgsl"), include_str!("shaders/layer.wgsl")).to_owned()),
+            ("group", concat!(include_str!("shaders/blend.wgsl"), include_str!("shaders/group.wgsl")).to_owned()),
+            ("smooth", include_str!("shaders/smooth.wgsl").to_owned()),
+            ("effects", include_str!("shaders/effects.wgsl").to_owned()),
+            ("blur", include_str!("shaders/blur.wgsl").to_owned()),
+            ("stamps", include_str!("shaders/stamps.wgsl").to_owned()),
+        ];
+        for (name, source) in &sources {
+            let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
+            for (_, f) in module.functions.iter() {
+                assert!(!by_derivatives(f), "{name}: {:?} takes derivatives", f.name);
+            }
+            for entry in &module.entry_points {
+                assert!(!by_derivatives(&entry.function), "{name}: {} takes derivatives", entry.name);
+            }
+        }
+        // the display reads the composite at the level the uniform carries
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!("shaders/display.wgsl")).unwrap();
+        let fs = module.entry_points.iter().find(|e| e.name == "fs_display").unwrap();
+        let at_level = fs
+            .function
+            .expressions
+            .iter()
+            .any(|(_, e)| matches!(e, Expression::ImageSample { level: SampleLevel::Exact(_), .. }));
+        assert!(at_level, "the display reads the composite at no level of its own");
+    }
+
+    /// The display's level is the one a GPU works out for a view (the log2 of the most canvas
+    /// pixels a screen pixel spans), whatever the view's turn or mirror: 0 at 100 %, below it
+    /// magnified (read crisp), above it the smaller copies (read smooth).
+    #[test]
+    fn the_display_s_level_is_what_the_view_s_scale_makes_it() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let scaled = |k: f32, turn: f32| {
+            let (s, c) = turn.to_radians().sin_cos();
+            [k * c, k * s, -k * s, k * c, 37.0, -12.0]
+        };
+        for turn in [0.0, 30.0, 90.0, 137.0, -45.0] {
+            assert!(close(display_lod(scaled(1.0, turn)), 0.0), "{turn}");
+            assert!(close(display_lod(scaled(2.0, turn)), -1.0), "{turn}");
+            assert!(close(display_lod(scaled(0.25, turn)), 2.0), "{turn}");
+            assert!(close(display_lod(scaled(0.5, turn)), 1.0), "{turn}");
+        }
+        // stretched more one way than the other: the way a screen pixel spans the most counts
+        assert!(close(display_lod([2.0, 0.0, 0.0, 0.5, 0.0, 0.0]), 1.0));
+        assert!(close(display_lod([0.125, 0.0, 0.0, 4.0, 0.0, 0.0]), 3.0));
+        // mirrored as it was
+        assert!(close(display_lod([-0.5, 0.0, 0.0, 0.5, 0.0, 0.0]), 1.0));
+        // flattened, or no view at all: the smallest copy, never a level that isn't a number
+        for flat in [[1.0, 2.0, 0.5, 1.0, 0.0, 0.0], [0.0; 6], [f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]] {
+            assert_eq!(display_lod(flat), DISPLAY_LOD_MOST, "{flat:?}");
+        }
+        assert_eq!(display_lod([1e-30, 0.0, 0.0, 1e-30, 0.0, 0.0]), DISPLAY_LOD_MOST);
+        assert_eq!(display_lod([1e30, 0.0, 0.0, 1e30, 0.0, 0.0]), -DISPLAY_LOD_MOST);
+    }
 
     /// A device's error says what kind it is: out of memory said as such.
     #[test]

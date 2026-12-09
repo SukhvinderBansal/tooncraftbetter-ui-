@@ -5434,7 +5434,8 @@ impl Editor {
         self.player.is_playing()
     }
 
-    fn fps(&self) -> u32 {
+    /// The open clip's frames a second (24 with none).
+    pub(crate) fn fps(&self) -> u32 {
         self.clip().map_or(24, |c| c.fps)
     }
 

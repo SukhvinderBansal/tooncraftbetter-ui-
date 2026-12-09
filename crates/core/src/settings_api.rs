@@ -942,7 +942,7 @@ impl State {
         match v {
             InfoValue::Name => p.name.clone(),
             InfoValue::Resolution => format!("{} x {}px", p.width, p.height),
-            InfoValue::Fps => format!("{}", self.editor.timeline().fps),
+            InfoValue::Fps => format!("{}", self.editor.fps()),
             InfoValue::StorageUsage => byte_text(self.file.as_deref().map_or(0, on_disk)),
             InfoValue::CacheUsage => byte_text(self.cached().iter().map(|f| on_disk(f)).sum()),
             InfoValue::Scenes => format!("{}", p.scenes.len()),
@@ -2170,6 +2170,40 @@ mod tests {
             SettingsOutcome::Notice { title: CLEANED_UP.into(), message: cleaned_up(0), seconds }
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Info's Frames Per Second reads the clip's rate (#65): it no longer builds the whole
+    /// timeline (every row's cells and their thumbnails' versions) for one number.
+    #[test]
+    fn info_reads_the_frames_per_second_without_building_the_timeline() {
+        use std::time::{Duration, Instant};
+        let s = Session::with_canvas(64, 64, 12);
+        s.with(|st| {
+            let p = &mut st.editor.project;
+            let mut rows = Vec::new();
+            for r in 0..60 {
+                let mut row = p.new_animation_layer(&format!("Row {r}"));
+                row.drawings = (0..60).map(|k| p.new_drawing(1 + 2 * k, 2)).collect();
+                rows.push(row);
+            }
+            p.scenes[0].layers = rows;
+        });
+        let page = s.settings_page(SettingsTab::Info);
+        assert_eq!(
+            row(&page, SettingsControl::Info { value: InfoValue::Fps }).kind,
+            SettingsKind::Value { text: "12".into() }
+        );
+        let timed = |f: &dyn Fn()| {
+            let t = Instant::now();
+            for _ in 0..20 {
+                f();
+            }
+            t.elapsed()
+        };
+        let read = timed(&|| assert_eq!(s.with(|st| st.info_text(InfoValue::Fps)), "12"));
+        let built = timed(&|| assert_eq!(s.edit(|e| e.timeline()).fps, 12));
+        eprintln!("Frames Per Second 20 times: {read:?}; the timeline built 20 times (as it was read before): {built:?}");
+        assert!(read < Duration::from_millis(5) && read * 10 < built, "{read:?} against {built:?}");
     }
 
     #[test]

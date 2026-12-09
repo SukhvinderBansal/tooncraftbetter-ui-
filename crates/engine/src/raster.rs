@@ -423,6 +423,10 @@ impl Packed {
         this.unpacked.store(true, Ordering::Release);
         drop(held);
         UNPACKED.fetch_add(1, Ordering::Relaxed);
+        // (read now, as it is handed over: one drawn when read took long, reading other pictures
+        // meanwhile, and stamped only as it began it would go first past the budget, drawn again
+        // at the next read of a tile)
+        this.mark_used();
         crate::unpack::unpacked(this);
         (tiles, beyond)
     }

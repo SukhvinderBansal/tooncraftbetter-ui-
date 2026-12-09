@@ -404,4 +404,51 @@ mod tests {
         unpack_now(pictures.iter().filter_map(Raster::packed_part).collect());
         assert!(pictures.iter().all(Raster::is_unpacked));
     }
+
+    /// A picture drawn when read whose drawing reads other packed pictures (a symbol's frame, the
+    /// pictures inside it) counts as read when it is done: past the budget the pictures it read go
+    /// before it, and reading its tiles again doesn't draw it again. (Counted as read only as it
+    /// began, it went first: laid over another tile by tile, a big rig's frame was drawn again
+    /// for each tile and never finished.)
+    #[test]
+    fn a_picture_drawn_when_read_goes_after_the_pictures_its_drawing_read() {
+        let inside: Vec<Raster> = (0..4u8).map(|k| packed(64, 30 * k + 10)).collect();
+        let draws = Arc::new(AtomicU64::new(0));
+        let drawn = {
+            let (inside, draws) = (inside.clone(), Arc::clone(&draws));
+            Raster::drawn_when_read(
+                128,
+                128,
+                false,
+                Arc::new(move |w: u32, h: u32| {
+                    draws.fetch_add(1, Ordering::Relaxed);
+                    let mut r = Raster::new(w, h);
+                    let grey: u8 = inside.iter().map(|p| p.pixel(1, 1)[0] / 4).sum();
+                    r.paste(0, 0, w, h, &[grey, 100, 50, 255].repeat((w * h) as usize));
+                    r
+                }),
+            )
+        };
+        assert_eq!(drawn.pixel(5, 5), [54, 100, 50, 255]);
+        assert_eq!(draws.load(Ordering::Relaxed), 1);
+        let each = 64 * 64 * 4;
+        let mut h = Held::default();
+        h.list.extend(inside.iter().chain([&drawn]).map(|r| Arc::downgrade(&r.packed_part().unwrap())));
+        sweep(&mut h);
+        // (it takes four tiles, each picture it read one)
+        assert_eq!(h.bytes, 8 * each);
+        // room for five: the pictures its drawing read go, the oldest first; it stays
+        let_go_down_to(&mut h, 5 * each, false);
+        let kept: Vec<bool> = inside.iter().map(Raster::is_unpacked).collect();
+        assert_eq!(kept, [false, false, false, true]);
+        assert!(drawn.is_unpacked());
+        // its tiles read again, one by one as laying it over another reads them: not drawn again
+        let (cols, rows) = drawn.grid();
+        for ty in 0..rows {
+            for tx in 0..cols {
+                assert!(drawn.tile(tx, ty).is_some());
+            }
+        }
+        assert_eq!(draws.load(Ordering::Relaxed), 1);
+    }
 }

@@ -453,7 +453,8 @@ mod tests {
             q.line_up(vec![a.clone()], true);
         }
         eprintln!("asked for 200 times: {} waiting, held {} times", q.waiting.len(), Arc::strong_count(&a));
-        assert_eq!((q.waiting.len(), Arc::strong_count(&a)), (1, 2));
+        // (held by its picture, here and once in line)
+        assert_eq!((q.waiting.len(), Arc::strong_count(&a)), (1, 3));
         q.line_up(vec![b.clone(), c.clone(), b.clone()], false);
         assert_eq!(order(&q), [0, 1, 2]);
         // urgent: moved to the front in the order asked, none twice

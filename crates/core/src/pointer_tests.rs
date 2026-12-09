@@ -318,7 +318,12 @@ fn a_pen_stroke_s_line_tells_its_lag() {
 /// A Round Line pen stroke along canvas row `y` on `s` (pointer `id`): the width of the line it
 /// made (canvas pixels).
 fn round_line(s: &Session, y: f32, id: u64) -> f32 {
-    let pen = |phase, x: f32| PointerEvent { id, kind: PointerKind::Pen, pressure: 0.5, ..event(phase, on_screen(s, (x, y))) };
+    let pen = |phase, x: f32| PointerEvent {
+        id,
+        kind: PointerKind::Pen,
+        pressure: 0.5,
+        ..event(phase, on_screen(s, (x, y)))
+    };
     s.pointer(pen(Phase::Down, 50.0));
     for k in 1..=10 {
         s.pointer(pen(Phase::Move, 50.0 + 25.0 * k as f32));

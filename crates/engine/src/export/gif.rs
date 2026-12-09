@@ -904,9 +904,15 @@ mod tests {
         assert_eq!((trial.values.capacity(), trial.colours, &trial.used), (0, kept.colours, &kept.used));
         assert_eq!(kept.values.len(), w * h);
         let (found, colours) = cut(&px, w, 16, &opts);
-        let one_by_one = (1..=16).rev().find_map(|d| cook_within(&px, w, d, &opts, if d <= 1 { usize::MAX } else { 256 }, true)).unwrap();
+        let one_by_one = (1..=16)
+            .rev()
+            .find_map(|d| cook_within(&px, w, d, &opts, if d <= 1 { usize::MAX } else { 256 }, true))
+            .unwrap();
         eprintln!("depth found: {:?} bits, {colours} colours", found.bits);
-        assert_eq!((found.bits, found.colours, &found.values), (one_by_one.bits, one_by_one.colours, &one_by_one.values));
+        assert_eq!(
+            (found.bits, found.colours, &found.values),
+            (one_by_one.bits, one_by_one.colours, &one_by_one.values)
+        );
         assert!(colours < 256);
     }
 }

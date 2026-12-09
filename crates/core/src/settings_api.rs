@@ -2202,7 +2202,9 @@ mod tests {
         };
         let read = timed(&|| assert_eq!(s.with(|st| st.info_text(InfoValue::Fps)), "12"));
         let built = timed(&|| assert_eq!(s.edit(|e| e.timeline()).fps, 12));
-        eprintln!("Frames Per Second 20 times: {read:?}; the timeline built 20 times (as it was read before): {built:?}");
+        eprintln!(
+            "Frames Per Second 20 times: {read:?}; the timeline built 20 times (as it was read before): {built:?}"
+        );
         assert!(read < Duration::from_millis(5) && read * 10 < built, "{read:?} against {built:?}");
     }
 

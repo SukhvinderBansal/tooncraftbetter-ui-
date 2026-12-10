@@ -384,3 +384,23 @@ fn a_line_after_leaving_mid_stroke_and_coming_back_is_as_wide_as_before() {
     drop(again);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A finger whose lift never reached the session is called off when the system next says which
+/// pointers are down, once: the canvas then holds no finger but those the system has.
+#[test]
+fn pointers_down_calls_off_a_finger_the_system_no_longer_has() {
+    let s = session();
+    let finger = |id: u64, phase: Phase, x: f32, time: f64| {
+        s.pointer(PointerEvent { id, kind: PointerKind::Touch, time, ..event(phase, (x, 400.0)) });
+    };
+    for (id, x) in [(1, 300.0), (2, 400.0), (3, 500.0)] {
+        finger(id, Phase::Down, x, 0.0);
+    }
+    finger(1, Phase::Up, 300.0, 0.2);
+    finger(2, Phase::Up, 400.0, 0.2);
+    assert!(s.with(|st| st.touches.any_down()), "the third finger's lift never came");
+    assert_eq!(s.pointers_down(vec![4]), 1);
+    assert!(!s.with(|st| st.touches.any_down()));
+    finger(4, Phase::Down, 600.0, 1.0);
+    assert_eq!(s.pointers_down(vec![4, 5]), 0);
+}

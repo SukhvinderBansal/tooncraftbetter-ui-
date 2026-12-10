@@ -2592,6 +2592,30 @@ impl Session {
         self.pointer(PointerEvent { id, phase, kind, x, y, pressure, radius, tilt, orientation, time })
     }
 
+    /// A pointer is landing, and the system says pointers `ids` are down (every pointer of its
+    /// event, the new one among them): a finger still held here that isn't among them lost its
+    /// lift on the way and is called off before the new one comes (see
+    /// [`touch::Touches::keep_live`]). How many were called off.
+    pub fn pointers_down(&self, ids: Vec<u64>) -> u32 {
+        let now = self.shared.now();
+        let lost = self.with(|st| {
+            take_moves(&self.shared, st);
+            let time = now + st.touches.time_offset;
+            let lost = st.touches.keep_live(&mut st.editor, &ids, time);
+            if lost > 0 {
+                // (as a finger called off by the system leaves things)
+                settings_api::keep_settings(st);
+                note_touch_due(&self.shared, st);
+                self.shared.painting.store(st.editor.painting(), std::sync::atomic::Ordering::Release);
+            }
+            lost
+        });
+        if lost > 0 {
+            log::warn!("touch: {lost} finger(s) whose lift never came called off as another landed");
+        }
+        u32::try_from(lost).unwrap_or(u32::MAX)
+    }
+
     /// Where the system expects pointer `id` to be next (its motion prediction): the stroke it
     /// draws reaches on to them for showing only, replaced at the pointer's next event.
     /// (Left out while the session is held elsewhere: they are only shown, and the next event

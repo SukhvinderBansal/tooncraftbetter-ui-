@@ -34,6 +34,7 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ("canvas.use_system_fonts", "the platform's fonts"),
     ("canvas.pen_hover", "the pen, as the platform gives it"),
     ("canvas.pen_hover_end", "the pen, as the platform gives it"),
+    ("canvas.pointers_down", "the touches, as the platform gives them"),
     ("canvas.recording_*", "the platform's microphone"),
     ("canvas.tick", "the interface's own timing"),
     ("canvas.wants_frames", "the interface's own timing"),

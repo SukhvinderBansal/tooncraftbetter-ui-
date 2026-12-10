@@ -180,6 +180,9 @@ class CanvasSurfaceView(context: Context, private val vm: CanvasViewModel) : Sur
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
                 val i = e.actionIndex
                 tellPointer(e, i, "down")
+                // the pointers down now, as the system says: a finger whose lift never came (some
+                // systems keep a three-finger gesture's lifts) is called off before this one lands
+                vm.session.pointersDown((0 until e.pointerCount).map { e.getPointerId(it).toULong() })
                 if (kind(e, i) == PointerKind.PEN) {
                     penStrokes.began(e.deviceId)
                     summedPointer = e.getPointerId(i)

@@ -252,6 +252,35 @@ impl Touches {
         e.stroke_predict(&points);
     }
 
+    /// A pointer lands with `live` down (every pointer of the system's event for it, the new one
+    /// among them) at `time`: a finger still held here that isn't among them lost its lift on the
+    /// way (some systems keep a three-finger gesture's lifts for themselves) and is called off, so
+    /// that it neither turns the canvas about a place nobody touches nor makes two fingers three.
+    /// How many were called off.
+    pub fn keep_live(&mut self, e: &mut Editor, live: &[u64], time: f64) -> usize {
+        let stale: Vec<Finger> = self.fingers.iter().filter(|f| !live.contains(&f.id)).copied().collect();
+        for f in &stale {
+            let ev = PointerEvent {
+                id: f.id,
+                phase: Phase::Cancel,
+                kind: PointerKind::Touch,
+                x: f.at.x,
+                y: f.at.y,
+                pressure: 1.0,
+                radius: 0.0,
+                tilt: 0.0,
+                orientation: 0.0,
+                time,
+            };
+            self.handle(e, ev);
+        }
+        if self.knob_finger.is_some_and(|id| !live.contains(&id)) {
+            self.knob_finger = None;
+            e.set_knob_alone(false);
+        }
+        stale.len()
+    }
+
     /// Whether a finger, the pen or the mouse is down.
     pub fn any_down(&self) -> bool {
         !self.fingers.is_empty() || self.drawing.is_some()
@@ -773,6 +802,46 @@ mod tests {
         touch(&mut t, &mut e, 1, Phase::Move, 150.0, 100.0, 0.5);
         touch(&mut t, &mut e, 2, Phase::Down, 200.0, 150.0, 1.0);
         assert!(painted(&e) && e.can_undo());
+    }
+
+    /// A three-finger flip whose last lift never came (a system that keeps three-finger gestures'
+    /// lifts for itself): the next finger to land says which are down, the lost one is called off,
+    /// and one finger then turns nothing, two flip nothing. (Left held, it turned the canvas about
+    /// the place nobody touched, and two fingers flipped as three.)
+    #[test]
+    fn a_finger_whose_lift_never_came_is_called_off_when_the_next_lands() {
+        let (mut e, mut t) = (editor(), Touches::default());
+        t.settings.page_flip.on = true;
+        e.tap_tool(Tool::Pointer);
+        for (id, x) in [(1, 100.0), (2, 150.0), (3, 200.0)] {
+            touch(&mut t, &mut e, id, Phase::Down, x, 100.0, 0.0);
+        }
+        assert!(t.flip.is_some());
+        for id in [1, 2, 3] {
+            touch(&mut t, &mut e, id, Phase::Move, 50.0 * id as f32 + 50.0, 130.0, 0.1);
+        }
+        // two lifts come, the third doesn't
+        touch(&mut t, &mut e, 1, Phase::Up, 100.0, 130.0, 0.2);
+        touch(&mut t, &mut e, 2, Phase::Up, 150.0, 130.0, 0.2);
+        assert_eq!(t.fingers.len(), 1);
+        // a finger lands alone: the system says it is the only one down
+        let view = e.view();
+        assert_eq!(t.keep_live(&mut e, &[4], 1.0), 1);
+        touch(&mut t, &mut e, 4, Phase::Down, 250.0, 120.0, 1.0);
+        touch(&mut t, &mut e, 4, Phase::Move, 250.0, 60.0, 1.1);
+        assert_eq!(e.view(), view, "one finger turns nothing");
+        assert!(t.gesture.is_none() && t.flip.is_none());
+        // a second with it pinches, as two fingers do, and doesn't flip
+        assert_eq!(t.keep_live(&mut e, &[4, 5], 1.2), 0);
+        touch(&mut t, &mut e, 5, Phase::Down, 100.0, 120.0, 1.2);
+        assert!(t.gesture.is_some() && t.flip.is_none());
+        touch(&mut t, &mut e, 5, Phase::Up, 100.0, 120.0, 1.3);
+        touch(&mut t, &mut e, 4, Phase::Up, 250.0, 60.0, 1.3);
+        assert!(!t.any_down());
+        // every finger down and known: none called off
+        touch(&mut t, &mut e, 6, Phase::Down, 100.0, 100.0, 2.0);
+        assert_eq!(t.keep_live(&mut e, &[6, 7], 2.1), 0);
+        assert_eq!(t.fingers.len(), 1);
     }
 
     #[test]

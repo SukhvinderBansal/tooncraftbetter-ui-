@@ -1763,8 +1763,9 @@ pub struct Renderer {
     renders: u64,
     /// A run of tiles laid side by side to be sent as one write (kept between writes).
     strip: Vec<u8>,
-    /// The texture writes the last render sent.
+    /// The texture writes the last render sent, and their bytes.
     writes: usize,
+    sent_bytes: u64,
     /// The layer textures made since the renderer was (see [`Renderer::textures_made`]).
     made: u64,
     /// The pixels the last render's composite laid (each draw's part of its target added).
@@ -1772,6 +1773,10 @@ pub struct Renderer {
     /// The bindings made for composites' slots since the last render began (see
     /// [`Renderer::binds_made`]).
     bound: AtomicU64,
+    /// The render passes the last render began, and the bytes its passes' targets and its copies
+    /// between textures moved through memory (see [`Renderer::work`]).
+    passes: AtomicU64,
+    moved: AtomicU64,
     /// The last composite's bindings, for the next one (see [`KeptBinds`]).
     kept_binds: KeptBinds,
     /// The most bytes of layer textures kept (see [`LAYER_BUDGET`]), and the most they reached
@@ -1900,6 +1905,28 @@ fn begin<'e>(
 }
 
 static ZEROS: [u8; TILE_BYTES] = [0; TILE_BYTES];
+
+/// A copy of `size` pixels between textures counted in `moved` (see [`Renderer::work`]): read and
+/// written.
+fn note_copy(moved: &AtomicU64, size: wgpu::Extent3d) {
+    moved.fetch_add(2 * 4 * u64::from(size.width) * u64::from(size.height), Ordering::Relaxed);
+}
+
+/// What a render cost the GPU besides its shaders' sums (see [`Renderer::work`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderWork {
+    /// The bytes of pictures sent (texture writes), and the writes.
+    pub sent: u64,
+    pub writes: usize,
+    /// The pixels laid (each draw's part of its target).
+    pub laid: u64,
+    /// The render passes begun: each one's whole target cleared or loaded, and stored again.
+    pub passes: u64,
+    /// The bytes the passes' targets (loaded and stored), the copies between textures (read and
+    /// written) and the textures made (cleared before they are written) moved through memory,
+    /// which a tiled GPU (a phone's) pays for.
+    pub moved: u64,
+}
 
 impl Renderer {
     /// A renderer drawing into targets of `format`.
@@ -2085,9 +2112,12 @@ impl Renderer {
             renders: 0,
             strip: Vec::new(),
             writes: 0,
+            sent_bytes: 0,
             made: 0,
             laid: AtomicU64::new(0),
             bound: AtomicU64::new(0),
+            passes: AtomicU64::new(0),
+            moved: AtomicU64::new(0),
             kept_binds: KeptBinds::default(),
             budget: LAYER_BUDGET,
             peak: 0,
@@ -2350,8 +2380,11 @@ impl Renderer {
             }
         }
         self.writes = 0;
+        self.sent_bytes = 0;
         self.laid.store(0, Ordering::Relaxed);
         self.bound.store(0, Ordering::Relaxed);
+        self.passes.store(0, Ordering::Relaxed);
+        self.moved.store(0, Ordering::Relaxed);
         self.turns = 0;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("canvas") });
         // the symbol frames' composites first (those that can't be made show their pictures)
@@ -2843,6 +2876,8 @@ impl Renderer {
                         });
                         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                         self.made += 1;
+                        // (cleared whole by the GPU before its first tiles are written)
+                        self.moved.fetch_add(u64::from(size.0) * u64::from(size.1) * 4, Ordering::Relaxed);
                         (texture, view, vec![0; tiles])
                     }
                 };
@@ -2938,6 +2973,7 @@ impl Renderer {
                     extent((TILE * run as u32).min(size.0 - x), TILE.min(size.1 - y)),
                 );
                 self.writes += 1;
+                self.sent_bytes += data.len() as u64;
             }
         }
         if let Some((was, versions, Some(mut all))) = before {
@@ -2986,6 +3022,35 @@ impl Renderer {
     /// canvas's composite showing the textures it showed in the one before.
     pub fn binds_made(&self) -> u64 {
         self.bound.load(Ordering::Relaxed)
+    }
+
+    /// What the last render cost the GPU besides its shaders' sums: pictures sent, pixels laid,
+    /// passes begun and the bytes their targets and the copies moved.
+    pub fn work(&self) -> RenderWork {
+        RenderWork {
+            sent: self.sent_bytes,
+            writes: self.writes,
+            laid: self.laid.load(Ordering::Relaxed),
+            passes: self.passes.load(Ordering::Relaxed),
+            moved: self.moved.load(Ordering::Relaxed),
+        }
+    }
+
+    /// [`begin`], counted (see [`Renderer::work`]): a pass over a target `size` pixels, loading it
+    /// first unless it is cleared.
+    fn begin_pass<'e>(
+        &self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        label: &str,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> wgpu::RenderPass<'e> {
+        let bytes = u64::from(size.0) * u64::from(size.1) * 4;
+        let loads = matches!(load, wgpu::LoadOp::Load);
+        self.passes.fetch_add(1, Ordering::Relaxed);
+        self.moved.fetch_add(if loads { 2 * bytes } else { bytes }, Ordering::Relaxed);
+        begin(encoder, label, view, load)
     }
 
     /// Lets go of the least recently drawn layer textures past [`UNSHOWN_BUDGET`] (never this
@@ -3103,14 +3168,15 @@ impl Renderer {
     /// The smaller copies of the composite, each from the one before.
     fn mips(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         let Some(canvas) = self.canvas.as_ref() else { return };
-        for pair in canvas.levels.windows(2) {
+        for (level, pair) in (1u32..).zip(canvas.levels.windows(2)) {
             let [from, to] = pair else { continue };
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("down"),
                 layout: &self.down_bgl,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(from) }],
             });
-            let mut pass = begin(encoder, "down", to, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            let size = ((canvas.size.0 >> level).max(1), (canvas.size.1 >> level).max(1));
+            let mut pass = self.begin_pass(encoder, "down", to, size, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.down_pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
@@ -3184,6 +3250,7 @@ impl Renderer {
             && let Some(b) = self.below.as_ref()
         {
             copy(&mut encoder, &b.scratch.texture, &texture);
+            note_copy(&self.moved, extent(size.0, size.1));
         }
         let target = Target::whole(&texture, &level0);
         let mut i = kept;
@@ -3248,6 +3315,7 @@ impl Renderer {
                 }
                 if let Some(b) = self.below.as_mut() {
                     copy(&mut encoder, &texture, &b.scratch.texture);
+                    note_copy(&self.moved, extent(size.0, size.1));
                     b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
                     (b.paper, b.at, b.held) = (paper, at, None);
                 }
@@ -3413,6 +3481,7 @@ impl Renderer {
                         aspect: wgpu::TextureAspect::All,
                     };
                     encoder.copy_texture_to_texture(side(&b.scratch.texture), side(&texture), extent(wide, high));
+                    note_copy(&self.moved, extent(wide, high));
                 }
                 let over = planned.get(kept..).unwrap_or_default();
                 let target = Target::whole(&texture, &level0);
@@ -3424,9 +3493,11 @@ impl Renderer {
             {
                 if b.size == size && b.at == at {
                     copy(encoder, &b.scratch.texture, &texture);
+                    note_copy(&self.moved, extent(size.0, size.1));
                 } else {
                     // made in another area: what it holds laid where this one has it, the rest clear
-                    drop(begin(encoder, "compose", &level0, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
+                    let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+                    drop(self.begin_pass(encoder, "compose", &level0, size, clear));
                     if let Some((origin, to, part)) = b.held.and_then(|held| moved_part(held, b.at.0, at.0)) {
                         let side = |texture, origin| wgpu::TexelCopyTextureInfo {
                             texture,
@@ -3435,6 +3506,7 @@ impl Renderer {
                             aspect: wgpu::TextureAspect::All,
                         };
                         encoder.copy_texture_to_texture(side(&b.scratch.texture, origin), side(&texture, to), part);
+                        note_copy(&self.moved, part);
                     }
                 }
             }
@@ -3456,6 +3528,7 @@ impl Renderer {
                 }
                 if let Some(b) = self.below.as_mut() {
                     copy(encoder, &texture, &b.scratch.texture);
+                    note_copy(&self.moved, extent(size.0, size.1));
                     b.sigs = sigs.get(..live).unwrap_or_default().to_vec();
                     (b.paper, b.at) = (paper_sig, at);
                     b.held = held_within(frame, live, at.1);
@@ -3619,6 +3692,7 @@ impl Renderer {
             aspect: wgpu::TextureAspect::All,
         };
         encoder.copy_texture_to_texture(at(target.texture), at(&backdrop.texture), extent(pw, ph));
+        note_copy(&self.moved, extent(pw, ph));
     }
 
     /// Draws the slots waiting into `target` in one pass, clearing it first if it isn't yet; only
@@ -3636,7 +3710,8 @@ impl Renderer {
             return;
         }
         let load = if *cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
-        let mut pass = begin(encoder, "compose", target.view, load);
+        let whole = (target.texture.width(), target.texture.height());
+        let mut pass = self.begin_pass(encoder, "compose", target.view, whole, load);
         let (tw, th) = target.size;
         if (target.texture.width(), target.texture.height()) != (tw, th) {
             // (a scratch texture larger than what is drawn: only its top left)
@@ -3693,7 +3768,8 @@ impl Renderer {
         with_grid: bool,
     ) {
         let [r, g, b, a] = surround.map(f64::from);
-        let mut pass = begin(encoder, "display", target, wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }));
+        let clear = wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a });
+        let mut pass = self.begin_pass(encoder, "display", target, target_size, clear);
         if let Some(grid) = self.grid.filter(|g| with_grid && g.period.is_finite() && g.period >= 1.0) {
             let p = GridParams { lines: [grid.period, grid.width.max(0.0), 0.0, 0.0], colour: grid.colour };
             queue.write_buffer(&self.grid_params, 0, bytemuck::bytes_of(&p));
@@ -3772,7 +3848,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: self.hatch_params.as_entire_binding() },
             ],
         });
-        let mut pass = begin(encoder, "hatch", target, wgpu::LoadOp::Load);
+        let mut pass = self.begin_pass(encoder, "hatch", target, target_size, wgpu::LoadOp::Load);
         pass.set_pipeline(&self.hatch_pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);

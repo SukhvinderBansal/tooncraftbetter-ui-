@@ -3882,6 +3882,8 @@ mod long_session_tests;
 #[cfg(test)]
 mod memory_fit_tests;
 #[cfg(test)]
+mod playback_frames_tests;
+#[cfg(test)]
 mod playback_tests;
 #[cfg(test)]
 mod pointer_tests;

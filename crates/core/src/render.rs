@@ -154,7 +154,7 @@ pub(crate) fn run(shared: Arc<Shared>, window: NativeWindow, turn: u64) {
                     if gl { "with OpenGL ES" } else { "the usual way" },
                     wait.as_millis()
                 );
-                gl = copies || !gl;
+                gl = crate::canvas_trouble::way_after_unusable(gl, copies);
                 if stopped_within(&shared, wait, turn) {
                     break;
                 }
@@ -221,6 +221,8 @@ fn draw_until_lost(
     let mut trims = shared.state.lock().gpu_trims;
     // tries at the first frame the window's surface refused (see canvas_trouble::never_draws)
     let mut refused = 0u32;
+    // whether its display was checked before its first frame (see canvas_trouble::first_frame_check)
+    let mut checked = false;
     loop {
         if gpu.watch.is_lost() {
             return Ended::Lost { drew };
@@ -311,6 +313,14 @@ fn draw_until_lost(
             std::thread::sleep(Duration::from_millis(16));
             continue;
         };
+        // before its first frame, once a device: the canvas shown on it at all (a driver can take
+        // the window and draw nothing to see, no error said), else the other way is tried
+        if !drew && !checked {
+            checked = true;
+            if let Err(why) = crate::canvas_trouble::first_frame_check(r, gpu, gl) {
+                return Ended::Unusable(why);
+            }
+        }
         // the GPU shares the device's memory: its pictures' textures, its symbol frames' composites
         // and the composite's own within shares of it (as the device's memory and what is free of
         // it are told now); short of memory, what it keeps only to draw quicker let go of

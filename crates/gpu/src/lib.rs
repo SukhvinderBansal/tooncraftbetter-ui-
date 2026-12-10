@@ -61,11 +61,13 @@ use tooncraft_engine::transform::{mapped_bounds, snapped};
 pub use wgpu;
 
 mod copied;
+mod display_check;
 mod effects;
 mod lost;
 mod sharp;
 mod smooth;
 pub use copied::{COPIED_FORMAT, CopiedFrames, WindowByte, copy_rows};
+pub use display_check::DisplayCheck;
 pub use lost::{
     drop_unwinding, in_lost_device_call, let_go_of_device_and_surface, let_go_of_image, let_go_of_surface,
     lost_device_call,
@@ -1810,6 +1812,8 @@ pub struct Renderer {
     playing: Option<usize>,
     /// The turns the last composite was laid in (one when not laid in turns).
     turns: usize,
+    /// Its display check finds nothing drawn (see [`Renderer::emulate_blank_display`]).
+    blank_display: bool,
 }
 
 const PREMULTIPLIED_OVER: wgpu::BlendState = wgpu::BlendState {
@@ -2141,6 +2145,7 @@ impl Renderer {
             shown: None,
             playing: None,
             turns: 0,
+            blank_display: false,
         }
     }
 

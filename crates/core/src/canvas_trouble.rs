@@ -85,6 +85,73 @@ pub(crate) fn never_draws(drew: bool, refused: u32, errors: u64) -> bool {
     !drew && (refused >= FIRST_FRAME_TRIES || errors > 0)
 }
 
+/// Why a device made the usual way counts as one that can't draw when the check of its display
+/// before its first frame finds nothing of the canvas shown (see [`display_unusable`]).
+pub(crate) const UNSHOWN: &str = "its display drew nothing of a stand-in canvas before its first frame";
+
+/// Whether a device whose display was checked before its first frame (`check`: see
+/// `tooncraft_gpu::Renderer::check_display`) can't draw the canvas, and why: nothing of it showed
+/// on a device made the usual way (`gl` false: a GPU whose driver takes the window and draws
+/// nothing to see, no error said), and OpenGL ES is tried in its place. On OpenGL ES there is
+/// nowhere else to go: it draws on, the check's line in the log all that comes of it.
+pub(crate) fn display_unusable(check: tooncraft_gpu::DisplayCheck, gl: bool) -> Option<String> {
+    (check == tooncraft_gpu::DisplayCheck::Blank && !gl).then(|| UNSHOWN.to_owned())
+}
+
+/// Checks, before a device's first frame, that what renderer `r` draws shows on `gpu` (made with
+/// OpenGL ES alone when `gl`), as the render thread does once a device: what the check found,
+/// said in the log, or why the device can't draw (see [`display_unusable`]).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn first_frame_check(
+    r: &mut tooncraft_gpu::Renderer,
+    gpu: &tooncraft_gpu::Gpu,
+    gl: bool,
+) -> Result<tooncraft_gpu::DisplayCheck, String> {
+    let (check, took) = r.check_display(gpu);
+    let info = gpu.adapter.get_info();
+    let line = display_check_line(check, &format!("{:?}", info.backend), &info.name, gl, r.format(), took);
+    if check == tooncraft_gpu::DisplayCheck::Shows {
+        log::info!("{line}");
+    } else {
+        log::warn!("{line}");
+    }
+    display_unusable(check, gl).map_or(Ok(check), Err)
+}
+
+/// The log's line for the check of a device's display before its first frame: what showed, on
+/// what (its `backend` and GPU `name`, how it was made), in the window's `format`, and how long
+/// the check took.
+fn display_check_line(
+    check: tooncraft_gpu::DisplayCheck,
+    backend: &str,
+    name: &str,
+    gl: bool,
+    format: tooncraft_gpu::wgpu::TextureFormat,
+    took: std::time::Duration,
+) -> String {
+    use tooncraft_gpu::DisplayCheck as D;
+    let found = match check {
+        D::Shows => "the canvas shows".to_owned(),
+        D::Blank => "nothing of a stand-in canvas showed".to_owned(),
+        D::Other([r, g, b, a]) => format!("a stand-in canvas showed in another colour ({r}, {g}, {b}, {a})"),
+        D::Unread => "unread".to_owned(),
+    };
+    format!(
+        "the canvas's display checked before its first frame: {found} (on {backend} ({name}), made {}, in {format:?}; \
+         {:.1} ms)",
+        made_way(gl),
+        took.as_secs_f64() * 1000.0
+    )
+}
+
+/// Whether the device made after one that can't draw (made with OpenGL ES alone when `gl`) is made
+/// with OpenGL ES alone: the other way, or OpenGL ES alone again while frames are `copies`d into
+/// the window (it takes no surface of the usual way's).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn way_after_unusable(gl: bool, copies: bool) -> bool {
+    copies || !gl
+}
+
 /// What the log says after a GPU's name when its usual way isn't tried (see [`usual_way_crashes`]).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) const USUAL_WAY_CRASHES: &str =
@@ -318,6 +385,53 @@ mod tests {
         ] {
             assert!(!usual_way_crashes(true, name), "{name}");
         }
+    }
+
+    /// A device whose display draws nothing to see, no error said (a sibling app's canvas on a
+    /// PowerVR's Vulkan showed the surround alone): the check before its first frame finds it, the
+    /// device counts as one that can't draw, and the next is made with OpenGL ES; on OpenGL ES it
+    /// draws on. On this machine's GPU the check the render thread makes passes, and finds a
+    /// display made to draw nothing.
+    #[test]
+    fn a_device_whose_display_draws_nothing_is_left_for_opengl_es() {
+        use tooncraft_gpu::DisplayCheck as D;
+        assert_eq!(display_unusable(D::Blank, false).as_deref(), Some(UNSHOWN));
+        assert_eq!(display_unusable(D::Blank, true), None, "nowhere else to go");
+        for check in [D::Shows, D::Other([255, 0, 0, 255]), D::Unread] {
+            assert_eq!(display_unusable(check, false), None, "{check:?}");
+            assert_eq!(display_unusable(check, true), None, "{check:?}");
+        }
+        // the device after: the other way, or OpenGL ES alone again while frames are copied
+        assert!(way_after_unusable(false, false));
+        assert!(!way_after_unusable(true, false));
+        assert!(way_after_unusable(true, true));
+        let line = display_check_line(
+            D::Blank,
+            "Vulkan",
+            "PowerVR Rogue GE8320",
+            false,
+            wgpu::TextureFormat::Rgba8Unorm,
+            std::time::Duration::from_micros(3_240),
+        );
+        assert_eq!(
+            line,
+            "the canvas's display checked before its first frame: nothing of a stand-in canvas showed (on Vulkan \
+             (PowerVR Rogue GE8320), made the usual way, in Rgba8Unorm; 3.2 ms)"
+        );
+        // the check as the render thread makes it, on this machine's GPU (none: the rest is shown)
+        let gpu = match tooncraft_gpu::Gpu::headless() {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("skipped on the GPU: {e}");
+                return;
+            }
+        };
+        let mut r = tooncraft_gpu::Renderer::new(&gpu.device, tooncraft_gpu::COPIED_FORMAT);
+        assert_eq!(first_frame_check(&mut r, &gpu, false), Ok(D::Shows));
+        assert_eq!(first_frame_check(&mut r, &gpu, true), Ok(D::Shows));
+        r.emulate_blank_display(true);
+        assert_eq!(first_frame_check(&mut r, &gpu, false), Err(UNSHOWN.to_owned()));
+        assert_eq!(first_frame_check(&mut r, &gpu, true), Ok(D::Blank));
     }
 
     /// The usual way first; OpenGL ES when it fails; told nothing until both fail

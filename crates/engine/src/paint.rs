@@ -367,6 +367,9 @@ pub struct StrokePaint {
     second: Option<(Mask, Look, BlendMode)>,
     /// Each pixel's colour (straight sRGB), where stamps carry colours of their own.
     colours: Option<ColourTiles>,
+    /// The stamps' own colours came with them (a brush engine's), not from the brush's colour
+    /// dynamics: each goes over the stroke's colour as far as the stamp covers, as paint over paint.
+    over: bool,
     look: Look,
     colour: Rgba,
     strength: f32,
@@ -418,6 +421,7 @@ impl StrokePaint {
             mask: vec![None; tiles],
             second: brush.dual.as_ref().map(|d| (vec![None; tiles], Look::of(d), brush.dual_blend_mode)),
             colours: varies.then(|| vec![None; tiles]),
+            over: false,
             look: Look::of(brush),
             colour: colour.clamped(),
             strength: {
@@ -565,6 +569,12 @@ impl StrokePaint {
         }
         let bounds = self.grid.area;
         let base = [self.colour.r, self.colour.g, self.colour.b];
+        // stamps of their own colour where the brush's settings vary none (a brush engine's, a
+        // picture tip's colours) keep it beside the mask from the first of them on
+        if self.colours.is_none() && dabs.iter().any(|d| d.colour.is_some()) {
+            self.colours = Some(vec![None; self.grid.len()]);
+            self.over = true;
+        }
         // the stamps that can lay something, each made ready once
         let mut ready = Vec::with_capacity(dabs.len());
         for dab in dabs {
@@ -598,6 +608,7 @@ impl StrokePaint {
                 cell,
                 cap: dab.opacity.clamp(0.0, 1.0),
                 flow: dab.flow.max(0.0),
+                over: self.over,
             });
         }
         // each tile the stamps reach, with the stamps reaching it in their order: a pixel takes its
@@ -1102,6 +1113,8 @@ struct Ready {
     square: Option<f32>,
     cap: f32,
     flow: f32,
+    /// Its colour goes over the stroke's as far as it covers (see `StrokePaint::over`).
+    over: bool,
 }
 
 impl Ready {
@@ -1292,8 +1305,9 @@ fn lay_tile(tile: &mut TileWork, ready: &[Ready], every_pixel: bool) {
             let row = ((y - oy) as u32 * TILE) as usize;
             let (x0, x1) = if every_pixel { (part.x0, part.x1) } else { r.span(y, part.x0, part.x1) };
             for x in x0..x1 {
-                // at the cap already: nothing this stamp adds changes it
-                if !every_pixel && mask.get(row + (x - ox) as usize).is_some_and(|m| *m >= cap) {
+                // at the cap already: nothing this stamp adds changes it (but a colour of its own
+                // laid over the stroke's)
+                if !every_pixel && !r.over && mask.get(row + (x - ox) as usize).is_some_and(|m| *m >= cap) {
                     continue;
                 }
                 let px = x as f32 + 0.5;
@@ -1320,13 +1334,15 @@ fn lay_tile(tile: &mut TileWork, ready: &[Ready], every_pixel: bool) {
                     BuildUp::Strongest => was.max(add.min(cap)),
                     BuildUp::Gradual => (was + add * (1.0 - was) * (1.0 - was)).min(was.max(cap)),
                 };
-                if add <= 0.0 || now <= was {
+                // (a stamp of its own colour over the stroke's lays it where it adds nothing)
+                if add <= 0.0 || (now <= was && !r.over) {
                     continue;
                 }
-                *m = now;
+                *m = now.max(was);
                 laid = laid.union(IRect::new(x, y, x + 1, y + 1));
                 if let Some(cs) = colours.as_mut().and_then(|t| t.get_mut(i)) {
-                    let k = (*m - was) / m.max(1e-6);
+                    let k = if r.over { add.min(cap.max(was)) / m.max(1e-6) } else { (*m - was) / m.max(1e-6) };
+                    let k = k.min(1.0);
                     for (o, n) in cs.iter_mut().zip(colour) {
                         *o += (n - *o) * k;
                     }
@@ -2468,6 +2484,21 @@ mod tests {
         s.apply(&mut layer, r);
         assert_eq!(layer.pixel(10, 10), [0, 0, 0, 255]);
         assert_eq!(layer.pixel(30, 10), [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn stamps_of_their_own_colour_leave_it_without_colour_dynamics() {
+        // a brush engine's: an outline in the stroke's colour, then a white body over its middle
+        // (no jitter of the brush's own asking for a colour of each stamp)
+        let mut layer = Raster::new(40, 40);
+        let mut s = StrokePaint::round(&layer, Rgba::BLACK, 1.0, PaintMode::Paint);
+        let r = s.add_dabs(&[dab(20.0, 20.0, 12.0)]);
+        s.apply(&mut layer, r);
+        let white = Some(Rgba::from_rgb_hex(0xFFFFFF));
+        let r = s.add_dabs(&[Dab { colour: white, ..dab(20.0, 20.0, 6.0) }]);
+        s.apply(&mut layer, r);
+        assert_eq!(layer.pixel(20, 20), [255, 255, 255, 255], "the body");
+        assert_eq!(layer.pixel(20, 10), [0, 0, 0, 255], "the outline");
     }
 
     #[test]

@@ -47,6 +47,11 @@ pub(crate) enum Do {
 /// A module that does `start` as it starts and `each` for every message, keeping every message it
 /// is sent under the storage key `last`.
 pub(crate) fn scripted(start: &[Do], each: &[Do]) -> Vec<u8> {
+    scripted_with_job(start, each, None)
+}
+
+/// [`scripted`], with a background job's export doing `job` (then 0) if there is one.
+pub(crate) fn scripted_with_job(start: &[Do], each: &[Do], job: Option<&[Do]>) -> Vec<u8> {
     let mut data = String::new();
     let mut at = 1024_usize;
     let mut place = |bytes: &[u8], data: &mut String| -> (usize, usize) {
@@ -79,6 +84,14 @@ pub(crate) fn scripted(start: &[Do], each: &[Do]) -> Vec<u8> {
     };
     let starting = body(start, &mut data);
     let every = body(each, &mut data);
+    let job = match job {
+        Some(job) => format!(
+            "(func (export \"tooncraft_job\") (param $at i32) (param $len i32) (result i32)
+{}(i32.const 0))",
+            body(job, &mut data)
+        ),
+        None => String::new(),
+    };
     let prefix = br#"{"key":"last","value":"#;
     let (p, pl) = place(prefix, &mut data);
     let (m, ml) = place(b"storage.set", &mut data);
@@ -108,7 +121,8 @@ pub(crate) fn scripted(start: &[Do], each: &[Do]) -> Vec<u8> {
                 ;; the allocations of the message let go of
                 (global.set $next (i32.const 131072))
                 {every}
-                (i32.const 0)))"#,
+                (i32.const 0))
+            {job})"#,
         pl_1 = pl + 1,
     ))
     .unwrap()

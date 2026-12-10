@@ -1,5 +1,5 @@
 //! The doors plugins reach beyond rows and the project: drawn and web panels, folders they ask for,
-//! the network as a permission, stepping in on the app's commands
+//! the network as a permission, stepping in on the app's commands, background jobs, GPU compute
 //! and the events added with them, each through a module written out as a plugin would be built.
 
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::tests::{Do, last_message, manifest, open, package_of, scripted, wait_for};
+use super::tests::{Do, last_message, manifest, open, package_of, scripted, scripted_with_job, wait_for};
 use super::*;
 use crate::Session;
 
@@ -275,6 +275,46 @@ fn a_replaced_command_goes_ahead_when_its_plugin_lets_it_or_takes_too_long() {
     let had = drawings(&session);
     assert!(!session.undo());
     assert!(wait_for(Duration::from_secs(5), || drawings(&session) == had - 1), "let go ahead");
+    done(&plugins, &dir);
+}
+
+#[test]
+fn a_background_job_runs_on_its_own_worker_and_answers_its_plugin() {
+    let start = [Do::Call("jobs.start", json!({ "name": "count", "input": { "n": 3 } }))];
+    let job = [Do::Call("jobs.progress", json!({ "done": 0.5 })), Do::Call("jobs.answer", json!({ "result": 42 }))];
+    let code = scripted_with_job(&start, &[], Some(&job));
+    let (plugins, _session, _, dir) = running_as("jobs", &manifest("jane.jobs", "1.0.0"), &code, &[]);
+    assert!(
+        wait_for(Duration::from_secs(10), || last_message(&plugins, "jane.jobs").is_some_and(|m| m["type"] == "job"))
+    );
+    let answer = last_message(&plugins, "jane.jobs").unwrap();
+    assert_eq!((answer["name"].as_str(), answer["result"].as_i64()), (Some("count"), Some(42)), "{answer}");
+    // done: off its card
+    let card = plugins.plugins().into_iter().find(|p| p.id == "jane.jobs").unwrap();
+    assert!(!card.settings.iter().any(|s| s.key().contains("/jobs/")));
+    // a plugin's job with no export for it says so
+    let plain = scripted(&start, &[]);
+    let (other, _s, _, other_dir) = running_as("jobs-none", &manifest("jane.nojob", "1.0.0"), &plain, &[]);
+    assert!(
+        wait_for(Duration::from_secs(10), || last_message(&other, "jane.nojob").is_some_and(|m| m["type"] == "job"))
+    );
+    assert_eq!(last_message(&other, "jane.nojob").unwrap()["error"], "unsupported");
+    done(&other, &other_dir);
+    done(&plugins, &dir);
+}
+
+#[test]
+fn gpu_compute_is_read_and_refused_where_the_app_runs_none() {
+    let (plugins, _session, _, dir) = running_as("gpu", &manifest("jane.gpu", "1.0.0"), &scripted(&[], &[]), &[]);
+    let host = plugins.host("jane.gpu").unwrap();
+    let mut state = host::HostState::bare(Arc::clone(&host));
+    let args = json!({ "code": "fn work(i: u32) { store(0u, i, i); }", "items": 4,
+        "buffers": [{ "name": "out", "size": 16 }], "outputs": [{ "buffer": "out" }] });
+    let answer = api::call(&mut state, "gpu.compute", args);
+    assert_eq!(answer.unwrap_err().code, "unsupported");
+    // a request that doesn't hold up is refused first
+    let bad = api::call(&mut state, "gpu.compute", json!({ "code": "", "items": "four" }));
+    assert_eq!(bad.unwrap_err().code, "bad_arguments");
     done(&plugins, &dir);
 }
 

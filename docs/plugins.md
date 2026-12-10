@@ -177,6 +177,8 @@ anything else is refused.
 { "type": "draw", "panel": "curve", "width": 200, "height": 100 }
 { "type": "pointer", "panel": "curve", "pointer": "down", "x": 12.5, "y": 40, "pressure": 0.6 }
 { "type": "web", "panel": "notes", "data": { "saved": true } }
+{ "type": "job_progress", "job": 1, "name": "count", "done": 0.5 }
+{ "type": "job", "job": 1, "name": "count", "result": 42 }
 ```
 
 An `http` message also says the address its answer came from (`url`), after any redirect.
@@ -574,6 +576,35 @@ Redo buttons):
 | `commands.wrapped` | `[{ "name", "replace" }]`. |
 
 A command a plugin runs (`commands.run`), or one let go ahead, isn't asked about again.
+
+### Background jobs
+
+Long work goes to a job, so neither the interface nor the plugin's own messages wait for it:
+
+| Method | |
+|---|---|
+| `jobs.start { name, input? }` | Starts job `name` (lowercase letters, digits, `-` and `_`, at most 40) with `input` (JSON, at most 16 MiB): `{ "job" }`. |
+| `jobs.cancel { job }` | `{ "cancelled" }`, whether there was such a job. |
+| `jobs.list` | `[{ "job", "name", "running", "done", "cancelling" }]`, in the order started. |
+
+A job runs on a worker: a copy of the plugin's code of its own, on a thread of its own, called at its
+export `craft_job(at, len)` (or its older names' `tooncraft_job`) with `{ "job", "name", "input" }`.
+The plugin's own start doesn't run there, and it reaches nothing of the app's: in a job `call`
+answers only `jobs.progress { done }` (0 to 1), `jobs.cancelled` and `jobs.answer { result }` (or
+`{ error, message }`). Two of a plugin's jobs run at once (four of every plugin's), the rest wait
+their turn (sixteen at most); each has two minutes and 256 MiB. Its card shows each job ("Working:
+count, 40%") with a switch that cancels it; a plugin turned off takes its jobs with it. The plugin is
+told `job_progress` (at most ten times a second) and, once, `job` with its `result` or `error`
+(`cancelled`, `too_slow`, `crashed`, `memory`, `damaged`, `unsupported` when its code has no job
+export, or its own).
+
+### GPU compute
+
+`gpu.compute { code, items, buffers, outputs, values? }` runs a plugin's WGSL `fn work(i: u32)` once
+for each of `items`, over up to three buffers of words (its own `data`, a layer's pixels or zeros),
+the `outputs` read back or written to layers as one undo step. The request is read and held to its
+caps by the shared host; ToonCraft doesn't run plugins' compute code on its GPU yet, so a request
+that holds up answers `unsupported` for now.
 
 ## Trust: full access, Restricted mode, safe mode
 

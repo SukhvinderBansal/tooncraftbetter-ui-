@@ -425,6 +425,8 @@ impl HostShared {
     /// Asks it to stop: it ends after the message it is on, which is cut short.
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::Relaxed);
+        // its jobs go with it
+        super::work::jobs().cancel_all(&self.id);
         let _queue = locked(&self.queue);
         self.ready.notify_all();
     }

@@ -36,6 +36,7 @@ mod panels;
 mod reach;
 #[cfg(test)]
 mod tests;
+mod work;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -718,8 +719,9 @@ impl Plugins {
         lock(&self.hosts).retain(|h| !Arc::ptr_eq(h, host));
         if self.host(&host.id).is_none() {
             self.engines.close(&host.id);
-            // (not a copy started since: the commands that one steps in on stay)
+            // (not a copy started since: the commands that one steps in on, and its jobs, stay)
             self.dispatcher_gone(&host.id);
+            work::jobs().cancel_all(&host.id);
         }
         self.release_panel(host);
         if let Some(stop) = stop {
@@ -1223,9 +1225,10 @@ impl Plugins {
                 on: kept.get(&c.key).and_then(Value::as_bool).unwrap_or(c.on),
             }));
         }
-        // the folders it asked for and was granted, then its Network switch, last
+        // the folders it asked for and was granted, its jobs, then its Network switch, last
         let controls: Vec<String> = p.card.folders.iter().map(|f| f.key.clone()).collect();
         info.settings.extend(self.granted_rows(&m.id, &controls));
+        info.settings.extend(work::job_rows(&m.id));
         info.settings.extend(self.network_row(&m.id, &m.network));
         info
     }
@@ -1569,9 +1572,14 @@ impl Plugins {
 
     /// A setting on a card set to on or off.
     pub fn set_switch(&self, key: String, on: bool) -> bool {
-        // a plugin's Network switch
+        // a plugin's Network switch, or one of its jobs
         if reach::network_of_key(&key).is_some() {
             return self.set_network(&key, on).is_some();
+        }
+        if work::job_of_key(&key).is_some() {
+            let there = work::job_switched(&key, on);
+            self.bump();
+            return there;
         }
         self.set_setting(&key, &Value::Bool(on)).is_some()
     }

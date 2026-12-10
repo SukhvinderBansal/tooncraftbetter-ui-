@@ -372,6 +372,10 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         }
         "timers.cancel" => Ok(json!({ "cancelled": state.shared.cancel_timer(whole(&args, "timer")?) })),
         "http.request" => http_request(state, &args),
+        "jobs.start" | "jobs.cancel" | "jobs.list" => {
+            super::work::jobs_call(state, method, &args).map_err(|(code, why)| ApiError::new(code, why))
+        }
+        "gpu.compute" => super::work::compute(state, &args).map_err(|(code, why)| ApiError::new(code, why)),
         "filters.register" => filters_register(state, &args),
         "filters.unregister" => {
             let key = format!("{}.{}", state.shared.id, text(&args, "id")?);
@@ -469,6 +473,10 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "timers.every",
     "timers.cancel",
     "http.request",
+    "jobs.start",
+    "jobs.cancel",
+    "jobs.list",
+    "gpu.compute",
     "filters.register",
     "filters.unregister",
     "brushes.engine",

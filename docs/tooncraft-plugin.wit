@@ -413,6 +413,25 @@ interface http {
     request: func(method: option<string>, url: string, headers: option<list<tuple<string, string>>>, body: option<string>) -> result<u64, error>;
 }
 
+interface jobs {
+    use types.{error};
+
+    /// Starts job `name` with `input` (JSON) on a worker of its own: the plugin's `job` export,
+    /// told back as `job_progress` and `job` messages.
+    start: func(name: string, input: option<string>) -> result<u64, error>;
+    cancel: func(job: u64) -> result<bool, error>;
+    /// Its jobs, as JSON: `[{job, name, running, done, cancelling}]`.
+    %list: func() -> result<string, error>;
+}
+
+interface gpu {
+    use types.{error};
+
+    /// Its WGSL `fn work(i: u32)` run once for each of `items` over `buffers` (JSON), the
+    /// `outputs` read back or written to layers.
+    compute: func(code: string, items: u64, buffers: string, outputs: string, values: option<string>) -> result<string, error>;
+}
+
 interface filters {
     use types.{error};
 
@@ -474,10 +493,12 @@ interface guest {
     start: func() -> s32;
     /// One message, as JSON: command, event, panel, panel_closed, setting, filter, brush_file,
     /// timer, http, picked, folder, folder_picked, network, before, after, instead, draw, pointer,
-    /// web.
+    /// web, job_progress, job.
     message: func(text: string) -> s32;
     /// Optional: called before it's turned off.
     stop: func();
+    /// Optional: a background job (`jobs.start`), on a worker of its own: `{job, name, input}`.
+    job: func(text: string) -> s32;
 }
 
 world plugin {
@@ -504,6 +525,8 @@ world plugin {
     import assets;
     import timers;
     import http;
+    import jobs;
+    import gpu;
     import filters;
     import brushes;
     import doors;

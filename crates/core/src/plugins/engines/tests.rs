@@ -809,3 +809,62 @@ fn brush_sets_come_in_through_the_brush_engine_plugin_and_draw_as_procraft_draws
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const IBIS: &str = "io.github.artcraftandroid.ibis-brushes";
+
+/// The plugin for brushes shared as QR code pictures, as the app comes with it: a picture of a
+/// Double brush's code (one of our own, `ibis-double.png`) comes in as a brush its engine draws,
+/// its body in the brush's own colour (white) over an outline in the current one (black).
+#[test]
+fn a_qr_code_brush_comes_in_and_draws_through_the_bundled_plugin() {
+    let dir = store("ibis");
+    let ibis: Vec<(&str, &[u8])> =
+        crate::plugins::bundled::BUNDLED.iter().filter(|(n, _)| *n == "ibis-brushes").copied().collect();
+    let plugins = Plugins::kept_in(Some(dir.clone()), &ibis);
+    let session = Session::with_canvas(200, 120, 24);
+    session.use_plugins(Arc::clone(&plugins));
+    assert_eq!(plugins.set_on(IBIS.into(), true), None);
+    assert!(wait_for(Duration::from_secs(60), || !plugins.engines.engines().is_empty()), "its door opened");
+    session.set_brush_folder(dir.join("library").to_string_lossy().into_owned());
+    assert!(session.import_brushes(include_bytes!("ibis-double.png").to_vec(), "double.png".into()).is_ok());
+    let binding = pick_engine_brush(&session, "Untitled Brush");
+    assert!(plugins.engines.look_settled(&binding));
+    let pixels = {
+        let mut st = session.shared.state.lock();
+        let e = &mut st.editor;
+        e.set_colour(Rgba::BLACK);
+        e.pick_tool(Tool::Brush);
+        e.set_brush_strength(1.0);
+        // the app reads no size of its own in the code, so the brush comes in at a new brush's
+        // (129 px, wider than the canvas is tall, its body over every pixel down the middle): it
+        // draws at its own 30 px
+        e.set_brush_size_px(30.0);
+        assert_eq!(e.brush_size_px(), 30.0);
+        assert!(e.add_drawing_layer() || e.current_drawing().is_none());
+        let to = e.view().to_screen();
+        // 2 ms a pixel, as a pen drawing at 500 pixels a second
+        for (k, x) in (20..=180).enumerate() {
+            e.set_pen_time(k as f64 * 0.002);
+            let p = to.apply(Vec2::new(x as f32, 60.0));
+            if k == 0 {
+                assert!(e.stroke_begin(p, 1.0));
+            } else {
+                e.stroke_to(p, 1.0);
+            }
+        }
+        e.stroke_end();
+        let layer = e.current_drawing().and_then(|d| d.layers.get(e.selected_drawing_layer())).unwrap();
+        layer.pixels.read_rect(layer.pixels.bounds())
+    };
+    let px = |y: usize| &pixels[(y * 200 + 100) * 4..(y * 200 + 100) * 4 + 4];
+    let inked: Vec<usize> = (0..120).filter(|&y| px(y)[3] > 200).collect();
+    assert!(inked.len() > 4, "the stroke laid ink: {inked:?}");
+    let column: Vec<&[u8]> = inked.iter().map(|&y| px(y)).collect();
+    // its edges inside the canvas, where the outline shows
+    assert!(inked[0] > 0 && inked[inked.len() - 1] < 119, "the stroke's edges: {inked:?}");
+    assert!(px(inked[0])[0] < 60, "its edge the current colour: {column:?}");
+    assert!(px(inked[inked.len() - 1])[0] < 60, "its other edge too: {column:?}");
+    assert!(px(60)[0] > 200 && px(60)[3] > 200, "its body the brush's own white: {:?}", px(60));
+    drop(plugins);
+    let _ = std::fs::remove_dir_all(&dir);
+}

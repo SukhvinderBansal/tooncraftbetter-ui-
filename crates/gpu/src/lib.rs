@@ -1797,6 +1797,8 @@ pub struct Renderer {
     below: Option<Below>,
     last_sigs: Vec<u64>,
     shown: Option<Shown>,
+    /// While playing (see [`Renderer::set_playing`]): the lowest item changed since playing began.
+    playing: Option<usize>,
     /// The turns the last composite was laid in (one when not laid in turns).
     turns: usize,
 }
@@ -2128,6 +2130,7 @@ impl Renderer {
             below: None,
             last_sigs: Vec::new(),
             shown: None,
+            playing: None,
             turns: 0,
         }
     }
@@ -2160,6 +2163,34 @@ impl Renderer {
         self.nested_budget = b.nested;
         self.unshown_budget = b.unshown;
         self.composite_budget = b.composite.max(1);
+    }
+
+    /// Whether the frames it draws from now on are played. While they are, the picture kept under
+    /// the items changing holds only those that haven't changed since playing began: rows drawn
+    /// on twos under a storyboard drawn on ones change every other frame, and a picture kept
+    /// under the first item changing at each frame would take them in at one frame only to be
+    /// made again from the paper up at the next.
+    pub fn set_playing(&mut self, on: bool) {
+        match (on, self.playing) {
+            (true, None) => self.playing = Some(usize::MAX),
+            (false, Some(_)) => self.playing = None,
+            _ => {}
+        }
+    }
+
+    /// The first item laid over the picture kept: the first of `sigs` changed since the last
+    /// composite (`changed`), or while playing the lowest changed since playing began (see
+    /// [`Renderer::set_playing`]; a composite with none before it, or keeping no picture, tells
+    /// nothing of that).
+    fn first_live(&mut self, sigs: &[u64], changed: usize) -> usize {
+        let told = !self.last_sigs.is_empty() && !sigs.is_empty();
+        match self.playing.as_mut() {
+            Some(low) if told => {
+                *low = (*low).min(changed);
+                *low
+            }
+            _ => changed,
+        }
     }
 
     /// The most bytes of layer textures it keeps.
@@ -3218,7 +3249,7 @@ impl Renderer {
         // the first item changed since the last composite: those under it make the picture kept
         let changed =
             sigs.iter().zip(&self.last_sigs).position(|(a, b)| a != b).unwrap_or(sigs.len().min(self.last_sigs.len()));
-        let live = changed.max(kept).min(n);
+        let live = self.first_live(&sigs, changed).max(kept).min(n);
         // the textures kept after: the item changing and those over it, while they fit half the
         // budget (the other half for the turns)
         let bytes_of = |item: &FrameItem<'_>| -> u64 {
@@ -3427,10 +3458,11 @@ impl Renderer {
             Some(b) if b.serves(size, at) && b.paper == paper_sig && sigs.starts_with(&b.sigs) => b.sigs.len().min(n),
             _ => 0,
         };
-        // the first item changed since the last composite: those under it make the picture kept
+        // the first item changed since the last composite (playing, the lowest since it began):
+        // those under it make the picture kept
         let changed =
             sigs.iter().zip(&self.last_sigs).position(|(a, b)| a != b).unwrap_or(sigs.len().min(self.last_sigs.len()));
-        let live = changed.max(kept).min(n);
+        let live = self.first_live(&sigs, changed).max(kept).min(n);
         let copy = |encoder: &mut wgpu::CommandEncoder, from: &wgpu::Texture, to: &wgpu::Texture| {
             let at = |texture| wgpu::TexelCopyTextureInfo {
                 texture,

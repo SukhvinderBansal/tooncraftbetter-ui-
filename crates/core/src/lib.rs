@@ -1953,6 +1953,8 @@ pub(crate) struct Gathered {
     pub(crate) began: Instant,
     /// Vector layers' pictures at the view's scale, to show them sharp.
     pub(crate) sharp: Option<Arc<tooncraft_gpu::Sharp>>,
+    /// Whether it is a frame played (see [`Renderer::set_playing`]).
+    playing: bool,
 }
 
 impl Gathered {
@@ -2173,6 +2175,7 @@ fn gather_frame(st: &mut State, time: f32, work: Option<editor::frame_work::Fram
         about: applog::interface::CanvasAbout::of(&st.editor),
         began: started,
         sharp: None,
+        playing: st.editor.playing(),
     };
     // the vector layers shown as drawn, sharp past 100 %
     let leaves: Vec<sharp::Shown> = g
@@ -2229,6 +2232,7 @@ pub(crate) fn paint(
     };
     renderer.set_background_grid(g.grid);
     renderer.set_sharp(g.sharp.clone());
+    renderer.set_playing(g.playing);
     renderer.render(device, queue, &frame, target, size, g.view, g.surround)
 }
 

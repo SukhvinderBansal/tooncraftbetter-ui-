@@ -1390,3 +1390,81 @@ fn a_stroke_under_other_rows_lays_them_again_only_where_it_went_as_a_whole_compo
         check(&rows, 0.3, 4.5, &format!("in the group, step {k}"), None);
     }
 }
+
+/// Played, a storyboard drawn on ones over a row drawn on twos over still rows: once the first
+/// frames have gone by, no frame lays the still rows again (the picture kept under what changes
+/// holds them, though the row on twos stays the same at every other frame and the storyboard over
+/// it changes), and each frame is the composite a renderer drawing all of it makes. Not played, a
+/// frame where the row on twos changes lays them all again.
+#[test]
+fn played_rows_changing_every_few_frames_keep_the_still_rows_under_them_as_one_picture() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (512, 384);
+    let page = u64::from(w * h);
+    let stills: Vec<Raster> = (0..6u32)
+        .map(|i| {
+            let mut r = Raster::new(w, h);
+            fill(&mut r, 0, 20 * i, w, h - 10 * i, [40 * i as u8, 200 - 30 * i as u8, 90, 120 + 20 * i as u8]);
+            r
+        })
+        .collect();
+    // two drawings of the row on twos, and the storyboard's picture of each of four frames
+    let twos: Vec<Raster> = (0..2u32)
+        .map(|k| {
+            let mut r = Raster::new(w, h);
+            fill(&mut r, 100 + 40 * k, 150, 260 + 40 * k, 300, [250, 120, 20 * k as u8, 255]);
+            r
+        })
+        .collect();
+    let story: Vec<Raster> = (0..4u32)
+        .map(|k| {
+            let mut r = Raster::new(w, h);
+            fill(&mut r, 300, 10, 500, 120, [30 * k as u8, 30, 230, 200]);
+            r
+        })
+        .collect();
+    let frame_of = |k: usize| {
+        let mut layers: Vec<_> =
+            stills.iter().zip(1u64..).map(|(r, id)| row(id, r, 1.0, BlendMode::Normal, 0.0)).collect();
+        // (each drawing's picture its own; the storyboard's row one picture changing)
+        let d = (k / 2) % 2;
+        layers.push(row(10 + d as u64, &twos[d], 1.0, BlendMode::Normal, 0.0));
+        layers.push(row(20, &story[k % 4], 1.0, BlendMode::Normal, 0.0));
+        Frame {
+            canvas: (w, h),
+            paper: Some([1.0, 1.0, 1.0]),
+            paper_infinite: false,
+            layers,
+            selection: None,
+            revision: k as u64 + 1,
+        }
+    };
+    let out = target(&gpu, w, h);
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
+    let draw = |r: &mut Renderer, f: &Frame<'_>| {
+        gpu.queue.submit([r.render(&gpu.device, &gpu.queue, f, &view, (w, h), IDENTITY, [0.0, 0.0, 0.0, 1.0])]);
+        (r.read_canvas(&gpu).unwrap(), r.laid_pixels())
+    };
+    for playing in [true, false] {
+        let mut kept = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        kept.set_playing(playing);
+        let mut most = 0;
+        for k in 0..12 {
+            let f = frame_of(k);
+            let (px, laid) = draw(&mut kept, &f);
+            let (whole, all) = draw(&mut Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm), &f);
+            assert!(px == whole, "frame {k}, playing {playing}: the composite differs from a whole one");
+            // (a whole composite lays the paper and the six still rows over the page at least)
+            assert!(all >= 6 * page, "frame {k}: {all}");
+            if k >= 3 {
+                most = most.max(laid);
+            }
+        }
+        println!("playing {playing}: at most {most} pixels laid a frame from the fourth on (a page {page})");
+        if playing {
+            assert!(most < page, "{most} pixels laid in a frame, played");
+        } else {
+            assert!(most >= 6 * page, "{most} pixels laid in a frame, not played");
+        }
+    }
+}

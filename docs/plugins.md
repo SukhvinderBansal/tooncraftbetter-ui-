@@ -484,6 +484,29 @@ two plugins hold the same value, the first by id counts. Keys are only ever adde
 | `notices.undo_hidden` | switch | off: undo and redo show their notice |
 | `gesture.square_within` | whole, 0–78 | 6: a canvas turned within 0.06 radians of square goes square as a gesture ends (hundredths of a radian) |
 
+### The app's own methods, generated
+
+Every method the app's own screens call on the project open and on the plugins is a method too:
+`app.canvas.<method>` and `app.plugins.<method>`, its arguments by name (`{ "index": 0, "name":
+"Sky" }`) and its answer as JSON. They are read from the app's source as it is built, so a method
+the app gains is there at once; unlike every other method here, **they may change with the app**
+(renamed, given other arguments, or gone in a later version). Use them for what no method above
+does, and check `app.api` first.
+
+| Method | |
+|---|---|
+| `app.api` | `{ "tier": "may change with the app", "methods": [{ "name", "args": [{ "name", "type" }], "answer", "doc" }], "left_out": [{ "name", "why" }] }` |
+| `app.canvas.<method> { … }` | On the project open (`no_document` without one), one step of its history with the rest of the message's, like any change a plugin makes. |
+| `app.plugins.<method> { … }` | On the plugins: what they show and count. |
+
+In them are methods whose arguments and answer JSON carries as they are: true or false, numbers,
+text, and lists and optional values of them. Left out, each with why: the platform's (windows,
+memory, the pen, the microphone), what the interface takes to show and its own timing, the app's
+own saving and files, any method naming a place on disk (plugins reach files only through their
+own folders), and the person's own choices (undo and redo, the plugins' list, other plugins'
+settings and panels, Restricted mode, safe mode). An argument missing or of another type answers
+`bad_arguments`, as does an error the method gives.
+
 ### Filters
 
 `filters.register { id, label, rows? }` adds a filter to the editor's menu (with "…" after it).

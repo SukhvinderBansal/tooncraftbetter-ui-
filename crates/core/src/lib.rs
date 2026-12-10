@@ -1484,6 +1484,9 @@ impl Shared {
 #[derive(uniffi::Object)]
 pub struct Session {
     shared: Arc<Shared>,
+    /// Made for a plugin calling the app's own methods (`app.canvas.<method>`): its changes tell
+    /// the plugins nothing, as no plugin's own change does.
+    by_plugin: bool,
     #[cfg(target_os = "android")]
     thread: std::sync::Mutex<Option<render_turns::RenderThread>>,
 }
@@ -1495,6 +1498,17 @@ impl std::fmt::Debug for Session {
 }
 
 impl Session {
+    /// The session over `shared`, for a plugin calling the app's own methods on it
+    /// (`app.canvas.<method>`): no render thread of its own.
+    pub(crate) fn over(shared: Arc<Shared>) -> Session {
+        Session {
+            shared,
+            by_plugin: true,
+            #[cfg(target_os = "android")]
+            thread: std::sync::Mutex::new(None),
+        }
+    }
+
     /// The last frame drawn's times (to measure: the log tells slow ones).
     pub fn last_frame_times(&self) -> FrameTimes {
         *self.shared.last_frame.lock()
@@ -1521,9 +1535,13 @@ impl Session {
         }
         let out = f(st);
         self.shared.painting.store(st.editor.painting(), std::sync::atomic::Ordering::Release);
-        // the plugins told what changed
+        // the plugins told what changed (a plugin's own change tells nothing)
         if let Some(plugins) = st.plugins.clone() {
-            plugins.notice_changes(st);
+            if self.by_plugin {
+                plugins.seen(st);
+            } else {
+                plugins.notice_changes(st);
+            }
             // the area round the canvas as a plugin colours it
             let surround = plugins.look_now().surround;
             st.editor.set_surround_override(surround);
@@ -2358,6 +2376,7 @@ impl Session {
             plugins: None,
         };
         Arc::new(Session {
+            by_plugin: false,
             shared: Arc::new(Shared {
                 state: Mutex::new(state),
                 wake: Condvar::new(),

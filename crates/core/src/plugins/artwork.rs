@@ -171,6 +171,29 @@ impl ToonApp {
         let st = session.state.lock();
         Some(f(&st))
     }
+
+    /// The app's own method `name` (`app.canvas.<name>`, generated) called by plugin `by` on the
+    /// project open: what it changes one step with the rest of the message's, begun (the pen
+    /// waited for) before it runs. None if there is no such method.
+    pub(crate) fn call_canvas(
+        &self,
+        by: PluginRef<'_>,
+        step: &mut Step,
+        name: &str,
+        args: &Value,
+    ) -> Option<Result<Value, ApiError>> {
+        if !super::app_api::has_canvas(name) {
+            return None;
+        }
+        let Some(session) = self.session() else { return Some(Err(ApiError::no_document())) };
+        if self.change(by, step, |_| ()).is_none() {
+            return Some(Err(ApiError::no_document()));
+        }
+        let answered = super::app_api::call_canvas(&crate::Session::over(Arc::clone(&session)), name, args)?;
+        session.wake.notify_all();
+        self.mark(by);
+        Some(answered.map_err(ApiError::bad))
+    }
 }
 
 /// A method being answered: for whom, and the step its changes go into.

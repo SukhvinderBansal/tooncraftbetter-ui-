@@ -226,6 +226,11 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             mark(state);
             Ok(json!({ "released": released }))
         }
+        // the generated methods (they may change with the app), and their list
+        "app.api" => Ok(super::app_api::listing()),
+        _ if method.starts_with("app.canvas.") || method.starts_with("app.plugins.") => {
+            app_method(state, method, &args)
+        }
         "commands.list" => commands_list(state),
         "commands.run" => commands_run(state, &args),
         "commands.register" => commands_register(state, &args),
@@ -424,6 +429,7 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "app.values",
     "app.hold",
     "app.release",
+    "app.api",
     "commands.list",
     "commands.run",
     "commands.register",
@@ -570,6 +576,21 @@ fn documents_call(state: &mut HostState, method: &str, args: &Value) -> Answer {
 /// Something the interface shows changed: it is woken once the message is done.
 fn mark(state: &HostState) {
     state.shared.mark_dirty();
+}
+
+/// One of the generated methods (`app.canvas.<method>` on the project open, one step of its history
+/// with the rest of the message's, or `app.plugins.<method>`): its answer, or why it has none.
+fn app_method(state: &mut HostState, method: &str, args: &Value) -> Answer {
+    let unknown = || ApiError::unknown_method(method);
+    let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+    if let Some(name) = method.strip_prefix("app.canvas.") {
+        let (by, step) = state.parts();
+        return plugins.app.call_canvas(by, step, name, args).ok_or_else(unknown)?;
+    }
+    let name = method.strip_prefix("app.plugins.").filter(|n| super::app_api::has_plugins(n)).ok_or_else(unknown)?;
+    let answered = super::app_api::call_plugins(&plugins, name, args).ok_or_else(unknown)?;
+    mark(state);
+    answered.map_err(ApiError::bad)
 }
 
 /// A held value as JSON: a switch's `true` or `false`, a whole number's number.

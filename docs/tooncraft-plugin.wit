@@ -55,6 +55,11 @@ interface app {
     hold: func(key: string, value: string) -> result<_, error>;
     /// Lets go of `key`: the app's usual comes back unless another plugin holds it.
     release: func(key: string) -> result<bool, error>;
+    /// The generated methods (`app.canvas.<method>`, `app.plugins.<method>`: every method the
+    /// app's own screens call, JSON in and out) and those left out, as JSON: `{tier, methods:
+    /// [{name, args: [{name, type}], answer, doc}], left_out: [{name, why}]}`. Unlike this file's,
+    /// they may change with the app.
+    api: func() -> result<string, error>;
 }
 
 interface view {

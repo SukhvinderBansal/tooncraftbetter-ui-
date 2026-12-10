@@ -17,6 +17,7 @@
 //!   and from then on are like any imported plugin (removed, they stay removed).
 
 mod api;
+mod app_api;
 mod artwork;
 mod bundled;
 pub(crate) mod caps;

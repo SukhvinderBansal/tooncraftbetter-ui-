@@ -383,3 +383,55 @@ fn a_plugin_is_told_the_events_added_with_the_doors() {
     assert!(event("stroke.start"));
     done(&plugins, &dir);
 }
+
+#[test]
+fn the_app_s_own_methods_called_by_a_plugin_are_one_undo_step_and_those_left_out_are_unknown() {
+    let each = [
+        Do::Call("app.canvas.add_layer", json!({})),
+        Do::Call("app.canvas.set_layer_opacity", json!({ "opacity": 0.25 })),
+        Do::Call("app.canvas.undo", json!({})),
+        Do::Call("app.canvas.layer_opacity", json!({})),
+    ];
+    // listening for what its own calls change: told, it would add a row for each telling
+    let start = [
+        Do::Call("commands.register", json!({ "name": "go", "label": "Go" })),
+        Do::Call("events.subscribe", json!({ "events": ["layer.add", "layer.select"] })),
+    ];
+    let (plugins, session, _, dir) =
+        running_as("app-api", &manifest("jane.api", "1.0.0"), &scripted(&start, &each), &[]);
+    let steps = session.shared.state.lock().editor.undo_steps();
+    let rows = session.timeline().rows.len();
+    let opacity = session.layer_opacity();
+    assert!(wait_for(Duration::from_secs(5), || plugins.commands().iter().any(|c| c.name == "jane.api:go")));
+    assert!(plugins.run_command("jane.api:go".into(), String::new()));
+    assert!(wait_for(Duration::from_secs(10), || session.timeline().rows.len() == rows + 1));
+    assert!(told(&plugins, "jane.api", "command"));
+    assert!(wait_for(Duration::from_secs(5), || plugins.host("jane.api").is_some_and(|h| h.idle())));
+    // its own changes told it nothing
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(session.timeline().rows.len(), rows + 1);
+    assert_eq!(last_message(&plugins, "jane.api").unwrap()["type"], "command");
+    // both in, the plugin's undo not run: one step, which one undo takes back whole
+    assert_eq!(session.layer_opacity(), 0.25);
+    assert_eq!(session.shared.state.lock().editor.undo_steps(), steps + 1);
+    // (no longer listening: the undo's tellings would set it going again)
+    let mut state = super::host::HostState::bare(plugins.host("jane.api").unwrap());
+    super::api::call(&mut state, "events.unsubscribe", json!({ "events": ["layer.add", "layer.select"] })).unwrap();
+    assert!(session.undo());
+    assert_eq!(session.timeline().rows.len(), rows);
+    assert_eq!(session.layer_opacity(), opacity);
+    // the list, and what is left out and why
+    let listed = super::api::call(&mut state, "app.api", Value::Null).unwrap();
+    let names: Vec<&str> = listed["methods"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert!(names.contains(&"app.canvas.set_layer_opacity") && !names.contains(&"app.canvas.undo"));
+    let undo = super::api::call(&mut state, "app.canvas.undo", Value::Null).unwrap_err();
+    assert_eq!(undo.code, "unknown_method");
+    let bad = super::api::call(&mut state, "app.canvas.set_layer_opacity", json!({ "opacity": "half" })).unwrap_err();
+    assert_eq!(bad.code, "bad_arguments");
+    let running = super::api::call(&mut state, "app.plugins.running_count", Value::Null).unwrap();
+    assert_eq!(running, json!(plugins.running_count()));
+    let install = super::api::call(&mut state, "app.plugins.install", json!({ "bytes": [] })).unwrap_err();
+    assert_eq!(install.code, "unknown_method");
+    state.end_step();
+    done(&plugins, &dir);
+}

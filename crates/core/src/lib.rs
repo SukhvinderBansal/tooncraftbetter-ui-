@@ -49,6 +49,7 @@ mod guides_api;
 pub mod help;
 mod hierarchy_api;
 pub mod icons;
+mod idle_frames;
 pub mod input_budget;
 pub mod interface_size;
 mod keyframe_api;

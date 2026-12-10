@@ -136,6 +136,12 @@ impl Editor {
         }
     }
 
+    /// Whether the selection's hatching shows over the canvas (and drifts): a selection made, its
+    /// hatching not hidden.
+    pub(crate) fn hatching_shows(&self) -> bool {
+        self.sel.mask.is_some() && self.sel.visibility > 0.0
+    }
+
     /// The selection's mask and how strongly its hatching shows, for drawing.
     pub(super) fn selection_shown(&self) -> Option<(&Raster, f32)> {
         self.sel.mask.as_ref().map(|m| (m, self.sel.visibility))

@@ -1,6 +1,6 @@
 //! The render thread (Android): owns the window's surface and draws a frame whenever what the
-//! canvas shows changes, the window's size changes, or it is told to stop; and every 16 ms while
-//! a selection's hatching moves.
+//! canvas shows changes, the window's size changes, or it is told to stop; and as what comes or
+//! moves on its own wants (see `idle_frames`): the selection's hatching as it drifts.
 //!
 //! A GPU device its driver loses (a driver reset, the GPU out of memory) draws nothing more: the
 //! thread then lets go of it and of the surface and makes both again on the same window, at once
@@ -24,6 +24,7 @@ use ndk::native_window::NativeWindow;
 use tooncraft_gpu::{CopiedFrames, Gpu, Renderer, wgpu};
 
 use crate::Shared;
+use crate::idle_frames::Idle;
 use crate::render_turns::turn_over;
 
 /// A device and the surface on the window it draws into.
@@ -246,53 +247,26 @@ fn draw_until_lost(
                 && st.gpu_trims == trims
                 && !crate::moves_waiting(shared)
             {
-                // pictures being unpacked: drawn again as they come (a clear one in each's place
-                // until then)
-                let unpacked = tooncraft_engine::raster::unpacked_count();
-                if tooncraft_engine::unpack::unpacking() || st.unpacked_seen != unpacked {
-                    st.unpacked_seen = unpacked;
-                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
-                    break;
-                }
-                // the picture behind an open symbol being made on its thread: drawn again as it
-                // comes (looked for every 16 ms while it is made)
-                if st.editor.context_coming() {
-                    let made = crate::editor::context_ahead::made_count();
-                    if st.context_seen != made {
-                        st.context_seen = made;
-                        break;
-                    }
-                    if !st.editor.symbols_owed() {
-                        shared.wake.wait_for(&mut st, Duration::from_millis(16));
-                        continue;
-                    }
-                }
-                // symbols' frames the frame owes drawn ahead: drawn again as they come (looked for
-                // every 16 ms while it owes them)
-                if st.editor.symbols_owed() {
-                    let ahead = crate::editor::symbols_ahead::made_count();
-                    if st.ahead_seen != ahead {
-                        st.ahead_seen = ahead;
-                        break;
-                    }
-                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
-                    continue;
-                }
-                if st.editor.has_selection() {
-                    shared.wake.wait_for(&mut st, Duration::from_millis(16));
-                    break;
-                }
-                // vector layers' sharp pictures being drawn or sent: looked for every 8 ms
-                if st.sharp.busy() {
-                    shared.wake.wait_for(&mut st, Duration::from_millis(8));
-                    break;
-                }
-                // (woken now and then to look at the device; every 4 ms while a stroke is laid,
-                // should a move have come as it began to wait)
+                // what comes or moves on its own (see idle_frames): pictures unpacked, symbols'
+                // frames drawn ahead, sharp pictures sent, the selection's hatching drifting
                 let painting = crate::moves_wait_for_frames(shared);
-                shared.wake.wait_for(&mut st, Duration::from_millis(if painting { 4 } else { 500 }));
-                if gpu.watch.is_lost() {
-                    break;
+                match crate::idle_frames::idle(&mut st, painting) {
+                    Idle::Draw(after, _) => {
+                        if !after.is_zero() {
+                            shared.wake.wait_for(&mut st, after);
+                        }
+                        break;
+                    }
+                    Idle::Look(after) => {
+                        shared.wake.wait_for(&mut st, after);
+                    }
+                    // (woken now and then to look at the device)
+                    Idle::Wait(after) => {
+                        shared.wake.wait_for(&mut st, after);
+                        if gpu.watch.is_lost() {
+                            break;
+                        }
+                    }
                 }
             }
             if turn_over(&st, turn) {

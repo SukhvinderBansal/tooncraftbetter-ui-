@@ -102,13 +102,16 @@ pub struct Confirm {
     pub confirm: String,
 }
 
-/// Why a brush file couldn't be taken in.
+/// Why a brush file couldn't be taken in (its message what the interfaces say).
 #[derive(Debug, PartialEq, Eq, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum BrushImportError {
     /// No brush could be read from it.
     NoBrushes,
     /// A brush file of an old kind that can't be read.
     OldFormat,
+    /// A picture a plugin's brush engine reads QR codes of brushes in, none of which it could read.
+    NoCodes,
 }
 
 impl std::fmt::Display for BrushImportError {
@@ -116,6 +119,7 @@ impl std::fmt::Display for BrushImportError {
         match self {
             BrushImportError::NoBrushes => write!(f, "no brushes could be read from it"),
             BrushImportError::OldFormat => write!(f, "it is a brush file of an old kind that can't be read"),
+            BrushImportError::NoCodes => write!(f, "no brush QR codes could be read in this picture"),
         }
     }
 }
@@ -996,6 +1000,10 @@ pub(crate) fn import_brushes_into(
     let theirs = !ours && tooncraft_engine::brush::imports::is_brush_file(&bytes, file_name);
     // the brush engines of the plugins on that read such files make their brushes of it too
     let plugins = shared.state.lock().plugins.clone();
+    // a picture an engine on reads brushes' QR codes in
+    let ending = tooncraft_engine::brush::imports::ending(file_name);
+    let picture = matches!(ending.as_str(), "png" | "jpg" | "jpeg")
+        && plugins.as_ref().is_some_and(|p| p.brush_endings().contains(&ending));
     let made = if ours { Vec::new() } else { plugins.map(|p| p.engines.import(file_name, &bytes)).unwrap_or_default() };
     let (held, at_top) = match (!theirs).then(|| pack::read(&bytes)).flatten() {
         Some(held) => (held, false),
@@ -1005,6 +1013,7 @@ pub(crate) fn import_brushes_into(
             Err(_) if !made.is_empty() => {
                 (pack::Pack { collection: Some(stem.clone()), brushes: Vec::new(), textures: Vec::new() }, true)
             }
+            Err(BrushImportError::NoBrushes) if picture => return Err(BrushImportError::NoCodes),
             Err(e) => return Err(e),
         },
     };
@@ -1632,6 +1641,8 @@ mod tests {
             s.import_brushes(b"nothing here at all, really".to_vec(), "x.abr".into()),
             Err(BrushImportError::NoBrushes)
         );
+        // a picture, with no plugin's engine on to read codes in it: no brushes
+        assert_eq!(s.import_brushes(b"\x89PNG\r\n\x1a\n".to_vec(), "x.png".into()), Err(BrushImportError::NoBrushes));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

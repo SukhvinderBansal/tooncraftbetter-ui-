@@ -827,6 +827,12 @@ fn a_qr_code_brush_comes_in_and_draws_through_the_bundled_plugin() {
     assert!(wait_for(Duration::from_secs(60), || !plugins.engines.engines().is_empty()), "its door opened");
     session.set_brush_folder(dir.join("library").to_string_lossy().into_owned());
     assert!(session.import_brushes(include_bytes!("ibis-double.png").to_vec(), "double.png".into()).is_ok());
+    // a picture with no code in it says so, not that it holds no brushes
+    let mut white = Vec::new();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut white), image::ImageFormat::Png)
+        .unwrap();
+    assert_eq!(session.import_brushes(white, "white.png".into()), Err(crate::BrushImportError::NoCodes));
     let binding = pick_engine_brush(&session, "Untitled Brush");
     assert!(plugins.engines.look_settled(&binding));
     let pixels = {

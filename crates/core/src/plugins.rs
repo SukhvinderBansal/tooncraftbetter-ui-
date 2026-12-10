@@ -331,6 +331,7 @@ struct Listed {
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Watched {
     opens: u64,
+    /// Moves on as what the project holds changes (not as the view moves or playback steps).
     revision: u64,
     strokes: u64,
     layers: usize,
@@ -903,7 +904,14 @@ impl Plugins {
 
     /// The session's state as plugins were last told it is `st` (their own changes tell nothing).
     pub(crate) fn seen(&self, st: &crate::State) {
-        *lock(&self.watched) = watched_of(st);
+        let mut now = watched_of(st);
+        let mut watched = lock(&self.watched);
+        // (a press under way keeps its layers' change to tell as it ends)
+        if st.editor.stroking() {
+            now.revision = watched.revision;
+        }
+        *watched = now;
+        drop(watched);
         *lock(&self.watched_ids) = st.editor.layer_ids();
     }
 
@@ -914,8 +922,16 @@ impl Plugins {
         if bits == 0 {
             return;
         }
-        let now = watched_of(st);
-        let before = std::mem::replace(&mut *lock(&self.watched), now.clone());
+        let mut now = watched_of(st);
+        let mut watched = lock(&self.watched);
+        // a press under way (a stroke, the transform tool's drag) changes its layers at every move:
+        // told once, as it ends (each move of a drag starts again from the layers as the press found
+        // them, and a plugin rewriting its keys at every move held the session as the finger moved)
+        if st.editor.stroking() {
+            now.revision = watched.revision;
+        }
+        let before = std::mem::replace(&mut *watched, now.clone());
+        drop(watched);
         if before == now {
             return;
         }
@@ -1366,7 +1382,8 @@ fn watched_of(st: &crate::State) -> Watched {
     let e = &st.editor;
     Watched {
         opens: st.opens,
-        revision: e.revision(),
+        // (the view's moves and playback's steps change no layer)
+        revision: e.heard_revision(),
         strokes: e.strokes_kept(),
         layers: e.layers_count(),
         colour: e.colour().rgb_hex(),

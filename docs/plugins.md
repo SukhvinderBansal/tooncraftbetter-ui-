@@ -261,7 +261,7 @@ none cost anything while no plugin listens.
 |---|---|
 | `stroke.end` | |
 | `layer.add` | |
-| `layer.change` | `revision`: rows, layers or their settings (keys and effects among them) changed (also by undo) |
+| `layer.change` | `revision`: rows, layers or their settings (keys and effects among them) changed (also by undo); a stroke's or a drag's changes told once, as it ends; the view's moves and playback's steps never |
 | `document.open` | `width`, `height` |
 | `document.save` | `document` (the project's own id, as `gallery.list` gives it), `name` |
 | `document.close` | `document`: the project was left (saved) for the projects screen |

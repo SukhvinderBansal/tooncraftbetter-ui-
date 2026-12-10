@@ -523,6 +523,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Smart Bones on, driving a mesh: the rigged layer moved with the transform tool, then the view
+    /// moved with two fingers, then the frames played. It hears of the layer's change once, as the
+    /// finger lifts (each move of the drag starts again from the layer as the press found it, so
+    /// its keys written on the way went at the next move), and of the view's moves and playback's
+    /// steps not at all: they change no layer. (Told of every move, it wrote its keys again at
+    /// each, holding the session on the way, as the finger moved and the frames played.)
+    #[test]
+    fn smart_bones_hear_of_a_transform_drag_once_and_of_the_view_and_playback_not_at_all() {
+        use crate::touch::{Phase, PointerKind};
+        use crate::{PointerSample, Tool};
+        let dir = crate::plugins::tests::store("smart-bones-drag");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        session.set_viewport(640.0, 480.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let wait = Duration::from_secs(20);
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(wait, started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        let (layer, rig, mesh) = crate::plugins::tests::rigged(&session, &mut state);
+        assert!(session.shared.state.lock().editor.plugin_edit_layer(layer, |l| {
+            l.pixels.paste(8, 8, 32, 32, &[255; 32 * 32 * 4]);
+            true
+        }));
+        let start = i64::from(session.shared.state.lock().editor.plugin_effects(layer).unwrap().1);
+        let at = i64::from(session.shared.state.lock().editor.frame()) - start;
+        // a pose driving the mesh, the bone keyed back half way ten frames on: baked
+        person_keys(&session, layer, rig, "brot,0", at, 1.0);
+        person_keys(&session, layer, mesh, "cx,3", at, 50.0);
+        assert!(plugins.panel_touched(reshown(&plugins, "Add Pose"), 1.0));
+        assert!(crate::plugins::tests::wait_for(wait, || smart_kept(&session, "baked").is_some()));
+        person_keys(&session, layer, rig, "brot,0", at + 10, 0.5);
+        assert!(crate::plugins::tests::wait_for(wait, || near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0)));
+        // nothing waiting: what it handles from here on is counted
+        let handled = || host.handled.load(std::sync::atomic::Ordering::Relaxed);
+        let settled = |what: &str| {
+            let mut last = handled();
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(50));
+                let now = handled();
+                if now == last && host.waiting() == 0 {
+                    return now;
+                }
+                last = now;
+            }
+            panic!("{what}: Smart Bones kept busy");
+        };
+        let finger = |id: u64, phase: Phase, x: f32, y: f32| {
+            let _ = session.pointer_now(id, phase, PointerKind::Touch, x, y, 1.0, 0.0, 0.0, 0.0, 0.0);
+        };
+        let moved = |id: u64, x: f32, y: f32| {
+            let s = PointerSample { x, y, pressure: 1.0, radius: 0.0, tilt: 0.0, orientation: 0.0, ago: 0.0 };
+            session.pointer_moves(id, PointerKind::Touch, vec![s]);
+        };
+        let _ = session.tap_tool(Tool::Pointer);
+        let gizmo = session.transform_gizmo().expect("a box round the rigged layer");
+        let (a, c) = (gizmo.corners[0], gizmo.corners[2]);
+        let from = (a.x + 0.3 * (c.x - a.x), a.y + 0.3 * (c.y - a.y));
+        let steps = undo_steps(&session);
+        let before = settled("before the drag");
+        // the layer dragged: 20 moves a finger's events apart
+        finger(1, Phase::Down, from.0, from.1);
+        let mut slowest = Duration::ZERO;
+        for i in 1..=20 {
+            std::thread::sleep(Duration::from_millis(8));
+            let t = Instant::now();
+            moved(1, from.0 + 4.0 * i as f32, from.1 + 2.0 * i as f32);
+            let _ = session.transform_gizmo();
+            slowest = slowest.max(t.elapsed());
+        }
+        finger(1, Phase::Up, from.0 + 80.0, from.1 + 40.0);
+        let _ = session.timeline();
+        let dragged = settled("after the drag");
+        assert_eq!(undo_steps(&session), steps + 1, "the drag is one step");
+        // the view moved by two fingers
+        finger(2, Phase::Down, 200.0, 200.0);
+        finger(3, Phase::Down, 400.0, 200.0);
+        for i in 1..=20 {
+            std::thread::sleep(Duration::from_millis(8));
+            moved(2, 200.0 + 3.0 * i as f32, 200.0 + 2.0 * i as f32);
+            moved(3, 400.0 + 3.0 * i as f32, 200.0 + 2.0 * i as f32);
+        }
+        finger(2, Phase::Up, 260.0, 240.0);
+        finger(3, Phase::Up, 460.0, 240.0);
+        let _ = session.timeline();
+        let viewed = settled("after the view's move");
+        // the frames played through, a display frame's tick at a time
+        session.play_pause();
+        assert!(session.is_playing());
+        let mut ticked = 0;
+        for _ in 0..36 {
+            std::thread::sleep(Duration::from_millis(16));
+            ticked += u32::from(session.tick());
+        }
+        session.play_pause();
+        assert!(ticked > 0, "{ticked} frames played");
+        let _ = session.timeline();
+        let played = settled("after playing");
+        println!(
+            "Smart Bones handled {} messages over a drag of 20 moves (slowest move {:.1} ms), {} over the \
+             view's 40, {} over {ticked} frames played",
+            dragged - before,
+            slowest.as_secs_f64() * 1000.0,
+            viewed - dragged,
+            played - viewed
+        );
+        // the lift's change, and what it keeps as it writes
+        assert!(dragged - before <= 3, "{} messages over the drag", dragged - before);
+        // (the first finger's press called off as the second lands: a change of its own)
+        assert!(viewed - dragged <= 3, "{} messages over the view's moves: they change no layer", viewed - dragged);
+        assert!(played - viewed < u64::from(ticked), "{} messages over {ticked} frames played", played - viewed);
+        // still baked where the bone turns
+        assert!(near(key_at(&session, layer, mesh, "cx,3", at + 10), 45.0));
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The current frame drawn as playing does, for every frame `1..=frames`: the time each takes on
     /// average the first time round and once the caches are warm, in milliseconds.
     fn playback_ms(session: &crate::Session, frames: u32) -> (f64, f64) {

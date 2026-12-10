@@ -1450,10 +1450,15 @@ impl Raster {
     /// The box round the painted pixels of its own tiles, past the edge in its last tiles too.
     fn canvas_ink(&self) -> IRect {
         let mut out = IRect::EMPTY;
+        // (its tiles taken once: a packed picture let go of on the way, past the memory's budget,
+        // isn't unpacked again for the next tile)
+        let tiles = self.tiles();
         for ty in 0..self.rows {
             for tx in 0..self.cols {
-                let Some(tile) = self.tile(tx, ty) else { continue };
-                if let Some((x0, y0, x1, y1)) = ink_box(&tile) {
+                let Some(tile) = self.slot(tx, ty).and_then(|i| tiles.get(i)).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if let Some((x0, y0, x1, y1)) = ink_box(tile) {
                     let (ox, oy) = ((tx * TILE) as i32, (ty * TILE) as i32);
                     out = out.union(IRect::new(ox + x0, oy + y0, ox + x1, oy + y1));
                 }

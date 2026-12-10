@@ -132,14 +132,26 @@ pub(crate) fn refused() {
     REFUSED.fetch_add(1, Ordering::Relaxed);
 }
 
-/// `p` was unpacked: counted, and past the budget the least recently drawn let go of.
+/// `p` was unpacked: counted, and past the budget the least recently drawn let go of (never `p`
+/// itself: see [`Held::took`]).
 pub(crate) fn unpacked(p: &Arc<Packed>) {
-    let mut h = held();
-    h.list.push(Arc::downgrade(p));
-    h.bytes += p.unpacked_bytes();
-    let limit = limit();
-    if h.bytes > limit {
-        let_go_down_to(&mut h, limit / 2, false);
+    held().took(p, limit());
+}
+
+impl Held {
+    /// `p` was unpacked: counted, and past `limit` bytes the others not drawn in the frame shown
+    /// now are let go of, the least recently read first, down to half of it. `p` itself stays
+    /// until another's unpacking passes the limit: whoever unpacked it has its tiles in hand, so
+    /// letting go of it now would free nothing, and is reading it. (Where the frame's own pictures
+    /// fill the budget, as on a phone short of memory, it was let go of at once, and a picture read
+    /// tile by tile was unpacked again for every tile: a symbol's frame drawn 289 times to find its
+    /// box on a 1080 × 1080 canvas, the interface held for sixteen seconds.)
+    fn took(&mut self, p: &Arc<Packed>, limit: u64) {
+        self.list.push(Arc::downgrade(p));
+        self.bytes += p.unpacked_bytes();
+        if self.bytes > limit {
+            let_go_but(self, limit / 2, false, Some(p));
+        }
     }
 }
 
@@ -192,10 +204,20 @@ fn sweep(h: &mut Held) {
 /// Lets go of pictures not drawn in the frame shown now, the least recently read first, until they
 /// take `goal` bytes or none of those is left (`all`: every one of them, whatever they take).
 fn let_go_down_to(h: &mut Held, goal: u64, all: bool) {
+    let_go_but(h, goal, all, None);
+}
+
+/// As [`let_go_down_to`], picture `kept` staying whatever it takes.
+fn let_go_but(h: &mut Held, goal: u64, all: bool, kept: Option<&Arc<Packed>>) {
     sweep(h);
     let now = now();
-    let mut candidates: Vec<(u64, Arc<Packed>)> =
-        h.list.iter().filter_map(Weak::upgrade).filter(|p| p.drawn() < now).map(|p| (p.used(), p)).collect();
+    let mut candidates: Vec<(u64, Arc<Packed>)> = h
+        .list
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|p| p.drawn() < now && !kept.is_some_and(|k| Arc::ptr_eq(k, p)))
+        .map(|p| (p.used(), p))
+        .collect();
     candidates.sort_by_key(|(used, _)| *used);
     for (_, p) in candidates {
         if !all && h.bytes <= goal {
@@ -529,5 +551,38 @@ mod tests {
             }
         }
         assert_eq!(draws.load(Ordering::Relaxed), 1);
+    }
+
+    /// A picture just unpacked stays though it alone is past the budget (as it stays where the
+    /// frame's own pictures fill the budget, on a phone short of memory): whoever unpacked it
+    /// reads it on, tile after tile, and its own unpacking letting go of it at once had every
+    /// tile read unpack it again. The next picture unpacked lets go of it as of any other.
+    #[test]
+    fn a_picture_just_unpacked_stays_until_another_is() {
+        let pictures: Vec<Raster> = (0..3u8).map(|k| packed(128, 60 * k + 20)).collect();
+        let each = 128 * 128 * 4;
+        // room for half a picture
+        let limit = each / 2;
+        let mut h = Held::default();
+        let mut before: Option<Arc<Packed>> = None;
+        for (k, r) in pictures.iter().enumerate() {
+            let p = r.packed_part().unwrap();
+            assert_eq!(r.pixel(3, 3)[3], 255);
+            h.took(&p, limit);
+            assert!(p.is_unpacked(), "picture {k} stays as it is unpacked");
+            assert_eq!(h.bytes, each, "and alone: the one before it went");
+            assert!(before.as_ref().is_none_or(|b| !b.is_unpacked()));
+            // read on, tile by tile: its tiles are there
+            let (cols, rows) = r.grid();
+            let tiles =
+                (0..rows).flat_map(|ty| (0..cols).map(move |tx| (tx, ty))).filter(|&(tx, ty)| r.tile(tx, ty).is_some());
+            assert_eq!(tiles.count(), 4);
+            assert!(p.is_unpacked());
+            before = Some(p);
+        }
+        // let go of like any other when the memory is wanted
+        let_go_down_to(&mut h, 0, true);
+        assert!(pictures.iter().all(|r| !r.is_unpacked()) && h.bytes == 0);
+        assert_eq!(pictures[0].pixel(3, 3), [20, 20, 20, 255]);
     }
 }

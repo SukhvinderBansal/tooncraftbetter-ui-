@@ -42,6 +42,47 @@ impl PluginPlatform for DesktopPlatform {
     fn pick_folder(&self, _key: String) -> bool {
         false
     }
+
+    /// Kept for the interface's thread, which shows the picker as it next draws ([`frame`]).
+    fn pick_plugin_folder(&self, plugin: String, request: u64) -> bool {
+        let mut asks = FOLDER_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+        if asks.len() >= MOST_ASKS {
+            return false;
+        }
+        asks.push((plugin, request));
+        drop(asks);
+        self.wake();
+        true
+    }
+}
+
+/// The folders plugins asked for (`files.pick_folder`), each its plugin and request, waiting for
+/// the interface's thread.
+static FOLDER_ASKS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// The most folder asks kept waiting: a plugin asking on and on doesn't open a picker for each.
+const MOST_ASKS: usize = 8;
+
+/// The folders plugins asked for since this was last asked, in order.
+fn take_folder_asks() -> Vec<(String, u64)> {
+    std::mem::take(&mut *FOLDER_ASKS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The system's folder picker for each folder a plugin asked for, what was picked (or nothing)
+/// handed back to it.
+fn answer_folder_asks(plugins: &Plugins) {
+    for (plugin, request) in take_folder_asks() {
+        match rfd::FileDialog::new().pick_folder() {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                plugins.plugin_folder_picked(plugin, request, Some(path.to_string_lossy().into_owned()), name);
+            }
+            None => plugins.plugin_folder_picked(plugin, request, None, String::new()),
+        }
+    }
 }
 
 /// The Plugins page's state between frames.
@@ -431,6 +472,12 @@ pub fn menu_pick(session: &Session, at: usize) {
 pub fn frame(ui: &mut Ui, session: &Session, screen: Rect) -> Vec<tooncraft_core::Shortcut> {
     let Some(plugins) = session.plugins() else { return Vec::new() };
     panel(ui, &plugins, screen);
+    // a panel a plugin draws itself, or of its own page, where its panels of rows float
+    let at = Pos2::new(screen.right() - 10.0, screen.top() + tooncraft_core::chrome::TOP_BAR + 10.0);
+    if !crate::plugin_drawn::drawn(ui, &plugins, at, screen) {
+        crate::plugin_drawn::web_card(ui, &plugins, at);
+    }
+    answer_folder_asks(&plugins);
     safe_mode(ui, &plugins, screen);
     plugins.take_commands()
 }

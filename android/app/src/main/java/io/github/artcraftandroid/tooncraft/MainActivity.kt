@@ -40,6 +40,14 @@ import io.github.artcraftandroid.tooncraft.ui.ProjectsScreen
 class MainActivity : ComponentActivity() {
     private val vm: CanvasViewModel by viewModels()
 
+    // a folder a plugin asked for (files.pick_folder): the system's folder picker, its answer back to the model
+    private val pluginFolderPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { tree ->
+        vm.pluginFolderPicked(tree)
+    }
+    private val pluginFolderOpener: () -> Boolean = {
+        runCatching { pluginFolderPicker.launch(null) }.onFailure { android.util.Log.w("ToonCraft", "opening the folder picker for a plugin", it) }.isSuccess
+    }
+
     /** In front: the core's clock saves the project every 30 seconds (if it changed). */
     override fun onResume() {
         super.onResume()
@@ -183,6 +191,7 @@ class MainActivity : ComponentActivity() {
         // tablet's heat, battery saver, input devices, display and free space as they change
         FrameWatch.watch(window) { ms, parts -> model.session.noteInterfaceFrame(ms, parts) }
         DeviceWatch.start(this)
+        model.openPluginFolderPicker = pluginFolderOpener
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 InterfaceSized(model) {
@@ -212,6 +221,7 @@ class MainActivity : ComponentActivity() {
 
     /** The app closes (not the screen made again for a change): the log's last line says so. */
     override fun onDestroy() {
+        if (vm.openPluginFolderPicker === pluginFolderOpener) vm.openPluginFolderPicker = null
         FrameWatch.stop(window)
         DeviceWatch.stop(this)
         if (isFinishing && logStarted) {

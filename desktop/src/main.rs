@@ -37,6 +37,7 @@ mod menu_guard;
 mod mesh;
 mod paths;
 mod pen;
+mod plugin_drawn;
 mod plugins_ui;
 mod popovers;
 mod projects;

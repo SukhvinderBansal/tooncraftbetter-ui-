@@ -23,6 +23,8 @@ pub(crate) mod caps;
 mod card;
 pub(crate) mod commands;
 mod documents;
+#[cfg(test)]
+mod doors_tests;
 pub(crate) mod engines;
 #[cfg(test)]
 mod first_use;
@@ -30,6 +32,8 @@ mod folders;
 mod host;
 mod package;
 mod panel;
+mod panels;
+mod reach;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +49,7 @@ use craft_plugin_host::runtime;
 use craft_plugin_host::trust::Shipped;
 use host::{HostShared, PluginEvent, Stop};
 pub use panel::{PanelBody, PanelRow, PluginPanel};
+pub use panels::{DrawnAlign, DrawnOp, DrawnPanel, DrawnPointer, DrawnRect, WebAnswer, WebPanel};
 
 use crate::keys::{KeyCombo, Shortcut};
 
@@ -273,15 +278,20 @@ pub trait PluginPlatform: Send + Sync {
     /// The system's folder picker shown for a plugin's folder control `key` (`<plugin id>.<key>`);
     /// false if this app can't show one. The folder comes back through [`Plugins::folder_picked`].
     fn pick_folder(&self, key: String) -> bool;
+    /// The system's folder picker shown for plugin `plugin`'s request `request`
+    /// (`files.pick_folder`); false if this app can't show one. The folder picked (a document
+    /// tree's address on Android, a path on the desktop, as [`folders::FolderAccess`] reaches it), or
+    /// none if it was cancelled, comes back through [`Plugins::plugin_folder_picked`], always, once.
+    fn pick_plugin_folder(&self, plugin: String, request: u64) -> bool;
 }
 
 /// What turning Restricted mode off asks first.
-pub const FULL_ACCESS_WARNING: &str = "Plugins can do anything ToonCraft can do, including reading and changing your projects and using the internet. Only turn on plugins from people you trust.";
+pub const FULL_ACCESS_WARNING: &str = "Plugins can do anything ToonCraft can do, including reading and changing your projects, and use the internet once you let each one. Only turn on plugins from people you trust.";
 /// What the import screen says a plugin can do.
-const FULL_ACCESS_SENTENCE: &str = "This plugin can do anything ToonCraft can do, including reading and changing your projects, reading and writing its own files and using the internet. Only turn it on if you trust who made it.";
+const FULL_ACCESS_SENTENCE: &str = "This plugin can do anything ToonCraft can do, including reading and changing your projects and reading and writing its own files, and it can use the internet once you let it. Only turn it on if you trust who made it.";
 /// What a card says of a plugin's reach.
 const BUNDLED_ACCESS: &str = "Comes with ToonCraft. Full access: it can do anything ToonCraft can do.";
-const OUTSIDE_ACCESS: &str = "From outside ToonCraft. Full access: it can do anything ToonCraft can do, including reading and changing your projects and using the internet.";
+const OUTSIDE_ACCESS: &str = "From outside ToonCraft. Full access: it can do anything ToonCraft can do, including reading and changing your projects, and use the internet once you let it.";
 /// What a plugin from outside the app shows on its card while Restricted mode is on.
 pub(crate) use craft_plugin_host::trust::RESTRICTED_NOTE;
 /// What the import screen adds while Restricted mode is on.
@@ -316,7 +326,7 @@ struct Listed {
 }
 
 /// What the plugins were last told of the project, to tell what changed.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct Watched {
     opens: u64,
     revision: u64,
@@ -325,6 +335,17 @@ struct Watched {
     colour: u32,
     tool: Option<crate::editor::Tool>,
     frame: u32,
+    started: u64,
+    /// A number that tells the open clip's lists of row and layer ids apart.
+    layer_print: u64,
+    /// The drawing layer painting goes to.
+    painted: Option<u64>,
+    /// The times the selection was set, and whether there is one.
+    selection: (u64, bool),
+    /// The brush in hand, by its id.
+    brush: String,
+    /// The view: its zoom, its turn (radians) and where the canvas's top left corner shows.
+    view: [f32; 4],
 }
 
 /// The plugins: the list, those running and what they reach.
@@ -362,12 +383,22 @@ pub struct Plugins {
     restricted: AtomicBool,
     safe: Mutex<craft_plugin_host::trust::SafeMode>,
     watched: Mutex<Watched>,
+    /// The open clip's row and layer ids as plugins were last told them (for `layer.delete`).
+    watched_ids: Mutex<Vec<u64>>,
     /// Moves on with every change the interfaces show (the list, a card, the look).
     generation: AtomicU64,
     /// The look as last gathered, and the generation it was gathered at.
     look_cache: Mutex<(u64, PluginLook)>,
     /// The values held as last gathered, and the generation they were gathered at.
     held_cache: Mutex<(u64, crate::app_values::Held)>,
+    /// The plugins stepping in on the app's commands (`commands.wrap`, `commands.replace`).
+    dispatcher: craft_plugin_host::dispatch::Dispatcher,
+    /// The commands a person ran that a plugin replaced, by their call, until the plugin settles
+    /// them: each its name and arguments.
+    instead: Mutex<std::collections::HashMap<u64, (String, Value)>>,
+    /// How long a plugin replacing a command has, in a test's app.
+    #[cfg(test)]
+    instead_budget_for_tests: Mutex<Option<std::time::Duration>>,
     me: Weak<Plugins>,
 }
 
@@ -462,9 +493,14 @@ impl Plugins {
                 restricted: AtomicBool::new(restricted.unwrap_or(true)),
                 safe: Mutex::new(craft_plugin_host::trust::SafeMode::default()),
                 watched: Mutex::new(Watched::default()),
+                watched_ids: Mutex::new(Vec::new()),
                 generation: AtomicU64::new(1),
                 look_cache: Mutex::new((0, PluginLook::default())),
                 held_cache: Mutex::new((0, crate::app_values::Held::default())),
+                dispatcher: craft_plugin_host::dispatch::Dispatcher::default(),
+                instead: Mutex::new(std::collections::HashMap::new()),
+                #[cfg(test)]
+                instead_budget_for_tests: Mutex::new(None),
                 me: me.clone(),
             }
         });
@@ -682,6 +718,8 @@ impl Plugins {
         lock(&self.hosts).retain(|h| !Arc::ptr_eq(h, host));
         if self.host(&host.id).is_none() {
             self.engines.close(&host.id);
+            // (not a copy started since: the commands that one steps in on stay)
+            self.dispatcher_gone(&host.id);
         }
         self.release_panel(host);
         if let Some(stop) = stop {
@@ -704,6 +742,7 @@ impl Plugins {
             host.stop();
             self.release_panel(&host);
         }
+        self.dispatcher_gone(id);
         self.engines.close(id);
         self.rehook();
         self.note_live();
@@ -839,9 +878,9 @@ impl Plugins {
     pub(crate) fn claim_panel(&self, host: &Arc<HostShared>) {
         let was = lock(&self.panel).replace(Arc::clone(host));
         if let Some(was) = was.filter(|was| !Arc::ptr_eq(was, host)) {
-            let closed = was.registry().panel.take();
+            let closed = was.registry().close_panel();
             if let Some(closed) = closed {
-                was.post(json!({ "type": "panel_closed", "panel": closed.id }));
+                was.post(json!({ "type": "panel_closed", "panel": closed }));
             }
         }
         self.bump();
@@ -862,6 +901,7 @@ impl Plugins {
     /// The session's state as plugins were last told it is `st` (their own changes tell nothing).
     pub(crate) fn seen(&self, st: &crate::State) {
         *lock(&self.watched) = watched_of(st);
+        *lock(&self.watched_ids) = st.editor.layer_ids();
     }
 
     /// The session's state `st` looked at after the interface's call: the events of what changed,
@@ -872,7 +912,7 @@ impl Plugins {
             return;
         }
         let now = watched_of(st);
-        let before = std::mem::replace(&mut *lock(&self.watched), now);
+        let before = std::mem::replace(&mut *lock(&self.watched), now.clone());
         if before == now {
             return;
         }
@@ -901,6 +941,39 @@ impl Plugins {
         }
         if now.frame != before.frame {
             tell.push((PluginEvent::FrameChange, json!({ "frame": now.frame })));
+        }
+        if now.started > before.started {
+            let tool = now.tool.map(commands::tool_label).unwrap_or_default();
+            tell.push((PluginEvent::StrokeStart, json!({ "tool": tool })));
+        }
+        if now.layer_print != before.layer_print {
+            // (also by undo; told as the layers next change)
+            let ids = st.editor.layer_ids();
+            let was = std::mem::replace(&mut *lock(&self.watched_ids), ids.clone());
+            if now.opens == before.opens && bits & PluginEvent::LayerDelete.bit() != 0 {
+                for gone in was.iter().filter(|id| !ids.contains(id)) {
+                    tell.push((PluginEvent::LayerDelete, json!({ "id": gone })));
+                }
+            }
+        }
+        if now.painted != before.painted
+            && let Some(id) = now.painted
+        {
+            tell.push((PluginEvent::LayerSelect, json!({ "id": id })));
+        }
+        if now.selection != before.selection {
+            tell.push((PluginEvent::SelectionChange, json!({ "empty": !now.selection.1 })));
+        }
+        if now.brush != before.brush {
+            let tool = now.tool.map(commands::tool_label).unwrap_or_default();
+            tell.push((PluginEvent::BrushChange, json!({ "name": st.editor.brush().name, "tool": tool })));
+        }
+        if now.view != before.view {
+            let [zoom, turn, x, y] = now.view;
+            tell.push((
+                PluginEvent::ViewChange,
+                json!({ "zoom": zoom, "rotation": turn.to_degrees(), "x": x, "y": y }),
+            ));
         }
         let hosts = self.hosts();
         for (event, fields) in tell.into_iter().filter(|(e, _)| bits & e.bit() != 0) {
@@ -1150,6 +1223,10 @@ impl Plugins {
                 on: kept.get(&c.key).and_then(Value::as_bool).unwrap_or(c.on),
             }));
         }
+        // the folders it asked for and was granted, then its Network switch, last
+        let controls: Vec<String> = p.card.folders.iter().map(|f| f.key.clone()).collect();
+        info.settings.extend(self.granted_rows(&m.id, &controls));
+        info.settings.extend(self.network_row(&m.id, &m.network));
         info
     }
 
@@ -1291,6 +1368,16 @@ fn watched_of(st: &crate::State) -> Watched {
         colour: e.colour().rgb_hex(),
         tool: Some(e.tool()),
         frame: e.frame(),
+        started: e.strokes_started(),
+        layer_print: e.layer_print(),
+        painted: e.painted_layer_id(),
+        selection: (e.selection_changes(), e.has_selection()),
+        brush: e.brush().id.clone(),
+        view: {
+            let view = e.view();
+            let corner = view.to_screen().apply(tooncraft_engine::geom::Vec2::ZERO);
+            [view.zoom(), view.rotation(), corner.x, corner.y]
+        },
     }
 }
 
@@ -1482,6 +1569,10 @@ impl Plugins {
 
     /// A setting on a card set to on or off.
     pub fn set_switch(&self, key: String, on: bool) -> bool {
+        // a plugin's Network switch
+        if reach::network_of_key(&key).is_some() {
+            return self.set_network(&key, on).is_some();
+        }
         self.set_setting(&key, &Value::Bool(on)).is_some()
     }
 
@@ -1575,11 +1666,16 @@ impl Plugins {
     /// The panel showing closed by the person: its plugin told.
     pub fn close_panel(&self) {
         let Some(host) = lock(&self.panel).take() else { return };
-        let closed = host.registry().panel.take();
-        if let Some(closed) = closed
-            && closed.filter.is_none()
-        {
-            host.post(json!({ "type": "panel_closed", "panel": closed.id }));
+        let closed = {
+            let mut registry = host.registry();
+            // (a filter's panel tells its plugin nothing)
+            let rows = registry.panel.take().filter(|p| p.filter.is_none()).map(|p| p.id);
+            let drawn = registry.drawn.take().map(|d| d.asked.id);
+            let web = registry.web.take().map(|w| w.asked.id);
+            rows.or(drawn).or(web)
+        };
+        if let Some(closed) = closed {
+            host.post(json!({ "type": "panel_closed", "panel": closed }));
         }
         self.bump();
     }
@@ -1753,7 +1849,7 @@ impl Plugins {
     /// A plugin's folder control `key` tapped: the platform's folder picker shown for it. False if
     /// it is no folder control, or the app can't show a picker.
     pub fn choose_folder(&self, key: String) -> bool {
-        if self.folder_control(&key).is_none() {
+        if self.folder_control(&key).is_none() && reach::granted_of(&key).is_none() {
             return false;
         }
         self.platform().is_some_and(|p| p.pick_folder(key))
@@ -1763,6 +1859,10 @@ impl Plugins {
     /// a document tree's address, a path), called `label` on the card; none: cancelled. Kept for
     /// the plugin alone; a plugin running is told (`{"type": "folder", "key", "label"}`).
     pub fn folder_picked(&self, key: String, location: Option<String>, label: String) -> bool {
+        // a folder the plugin asked for, picked again on its card
+        if reach::granted_of(&key).is_some() {
+            return location.is_some_and(|location| self.regrant_folder(&key, &location, &label));
+        }
         let Some((id, short)) = self.folder_control(&key) else { return false };
         let (Some(location), Some(store)) = (location, self.store.as_deref()) else { return false };
         if location.is_empty() || !folders::choose(store, &id, &short, Some((location, label))) {
@@ -1777,6 +1877,9 @@ impl Plugins {
 
     /// The folder picked for folder control `key` taken back: the plugin no longer reaches it.
     pub fn forget_folder(&self, key: String) -> bool {
+        if reach::granted_of(&key).is_some() {
+            return self.revoke_folder(&key);
+        }
         let Some((id, short)) = self.folder_control(&key) else { return false };
         let Some(store) = self.store.as_deref() else { return false };
         let done = folders::choose(store, &id, &short, None);

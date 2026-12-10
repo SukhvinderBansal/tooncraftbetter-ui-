@@ -127,7 +127,7 @@ pub(crate) fn wait_for(most: Duration, mut ready: impl FnMut() -> bool) -> bool 
 }
 
 /// The last message plugin `id` kept, if it kept one.
-fn last_message(plugins: &Plugins, id: &str) -> Option<Value> {
+pub(crate) fn last_message(plugins: &Plugins, id: &str) -> Option<Value> {
     let host = plugins.host(id)?;
     let kept = host.kept.lock().ok()?;
     kept.storage.get("last").cloned()
@@ -135,7 +135,7 @@ fn last_message(plugins: &Plugins, id: &str) -> Option<Value> {
 
 /// Plugins in a folder of their own, with Restricted mode off (as for someone who imported
 /// plugins before), none bundled.
-fn open(name: &str) -> (Arc<Plugins>, PathBuf) {
+pub(crate) fn open(name: &str) -> (Arc<Plugins>, PathBuf) {
     let dir = store(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("restricted"), "off").unwrap();

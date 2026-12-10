@@ -88,6 +88,7 @@ A `.craft-plugin` file is a zip holding:
 | `authorUrl`, `fundingUrl` | optional | Web pages of theirs (http or https). |
 | `repo` | optional | `owner/name` of its GitHub repository. |
 | `settings` | optional | Its settings as `ui.settings` takes them: what its card shows before it first runs. |
+| `network` | optional | The domains its `http.request` may reach once the person lets it use the network: host names in lower case, or `*.` and one for it and every name under it (`["api.example.com", "*.example.org"]`), at most 32. Without it, any. Its card shows them on its Network switch (see [The network](#the-network)). |
 | `actions` | optional | Rows on its card (`{ "key", "label" }`, at most 32): tapping one sends it the command `<id>:<key>`. |
 | `brush_engines` | optional | The brush engines behind its `brush_engine` door (see [Brush engines](#brush-engines)). |
 | `controls` | optional | Its card's controls; ToonCraft shows those of type `folder` (`{ "key", "type": "folder", "label" }`): a folder outside the app someone picks for it (see [Folders](#folders)), and of type `feature` or `switch` (`{ "key", "type", "label", "on"? }`): a switch, off unless `on`, kept for it and told as its settings are (`settings.get`, `setting` messages). Other kinds are another app's and are passed over. |
@@ -168,7 +169,17 @@ anything else is refused.
 { "type": "timer", "timer": 3 }
 { "type": "http", "request": 7, "status": 200, "headers": {}, "body": "<base64>" }
 { "type": "picked", "request": 2, "files": [{ "name": "photo.png", "path": "picked/photo.png" }] }
+{ "type": "folder_picked", "request": 5, "folder": "f1", "label": "Sync" }
+{ "type": "network", "allowed": true }
+{ "type": "before", "command": "edit.undo", "args": {} }
+{ "type": "after", "command": "edit.undo", "args": {} }
+{ "type": "instead", "command": "edit.undo", "args": {}, "call": 1 }
+{ "type": "draw", "panel": "curve", "width": 200, "height": 100 }
+{ "type": "pointer", "panel": "curve", "pointer": "down", "x": 12.5, "y": 40, "pressure": 0.6 }
+{ "type": "web", "panel": "notes", "data": { "saved": true } }
 ```
+
+An `http` message also says the address its answer came from (`url`), after any redirect.
 
 A menu item's command is told the row, drawing, layer and frame selected as it was tapped.
 
@@ -252,6 +263,12 @@ none cost anything while no plugin listens.
 | `frame.change` | `frame` |
 | `export.done` | `kind` (`video`, `image`, `images` for a folder of them, `audio`, `document`), `name` (the project's), `file_name` and `extension` (the file's), `mime`, and `file`: a copy of the file in its own folder (`exports/…`) for it to take, gone when it next starts (none for a folder of pictures) |
 | `gallery.open` | the projects screen opened; once every plugin told is done with it (five minutes at most), the screen shows what they brought in |
+| `stroke.start` | `tool`: a stroke started |
+| `layer.select` | `id`: the drawing layer painting goes to changed; at most one waiting at a time |
+| `layer.delete` | `id`: a row or drawing layer was deleted, by undo too (told as the layers next change) |
+| `selection.change` | `empty`: the selection was set or cleared; at most one waiting at a time |
+| `brush.change` | `name`, `tool`: another brush was chosen; at most one waiting at a time |
+| `view.change` | `zoom`, `rotation` (degrees), `x`, `y` (where the canvas's top left corner shows, screen pixels): the view was zoomed, turned, flipped or moved; at most one waiting at a time |
 
 A plugin's own changes send no events, so plugins can't set each other off in a loop.
 
@@ -264,7 +281,8 @@ A plugin's own changes send no events, so plugins can't set each other off in a 
 | `assets.read { path }` | A file from its package's `assets/`. |
 | `files.pick { accept? }` | A file the person picks, copied into `data/picked/` and told as a `picked` message (where the platform offers a picker to plugins). |
 | `timers.after { ms }`, `timers.every { ms }`, `timers.cancel { timer }` | A `timer` message after `ms` (at least 10). |
-| `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Android makes the request; the desktop answers status 0 and why. |
+| `files.pick_folder` | `{ "request" }` at once; the system's folder picker shows (a document tree on Android, a folder dialog on the desktop), and the folder picked is granted to it and told as a `folder_picked` message with its handle (`f1`, `f2`, …; the same folder keeps its handle), or `"folder": null` if none was picked. See [Folders](#folders). |
+| `http.request { method?, url, headers?, body? }` | `{ "request" }` at once; the answer comes as an `http` message (`body` base64). Made only once the person let the plugin use the network, and only to the domains its manifest names (see [The network](#the-network)), else `not_allowed`. Android makes the request; the desktop answers status 0 and why. |
 | `files.list { folder }`, `files.read { folder, path }`, `files.write { folder, path, data }`, `files.rename { folder, path, to }`, `files.folders` | A folder granted to it (see [Folders](#folders)): `path` one file's name there, at most 256 MiB a file. Nothing there is ever deleted. |
 | `files.copy { from, to }` | A file copied whole between its own folder and its granted ones (each `{ path }` or `{ folder, path }`), never through its memory. |
 | `files.note { folder }`, `files.set_note { folder, note }` | What it keeps of a granted folder (any JSON), let go of when another folder is picked there. |
@@ -294,6 +312,25 @@ away), named by the control's key in `files.* { folder }`; the plugin is told `{
 `settings.get` answers whether one is picked under the control's key. What it noted of the folder
 (`files.note`) is let go of whenever another is picked or it is taken back. A folder that can't be
 reached any more answers `unreachable`.
+
+A plugin may also ask for a folder itself, when it needs one (`files.pick_folder`): the person picks
+it with the system's folder picker, and it is granted to the plugin under a handle (`f1`, `f2`, …)
+that `files.* { folder }` take as they take a control's key. Each shows as a row on its card, "Folder
+access" with the folder's name: tapped, the person picks again and the handle reaches the folder
+picked; cleared, the folder is taken back, with what the plugin noted of it.
+
+### The network
+
+The network is the one thing a person lets each plugin have. A plugin's first `http.request` isn't
+made: the app says "… asks to use the internet. To let it, turn on Network on its card in Plugins.",
+and from then on its card shows a Network switch (from the start if its manifest names domains).
+Turned on, the plugin is told `{ "type": "network", "allowed": true }` and its requests are made;
+turned off, `false`, and they are refused again. What the person chose is kept with the plugin.
+
+A manifest may name the domains its requests reach, `"network": ["api.example.com",
+"*.example.org"]` (host names in lower case, `*.` for one and every name under it, at most 32); its
+switch shows them ("Network: api.example.com"). Without it, any. Redirects are followed by the app,
+each address held to the same domains, so a request never ends up anywhere else.
 
 ## Commands
 
@@ -366,6 +403,53 @@ At most 24 rows; a choice has at most 64 options, a row of colours 12. A touch c
 choice's or a colour's place, a button's 1. `ui.close_panel` closes it.
 
 `ui.notice { text }` shows a short notice over the canvas, as the app's own.
+
+### Drawn panels
+
+For what rows can't show (a graph, a curve to drag, a preview), a plugin draws its panel itself:
+`ui.draw_panel { id, title?, size: [width, height] }` (points, 40 to 2000 each way) shows it where a
+panel of rows shows, under its title and Done, in place of any panel the plugin showed. The app asks
+for its picture with a `draw` message (as it shows, when the size it is laid out at changes, and
+after `ui.redraw { panel }`), and the plugin answers on that message with `ui.draw { panel, ops }`, a
+display list the app paints in order with its own painter:
+
+```json
+[
+  { "op": "rect", "rect": [0, 0, 200, 100], "fill": "#202020" },
+  { "op": "round_rect", "rect": [10, 10, 80, 30], "radius": 6, "stroke": "#ffffff80", "width": 1 },
+  { "op": "line", "from": [0, 50], "to": [200, 50], "stroke": "#ff3b30", "width": 2 },
+  { "op": "path", "points": [[0, 0], [10, 20], [30, 5]], "closed": true, "fill": "#34c75940" },
+  { "op": "text", "at": [10, 90], "text": "Hello", "size": 13, "fill": "#ffffff", "align": "start" },
+  { "op": "image", "asset": "knob.png", "rect": [150, 10, 40, 40] },
+  { "op": "clip", "rect": [0, 0, 100, 100] },
+  { "op": "unclip" }
+]
+```
+
+Colours are `#rrggbb` or `#rrggbbaa`; an image is one of its `assets/`. An op the app doesn't know is
+passed over; one that doesn't hold up refuses the whole list, and the last good picture stays. One
+`draw` is out at a time, so a plugin slow to draw never holds up the app. Touches on it come back as
+`pointer` messages (`down`, `move`, `up`, `cancel`) in its points, with a pen's `pressure`; moves
+waiting are folded into the latest.
+
+### Web panels
+
+For what rows and a drawn picture can't do, a plugin shows a page of its own:
+`ui.web_panel { id, title?, html, size: [width, height] }` (`html` a page in its `assets/`) shows it
+in the platform's web view where a panel of rows shows. Its page reaches nothing else:
+
+- **Served from its assets only**, at an origin of its own (`https://<plugin id>.plugin.invalid/`);
+  a path its assets don't hold answers "not found".
+- **A content policy that lets nothing else in**: its own origin for everything, inline scripts and
+  styles allowed; no frames, objects or forms. The internet only once the person turned on its
+  Network switch, and then only the domains its manifest names, over https.
+- **Only its own pages**: a link or redirect anywhere else goes nowhere.
+- **Messages both ways, in JSON.** `craft.post(data)` in the page reaches the plugin as a `web`
+  message; `ui.web_post { panel, data }` reaches the page as a `message` event on `window` (posts
+  before the page has loaded wait for it, at most 64).
+
+Android shows it in a WebView. The desktop has no web view yet: there the panel shows its title,
+Done and a line saying it needs one.
 
 ### Settings
 
@@ -476,11 +560,28 @@ own key would.
 own) and the area round the canvas, `0xRRGGBB` each; `null` gives the app's own back. The first
 plugin running that sets each wins; turned off, its colours go.
 
+### Stepping in on the app's commands
+
+A plugin may step in on one of the app's commands however a person runs it (its key, the Undo and
+Redo buttons):
+
+| Method | |
+|---|---|
+| `commands.wrap { name }` | Told `{ "type": "before", "command", "args" }` as it starts and `{ "type": "after", … }` once done. The app doesn't wait. |
+| `commands.replace { name }` | The app's own isn't done: told `{ "type": "instead", "command", "args", "call" }`. One plugin replaces a command at a time, the first to ask. |
+| `commands.pass { call }` | On its `instead` message: the app's own goes ahead after all. One that doesn't finish that message within 2 seconds, fails on it or stops lets it go ahead too, so a slow or broken plugin never takes a command away. |
+| `commands.unwrap { name }` | Takes either back; a plugin stopping takes all of its back. |
+| `commands.wrapped` | `[{ "name", "replace" }]`. |
+
+A command a plugin runs (`commands.run`), or one let go ahead, isn't asked about again.
+
 ## Trust: full access, Restricted mode, safe mode
 
-**Full access.** A plugin can do anything the app can do, adding to it: there are no permission
-prompts. The import screen says so ("This plugin can do anything ToonCraft can do, including
-reading and changing your projects, reading and writing its own files and using the internet…"), and
+**Full access.** A plugin can do anything the app can do, adding to it. What it reaches beyond the
+app and its own folder a person grants per plugin, on its card: folders they pick and the network
+(its Network switch); there are no other permission prompts. The import screen says so ("This plugin
+can do anything ToonCraft can do, including reading and changing your projects and reading and
+writing its own files, and it can use the internet once you let it…"), and
 each card says what the plugin may reach ("Comes with ToonCraft", or "From outside ToonCraft. Full
 access…") and what it has put in the app ("Adds: 2 commands, a filter, listens for colour.change").
 The safety is in who may install what, in the limits, and in recovering from a bad plugin:
@@ -491,8 +592,8 @@ The safety is in who may install what, in the limits, and in recovering from a b
   of every file in it, compared with the app's own file of that plugin. A file with the same id but
   anything changed in it is from elsewhere; the app's own file imported again, however it was
   zipped, is the app's own again. Turning it off asks first ("Plugins can
-  do anything ToonCraft can do, including reading and changing your projects and using the internet.
-  Only turn on plugins from people you trust."); turning it on stops every plugin from outside at
+  do anything ToonCraft can do, including reading and changing your projects, and use the internet
+  once you let each one. Only turn on plugins from people you trust."); turning it on stops every plugin from outside at
   once, keeping what each had set. Someone who already had imported plugins before it came in finds
   it off.
 - **Safe mode:** while the app is in the foreground with plugins running, a note in the plugin folder

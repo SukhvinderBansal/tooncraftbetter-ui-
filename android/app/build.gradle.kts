@@ -235,6 +235,7 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.input.motionprediction)
+    implementation(libs.androidx.webkit)
     implementation(libs.jna) { artifact { type = "aar" } }
     testImplementation(libs.junit)
 }

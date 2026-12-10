@@ -111,6 +111,42 @@ impl Editor {
         self.strokes_kept
     }
 
+    /// How many strokes have been started (for the plugins' `stroke.start`).
+    pub(crate) fn strokes_started(&self) -> u64 {
+        self.strokes_started
+    }
+
+    /// The ids of the rows and drawing layers the open clip holds, rows each before their
+    /// drawings' layers (for the plugins' `layer.delete`).
+    pub(crate) fn layer_ids(&self) -> Vec<u64> {
+        let Some(clip) = self.clip() else { return Vec::new() };
+        let rows = clip.layers.iter();
+        rows.flat_map(|row| {
+            std::iter::once(row.id).chain(row.drawings.iter().flat_map(|d| d.layers.iter().map(|l| l.id)))
+        })
+        .collect()
+    }
+
+    /// A number that tells two of [`Editor::layer_ids`]'s lists apart, made without one (it is
+    /// asked after every call while a plugin listens).
+    pub(crate) fn layer_print(&self) -> u64 {
+        let Some(clip) = self.clip() else { return 0 };
+        let mix = |h: u64, id: u64| (h ^ id).wrapping_mul(0x0100_0000_01b3);
+        clip.layers.iter().fold(0xcbf2_9ce4_8422_2325, |h, row| {
+            row.drawings.iter().flat_map(|d| &d.layers).fold(mix(h, row.id), |h, l| mix(h, l.id))
+        })
+    }
+
+    /// Times the selection was set (for the plugins' `selection.change`).
+    pub(crate) fn selection_changes(&self) -> u64 {
+        self.selection_changes
+    }
+
+    /// The drawing layer painting goes to now, if there is one (for the plugins' `layer.select`).
+    pub(crate) fn painted_layer_id(&self) -> Option<u64> {
+        self.current_drawing()?.layers.get(self.selected_drawing_layer()).map(|l| l.id)
+    }
+
     /// How many rows and drawing layers the open clip holds (for the plugins' `layer.add`).
     pub(crate) fn layers_count(&self) -> usize {
         self.clip().map_or(0, |c| {

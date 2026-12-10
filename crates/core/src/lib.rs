@@ -1542,6 +1542,21 @@ impl Session {
         self.with(|st| f(&mut st.editor))
     }
 
+    /// `f` on the editor for shortcut `s` a person ran: the plugins stepping in on it told first,
+    /// one replacing it doing it in its place (false then; the app's own runs later if the plugin
+    /// lets it go ahead).
+    fn by_person(&self, s: Shortcut, f: impl FnOnce(&mut Editor) -> bool) -> bool {
+        let plugins = self.plugins();
+        if plugins.as_ref().is_some_and(|p| !p.dispatch(s)) {
+            return false;
+        }
+        let done = self.edit(f);
+        if let Some(plugins) = plugins {
+            plugins.command_done(s);
+        }
+        done
+    }
+
     /// Draws the canvas into `target` (`size` pixels) with `renderer`, over the surround colour;
     /// the commands are returned to be submitted before the interface drawn over them. The session
     /// is held only to take what the frame's heavy pictures are made from and to gather it (see
@@ -2714,6 +2729,11 @@ impl Session {
             if held_by_crop(shortcut) {
                 return None;
             }
+            // the plugins stepping in on the app's commands told first: one may do it in its place
+            let plugins = st.plugins.clone();
+            if plugins.as_ref().is_some_and(|p| !p.dispatch(shortcut)) {
+                return None;
+            }
             match interface_size::size_key(shortcut) {
                 Some(k) => st.interface_size_key(k),
                 None => {
@@ -2721,6 +2741,9 @@ impl Session {
                 }
             }
             settings_api::keep_settings(st);
+            if let Some(plugins) = plugins {
+                plugins.command_done(shortcut);
+            }
             Some(shortcut)
         })
     }
@@ -2743,8 +2766,10 @@ impl Session {
         })
     }
 
+    /// Undo, as a person asked for it (its button): through the plugins stepping in on the app's
+    /// commands, as its key is.
     pub fn undo(&self) -> bool {
-        self.edit(Editor::undo)
+        self.by_person(Shortcut::Undo, Editor::undo)
     }
 
     /// The plugins this session works with (`docs/plugins.md`): they read and change its project,
@@ -2765,8 +2790,10 @@ impl Session {
         self.with(|st| st.plugins.as_ref().map(|p| p.look()).unwrap_or_default())
     }
 
+    /// Redo, as a person asked for it (its button): through the plugins stepping in on the app's
+    /// commands, as its key is.
     pub fn redo(&self) -> bool {
-        self.edit(Editor::redo)
+        self.by_person(Shortcut::Redo, Editor::redo)
     }
 
     // ---- the timeline ----

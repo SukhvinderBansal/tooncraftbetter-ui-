@@ -82,6 +82,15 @@ interface commands {
     run: func(name: string, args: option<string>) -> result<_, error>;
     /// Adds one of the plugin's own, run as `<plugin id>:<name>`.
     register: func(name: string, label: string, group: option<string>) -> result<string, error>;
+    /// Steps in on one of the app's commands however a person runs it (a key, Undo and Redo): told
+    /// `before` and `after` it (`wrap`), or `instead` of it (`replace`, the first plugin to ask).
+    wrap: func(name: string) -> result<_, error>;
+    replace: func(name: string) -> result<_, error>;
+    unwrap: func(name: string) -> result<_, error>;
+    /// On an `instead` message: the app's own goes ahead after all.
+    pass: func(call: u64) -> result<_, error>;
+    /// The commands it steps in on, as JSON: `[{name, replace}]`.
+    wrapped: func() -> result<string, error>;
 }
 
 interface document {
@@ -277,6 +286,18 @@ interface ui {
     remove-menu-item: func(id: string) -> result<bool, error>;
     /// A panel of rows (a JSON list: slider, switch, choice, colours, text, button).
     show-panel: func(id: string, title: string, rows: string) -> result<_, error>;
+    /// A panel it draws itself, `size` in points; its picture asked with `draw` messages.
+    draw-panel: func(id: string, title: option<string>, size: tuple<f32, f32>) -> result<_, error>;
+    /// `ops` is a JSON list of ops (rect, round_rect, line, path, text, image, clip, unclip),
+    /// answering a `draw` message for `panel`.
+    draw: func(panel: string, ops: string) -> result<_, error>;
+    redraw: func(panel: string) -> result<_, error>;
+    /// A panel of its own page, `html` a page in its assets, `size` in points; the page's
+    /// `craft.post` comes back as `web` messages.
+    web-panel: func(id: string, title: option<string>, html: string, size: tuple<f32, f32>) -> result<_, error>;
+    /// `data` is JSON, handed to `panel`'s page as a `message` event once it has loaded.
+    web-post: func(panel: string, data: string) -> result<_, error>;
+    /// Its panel, of rows, drawn or a web page.
     close-panel: func() -> result<_, error>;
     notice: func(text: string) -> result<_, error>;
     /// Its settings on its card (a JSON list: switch, slider, colour).
@@ -364,6 +385,9 @@ interface files {
     set-note: func(folder: string, note: string) -> result<_, error>;
     /// A file the person picks, copied into `data/picked/` and told as a `picked` message.
     pick: func(accept: option<list<string>>) -> result<u64, error>;
+    /// A folder the person picks, granted to it and told as a `folder_picked` message with its
+    /// handle (null if none was picked); its card shows it, to take it back.
+    pick-folder: func() -> result<u64, error>;
 }
 
 interface assets {
@@ -384,7 +408,8 @@ interface timers {
 interface http {
     use types.{error};
 
-    /// The answer comes as an `http` message.
+    /// The answer comes as an `http` message. Made only once the person let the plugin use the
+    /// network (its card's Network switch), to the domains its manifest names (`network`).
     request: func(method: option<string>, url: string, headers: option<list<tuple<string, string>>>, body: option<string>) -> result<u64, error>;
 }
 
@@ -448,7 +473,8 @@ interface guest {
     /// subscribes to events. 0 means started.
     start: func() -> s32;
     /// One message, as JSON: command, event, panel, panel_closed, setting, filter, brush_file,
-    /// timer, http, picked, folder.
+    /// timer, http, picked, folder, folder_picked, network, before, after, instead, draw, pointer,
+    /// web.
     message: func(text: string) -> s32;
     /// Optional: called before it's turned off.
     stop: func();

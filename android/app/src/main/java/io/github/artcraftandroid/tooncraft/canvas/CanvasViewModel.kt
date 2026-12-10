@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -54,7 +55,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val plugins: io.github.artcraftandroid.tooncraft.core.Plugins =
         io.github.artcraftandroid.tooncraft.core.Plugins(File(app.filesDir, "plugins").absolutePath).also { p ->
             session.usePlugins(p)
-            p.usePlatform(AndroidPluginPlatform { Handler(Looper.getMainLooper()).post { pluginsWoke() } })
+            p.usePlatform(AndroidPluginPlatform(
+                wakeUp = { Handler(Looper.getMainLooper()).post { pluginsWoke() } },
+                askFolder = { plugin, request -> Handler(Looper.getMainLooper()).post { askPluginFolder(plugin, request) } },
+            ))
             // the folders picked for plugins' folder controls, through the system's document trees
             p.useFolderAccess(SystemFolders(app))
         }
@@ -74,10 +78,65 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** A plugin changed something: the commands only the interface can do done, as their keys do them. */
     private fun pluginsWoke() {
         for (shortcut in plugins.takeCommands()) interfaceShortcut(shortcut)
+        // what a plugin posted to its web panel's page, handed to the page
+        val scripts = plugins.takeWebScripts()
+        if (scripts.isNotEmpty()) webPanelRuns?.invoke(scripts)
         // plugins brought projects in or changed them: the projects screen looks again
         if (plugins.takeGalleryChanged()) changed()
         pluginsChanged()
     }
+
+    /** Opens the system's folder picker for a plugin's ask (MainActivity's), true if it opened; null while there is no activity. */
+    var openPluginFolderPicker: (() -> Boolean)? = null
+
+    /** The plugin and request the folder picker shows for, until it answers. */
+    private var pluginFolderAsk: Pair<String, ULong>? = null
+
+    /**
+     * A plugin asked for a folder (files.pick_folder), on the main thread: the system's folder picker shown, one at a
+     * time (an ask while it shows is answered as cancelled); what is picked, or nothing, always comes back to the plugin.
+     */
+    private fun askPluginFolder(plugin: String, request: ULong) {
+        if (pluginFolderAsk != null) {
+            plugins.pluginFolderPicked(plugin, request, null, "")
+            return
+        }
+        pluginFolderAsk = plugin to request
+        if (openPluginFolderPicker?.invoke() != true) pluginFolderPicked(null)
+    }
+
+    /** The folder picked at [tree] for the plugin that asked (null: cancelled): its permission kept, then granted to the plugin, shown on its card and told it. */
+    fun pluginFolderPicked(tree: Uri?) {
+        val (plugin, request) = pluginFolderAsk ?: return
+        pluginFolderAsk = null
+        val app = getApplication<Application>()
+        val kept = tree != null && runCatching { app.contentResolver.takePersistableUriPermission(tree, SystemFolders.KEPT) }
+            .onFailure { Log.w("ToonCraft", "keeping a folder's permission for a plugin", it) }
+            .isSuccess
+        if (kept && tree != null) {
+            plugins.pluginFolderPicked(plugin, request, tree.toString(), SystemFolders.shownName(app, tree) ?: "Folder")
+        } else {
+            plugins.pluginFolderPicked(plugin, request, null, "")
+        }
+        pluginsChanged()
+    }
+
+    /** Runs scripts in a plugin's web panel's page, while its WebView is there (set by it). */
+    var webPanelRuns: ((List<String>) -> Unit)? = null
+
+    /** Image [asset] of plugin [plugin], whose drawn panel shows, decoded once and kept (null: none, or it doesn't decode). */
+    fun drawnPanelImage(plugin: String, asset: String): androidx.compose.ui.graphics.ImageBitmap? =
+        drawnImages.getOrPut("$plugin/$asset") {
+            plugins.drawnPanelImage(asset)?.let { bytes ->
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
+
+    /** A drawn panel's images, decoded once, by plugin and path. */
+    private val drawnImages = HashMap<String, androidx.compose.ui.graphics.ImageBitmap?>()
+
+    /** No drawn panel shows: its images let go of. */
+    fun forgetDrawnImages() = drawnImages.clear()
 
     /** What the interface does itself for [shortcut] (a key, or a plugin's command): its pages, panels and fullscreen. */
     fun interfaceShortcut(shortcut: io.github.artcraftandroid.tooncraft.core.Shortcut) {

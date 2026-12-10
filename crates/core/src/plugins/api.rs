@@ -229,6 +229,10 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
         "commands.list" => commands_list(state),
         "commands.run" => commands_run(state, &args),
         "commands.register" => commands_register(state, &args),
+        "commands.wrap" | "commands.replace" | "commands.unwrap" | "commands.pass" | "commands.wrapped" => {
+            let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+            plugins.dispatch_call(&state.shared.id, method, &args)
+        }
         "ui.menu_item" => ui_menu_item(state, &args),
         "ui.remove_menu_item" => {
             let key = format!("{}.{}", state.shared.id, text(&args, "id")?);
@@ -242,8 +246,13 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             Ok(json!({ "removed": removed }))
         }
         "ui.show_panel" => ui_show_panel(state, &args),
+        "ui.draw_panel" => super::panels::ui_draw_panel(state, &args),
+        "ui.draw" => super::panels::ui_draw(state, &args),
+        "ui.redraw" => super::panels::ui_redraw(state, &args),
+        "ui.web_panel" => super::panels::ui_web_panel(state, &args),
+        "ui.web_post" => super::panels::ui_web_post(state, &args),
         "ui.close_panel" => {
-            state.shared.registry().panel = None;
+            state.shared.registry().close_panel();
             if let Some(plugins) = state.shared.plugins.upgrade() {
                 plugins.release_panel(&state.shared);
             }
@@ -351,6 +360,10 @@ pub(crate) fn call(state: &mut HostState, method: &str, args: Value) -> Answer {
             }
             Ok(json!({ "request": request }))
         }
+        "files.pick_folder" => {
+            let plugins = state.shared.plugins.upgrade().ok_or_else(|| ApiError::refused("the app is closing"))?;
+            plugins.pick_folder_for(&state.shared)
+        }
         "timers.after" | "timers.every" => {
             let ms = number(&args, "ms")?;
             let wait = Duration::from_secs_f64((ms / 1000.0).clamp(0.0, 86_400.0)).max(LEAST_TIMER);
@@ -410,10 +423,20 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "commands.list",
     "commands.run",
     "commands.register",
+    "commands.wrap",
+    "commands.replace",
+    "commands.unwrap",
+    "commands.pass",
+    "commands.wrapped",
     "ui.menu_item",
     "ui.remove_menu_item",
     "ui.show_panel",
     "ui.close_panel",
+    "ui.draw_panel",
+    "ui.draw",
+    "ui.redraw",
+    "ui.web_panel",
+    "ui.web_post",
     "ui.notice",
     "ui.settings",
     "ui.look",
@@ -441,6 +464,7 @@ pub(crate) const HOST_METHODS: &[&str] = &[
     "files.list",
     "assets.read",
     "files.pick",
+    "files.pick_folder",
     "timers.after",
     "timers.every",
     "timers.cancel",
@@ -727,8 +751,13 @@ fn ui_show_panel(state: &HostState, args: &Value) -> Answer {
     let title = labelled(args, "title", 60)?;
     let rows = arg(args, "rows").and_then(Value::as_array).ok_or_else(|| ApiError::bad("`rows` is a list"))?;
     let (keys, rows) = read_rows(rows)?;
-    state.shared.registry().panel =
-        Some(ShownPanel { id: id.to_owned(), keys, shows: super::PluginPanel::of_rows(title, rows), filter: None });
+    {
+        let mut registry = state.shared.registry();
+        registry.panel =
+            Some(ShownPanel { id: id.to_owned(), keys, shows: super::PluginPanel::of_rows(title, rows), filter: None });
+        registry.drawn = None;
+        registry.web = None;
+    }
     if let Some(plugins) = state.shared.plugins.upgrade() {
         plugins.claim_panel(&state.shared);
     }
@@ -1041,21 +1070,23 @@ fn files_list(state: &HostState, args: &Value) -> Answer {
 
 fn http_request(state: &HostState, args: &Value) -> Answer {
     let url = text(args, "url")?;
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len() > 8192 {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.len() > craft_plugin_host::network::LONGEST_URL
+    {
         return Err(ApiError::bad("`url` is an http or https address"));
     }
     let method = opt_text(args, "method")?.unwrap_or("GET").to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") {
         return Err(ApiError::bad("no such method"));
     }
-    let headers: Vec<super::PluginHeader> = match arg(args, "headers") {
+    let headers: Vec<(String, String)> = match arg(args, "headers") {
         None => Vec::new(),
         Some(Value::Object(headers)) => headers
             .iter()
             .map(|(name, value)| {
                 value
                     .as_str()
-                    .map(|v| super::PluginHeader { name: name.clone(), value: v.to_owned() })
+                    .map(|v| (name.clone(), v.to_owned()))
                     .ok_or_else(|| ApiError::bad("a header's value is text"))
             })
             .collect::<Result<_, _>>()?,
@@ -1068,31 +1099,76 @@ fn http_request(state: &HostState, args: &Value) -> Answer {
     if body.len() > MOST_FILE {
         return Err(ApiError::new("too_big", "the body is too big"));
     }
-    let platform = state
+    let (plugins, platform) = state
         .shared
         .plugins
         .upgrade()
-        .and_then(|p| p.platform())
+        .and_then(|p| p.platform().map(|platform| (p, platform)))
         .ok_or_else(|| ApiError::unsupported("this app can't make requests for plugins"))?;
+    // made only once the person let it, to the domains its manifest names
+    let store = state.shared.store.as_deref().ok_or_else(|| ApiError::unsupported("no plugin folder"))?;
+    let (name, domains) =
+        plugins.network_of(&state.shared.id).ok_or_else(|| ApiError::new("not_allowed", "this plugin isn't listed"))?;
+    let check = craft_plugin_host::network::check(&package::ToonStorage, store, &state.shared.id, &domains, url);
+    if check == craft_plugin_host::network::Check::Asking {
+        plugins.network_asked(&name);
+    }
+    if let Some(error) = check.error() {
+        return Err(error);
+    }
+    drop(plugins);
     let request = state.shared.number();
-    let asked = super::PluginRequest { method, url: url.to_owned(), headers, body };
+    let asked = craft_plugin_host::app::Request { method, url: url.to_owned(), headers, body };
     let shared = Arc::downgrade(&state.shared);
     let spawned = std::thread::Builder::new().name("plugin request".into()).spawn(move || {
-        let answer = platform.fetch(asked);
-        let Some(shared) = shared.upgrade() else { return };
-        let headers: Map<String, Value> =
-            answer.headers.into_iter().map(|h| (h.name.to_ascii_lowercase(), Value::String(h.value))).collect();
-        let mut message = json!({
-            "type": "http", "request": request, "status": answer.status, "headers": headers,
-            "body": base64(&answer.body),
-        });
-        if let (Some(error), Some(m)) = (answer.error, message.as_object_mut()) {
-            m.insert("error".into(), Value::String(error));
+        let message = fetched(platform, &domains, request, asked);
+        if let Some(shared) = shared.upgrade() {
+            shared.post(message);
         }
-        shared.post(message);
     });
     spawned.map_err(|_| ApiError::refused("the request couldn't start"))?;
     Ok(json!({ "request": request }))
+}
+
+/// The app's platform as the shared host asks it to fetch.
+struct Fetcher(Arc<dyn super::PluginPlatform>);
+
+impl Fetcher {
+    fn fetch(&self, request: craft_plugin_host::app::Request) -> craft_plugin_host::app::Response {
+        let headers = request.headers.into_iter().map(|(name, value)| super::PluginHeader { name, value }).collect();
+        let request = super::PluginRequest { method: request.method, url: request.url, headers, body: request.body };
+        let answer = self.0.fetch(request);
+        craft_plugin_host::app::Response {
+            status: answer.status,
+            headers: answer.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: answer.body,
+            error: answer.error,
+        }
+    }
+}
+
+/// The `http` message plugin request `request` comes back as: made through `platform` (which
+/// follows no redirect), each redirect followed only to an address within `domains`
+/// (`craft_plugin_host::network::follow`), with the address its answer came from.
+pub(crate) fn fetched(
+    platform: Arc<dyn super::PluginPlatform>,
+    domains: &[String],
+    request: u64,
+    asked: craft_plugin_host::app::Request,
+) -> Value {
+    let platform = Fetcher(platform);
+    let followed = craft_plugin_host::network::follow(domains, asked, |hop| platform.fetch(hop));
+    let answer = followed.response;
+    let headers: Map<String, Value> =
+        answer.headers.into_iter().map(|(name, value)| (name.to_ascii_lowercase(), Value::String(value))).collect();
+    let mut message = json!({
+        "type": "http", "request": request, "status": answer.status, "headers": headers,
+        "body": base64(&answer.body), "url": followed.url,
+    });
+    if let (Some(error), Some(m)) = (answer.error, message.as_object_mut()) {
+        m.insert("error".into(), Value::String(error));
+    }
+    message
 }
 
 #[cfg(test)]

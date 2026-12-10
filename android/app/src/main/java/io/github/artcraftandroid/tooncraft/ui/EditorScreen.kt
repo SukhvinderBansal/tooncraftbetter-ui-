@@ -560,6 +560,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         QuickGuideCard(s, vm, w, h)
         // a plugin's panel or a filter's, and safe mode's question after a start that followed a crash
         PluginPanelView(vm, w, h)
+        DrawnPanelView(vm, w, h)
+        WebPanelView(vm, w, h)
         SafeModeAsk(vm, w, h)
 
         notice?.let { (n, count) -> NoticeBox(n, count) { notice = null } }

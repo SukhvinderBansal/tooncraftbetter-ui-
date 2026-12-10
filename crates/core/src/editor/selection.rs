@@ -95,6 +95,7 @@ impl Editor {
         let (w, h) = self.canvas_size();
         self.sel.mask = area.as_ref().map(|a| a.mask(Affine::IDENTITY, w, h));
         self.sel.area = area;
+        self.selection_changes += 1;
         self.changed();
     }
 

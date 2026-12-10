@@ -1036,6 +1036,10 @@ pub struct Editor {
     plugin_step: Option<(Snapshot, u32, bool)>,
     /// Strokes kept as steps, counted (for the plugins' `stroke.end`).
     strokes_kept: u64,
+    /// Strokes started, counted (for the plugins' `stroke.start`).
+    strokes_started: u64,
+    /// Times the selection was set, counted (for the plugins' `selection.change`).
+    selection_changes: u64,
     /// The area round the canvas as a plugin colours it (none: the theme's).
     surround_override: Option<u32>,
     /// The values of the app's own features plugins hold (`app.hold`).
@@ -1311,6 +1315,8 @@ impl Editor {
             pictures_current: None,
             plugin_step: None,
             strokes_kept: 0,
+            strokes_started: 0,
+            selection_changes: 0,
             surround_override: None,
             held: crate::app_values::Held::default(),
             stroke_engines: None,
@@ -3294,6 +3300,7 @@ impl Editor {
             Some(e) => builder.with_engine(e.engine),
             None => builder,
         };
+        self.strokes_started += 1;
         self.stroke = Some(Stroke {
             builder: if smudging { builder.smudging(self.brush_strength()) } else { builder.carrying(left) },
             paint,

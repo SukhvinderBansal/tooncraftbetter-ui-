@@ -196,6 +196,98 @@ pub(crate) struct Registry {
     pub look: PluginLook,
     /// The values of the app's own features it holds (`app.hold`), by key.
     pub holds: Vec<(String, i64)>,
+    /// The drawn panel it shows instead of a panel of rows (`ui.draw_panel`), if it shows one.
+    pub drawn: Option<DrawnState>,
+    /// The web-view panel it shows instead (`ui.web_panel`), if it shows one.
+    pub web: Option<WebState>,
+}
+
+impl Registry {
+    /// Its panel (of rows, drawn, or a web view) closed: the id it had, if one showed.
+    pub(crate) fn close_panel(&mut self) -> Option<String> {
+        let rows = self.panel.take().map(|p| p.id);
+        let drawn = self.drawn.take().map(|d| d.asked.id);
+        let web = self.web.take().map(|w| w.asked.id);
+        rows.or(drawn).or(web)
+    }
+}
+
+/// The drawn panel a plugin shows (`ui.draw_panel`): what it asked for, the size it shows at (as
+/// the interface laid it out), and its drawing (`craft_plugin_host::draw`).
+#[derive(Debug)]
+pub(crate) struct DrawnState {
+    pub asked: craft_plugin_host::draw::DrawPanel,
+    pub width: f32,
+    pub height: f32,
+    pub drawing: craft_plugin_host::draw::Drawing,
+    /// `draw` messages for it waiting in its queue (the drawing keeps it to one).
+    pub waiting: u32,
+    /// The plugin is on a `draw` message for it now, and whether it drew on it yet.
+    pub on_draw: bool,
+    pub drew: bool,
+}
+
+impl DrawnState {
+    pub(crate) fn new(asked: craft_plugin_host::draw::DrawPanel) -> DrawnState {
+        let (width, height) = (asked.width, asked.height);
+        DrawnState {
+            asked,
+            width,
+            height,
+            drawing: craft_plugin_host::draw::Drawing::default(),
+            waiting: 0,
+            on_draw: false,
+            drew: false,
+        }
+    }
+
+    /// It wants drawing: the `draw` message to send now, if one is to go (else one is out, and
+    /// another follows its answer).
+    pub(crate) fn ask(&mut self) -> Option<Value> {
+        self.drawing.ask().then(|| self.message())
+    }
+
+    /// The `draw` message for it at its size now, counted as waiting.
+    pub(crate) fn message(&mut self) -> Value {
+        self.waiting += 1;
+        craft_plugin_host::draw::draw_message(&self.asked.id, self.width, self.height)
+    }
+}
+
+/// The web-view panel a plugin shows (`ui.web_panel`): what it asked for, and its posts to the page
+/// (`craft_plugin_host::web`): waiting for the page to load, or ready for the interface to hand the
+/// page it has loaded.
+#[derive(Debug)]
+pub(crate) struct WebState {
+    pub asked: craft_plugin_host::web::WebPanel,
+    pub posts: craft_plugin_host::web::Posts,
+    /// Posts for the page loaded, each its data as JSON text, for the interface to take.
+    pub ready: VecDeque<String>,
+}
+
+impl WebState {
+    pub(crate) fn new(asked: craft_plugin_host::web::WebPanel) -> WebState {
+        WebState { asked, posts: Default::default(), ready: Default::default() }
+    }
+
+    /// The plugin posted `data` to its page: ready for the interface once the page has loaded, else
+    /// waiting for it. True if the interface has one to take.
+    pub(crate) fn post(&mut self, data: String) -> bool {
+        let Some(data) = self.posts.post(data) else { return false };
+        if self.ready.len() == craft_plugin_host::web::MOST_WAITING {
+            self.ready.pop_front();
+        }
+        self.ready.push_back(data);
+        true
+    }
+
+    /// The page is loading again: posts the interface hasn't taken wait for it, in order.
+    pub(crate) fn loading(&mut self) {
+        self.posts.loading();
+        for data in std::mem::take(&mut self.ready) {
+            self.posts.post(data);
+        }
+    }
 }
 
 /// A timer a plugin set: when it is due, and how often after (none: once).
@@ -214,6 +306,8 @@ struct Queue {
     /// A message taken from the queue is being handled (set as it is taken, under the same lock,
     /// so a message is never neither waiting nor at work).
     busy: bool,
+    /// The message waiting last is a touch moving on a drawn panel ([`HostShared::post_move`]).
+    moving: bool,
 }
 
 /// What a running plugin and the app share: who it is, what it has put in the app, its queue.
@@ -363,7 +457,59 @@ impl HostShared {
             }
         }
         queue.waiting.push_back((event, text));
+        queue.moving = false;
         self.ready.notify_all();
+    }
+
+    /// A touch moving on a drawn panel (`message`): told in place of such a move still waiting
+    /// last, so a plugin slow to take them is told the latest, never a backlog.
+    pub(crate) fn post_move(&self, message: Value) {
+        if self.stopping() {
+            return;
+        }
+        let text = message.to_string();
+        let mut queue = locked(&self.queue);
+        if queue.moving
+            && let Some(last) = queue.waiting.back_mut()
+        {
+            last.1 = text;
+            return;
+        }
+        // (a queue full drops it: the next move tells where the touch went)
+        if queue.waiting.len() < MOST_WAITING {
+            queue.waiting.push_back((None, text));
+            queue.moving = true;
+            self.ready.notify_all();
+        }
+    }
+
+    /// It is to take message `text` next: on a `draw` message for the drawn panel it shows, kept
+    /// so (`ui.draw` answers only that).
+    pub(crate) fn message_begins(&self, text: &str) {
+        let mut registry = self.registry();
+        let Some(drawn) = registry.drawn.as_mut().filter(|d| d.waiting > 0) else { return };
+        let message: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        let field = |name: &str| message.get(name).and_then(Value::as_str);
+        if field("type") == Some("draw") && field("panel") == Some(drawn.asked.id.as_str()) {
+            drawn.waiting -= 1;
+            drawn.on_draw = true;
+            drawn.drew = false;
+        }
+    }
+
+    /// It is done with the message it was on: a `draw` it didn't draw on answered with nothing
+    /// (the last picture stays), and the next one sent if one was asked meanwhile.
+    pub(crate) fn message_ends(&self) {
+        let next = {
+            let mut registry = self.registry();
+            let Some(drawn) = registry.drawn.as_mut().filter(|d| d.on_draw) else { return };
+            drawn.on_draw = false;
+            let unanswered = !std::mem::take(&mut drawn.drew);
+            (unanswered && drawn.drawing.answered(None)).then(|| drawn.message())
+        };
+        if let Some(next) = next {
+            self.post(next);
+        }
     }
 
     /// `event` happened, with `fields`: told if it subscribed.
@@ -422,6 +568,7 @@ impl HostShared {
             }
             if let Some((_, text)) = queue.waiting.pop_front() {
                 queue.busy = true;
+                queue.moving &= !queue.waiting.is_empty();
                 return Some(Work { text, budget: Budget::MESSAGE });
             }
             let wait = queue.timers.iter().map(|t| t.due.saturating_duration_since(now)).min();
@@ -768,11 +915,17 @@ pub(crate) fn run(shared: Arc<HostShared>, bytes: Vec<u8>, ended: Box<dyn FnOnce
             shared.wake_if_dirty();
             while let Some(work) = shared.next_message() {
                 let at = Instant::now();
+                shared.message_begins(&work.text);
                 let used = guarded(|| running.deliver(&work));
+                shared.message_ends();
                 // (a long one named in the log's slow frames it ran beside)
                 let what = || crate::applog::frame_costs::message_what(&work.text);
                 crate::applog::frame_costs::plugin_call(&shared.id, what, at, at.elapsed());
                 shared.done();
+                // a command it replaced, if this was its `instead`: taken, or going ahead
+                if let Some(plugins) = shared.plugins.upgrade() {
+                    plugins.settle_instead(&shared.id, &work.text, used.is_ok());
+                }
                 let used = used?;
                 shared.handled.fetch_add(1, Ordering::Relaxed);
                 shared.fuel_used.fetch_add(used, Ordering::Relaxed);

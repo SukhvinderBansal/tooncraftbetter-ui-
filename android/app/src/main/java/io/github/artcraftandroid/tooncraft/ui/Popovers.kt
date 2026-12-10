@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -58,7 +59,7 @@ import io.github.artcraftandroid.tooncraft.core.Session
 import io.github.artcraftandroid.tooncraft.core.easingActionLabel
 import io.github.artcraftandroid.tooncraft.core.easingKinds
 import io.github.artcraftandroid.tooncraft.core.easingLooks
-import io.github.artcraftandroid.tooncraft.core.easingValueAt
+import io.github.artcraftandroid.tooncraft.core.easingPreviewAt
 import io.github.artcraftandroid.tooncraft.core.easingModes
 import io.github.artcraftandroid.tooncraft.core.easingPresets
 import io.github.artcraftandroid.tooncraft.core.popoverAbove
@@ -718,16 +719,13 @@ private fun EasingCard(s: Session, vm: CanvasViewModel, view: EasingView, left: 
                 }
             }
         }
-        // the preview: a dot rising through the curve's values, over and over
-        val clock = remember { androidx.compose.animation.core.Animatable(0f) }
+        // the preview: a dot rising through the curve's values, over and over, by the frames' clock (a
+        // Compose animation stands still at its end while the system's animations are off: battery saver)
+        var previewMs by remember { mutableLongStateOf(0L) }
         LaunchedEffect(view.kind, view.curve) {
-            while (true) {
-                clock.snapTo(0f)
-                clock.animateTo(1f, androidx.compose.animation.core.tween(looks.previewMs.toInt(), easing = androidx.compose.animation.core.LinearEasing))
-                kotlinx.coroutines.delay(looks.holdMs.toLong())
-            }
+            eachFrameMillis { previewMs = it }
         }
-        val dotY = top + 34f + sq - easingValueAt(view, clock.value) * sq
+        val dotY = top + 34f + sq - easingPreviewAt(view, previewMs.toULong()) * sq
         val dot = looks.dot
         At(x + 63f + sq + looks.dotX - dot / 2f, dotY - dot / 2f, dot, dot) {
             Canvas(Modifier.fillMaxSize()) { drawCircle(rgb(t.accent2)) }

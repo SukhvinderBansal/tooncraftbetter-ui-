@@ -79,9 +79,7 @@ pub fn show(ui: &mut Ui, session: &Session, anchor: Pos2, screen: Rect) -> Optio
         let sq = Rect::from_min_size(pos2(x + 63.0, r.top() + 34.0), vec2(212.0, 212.0));
         graph(ui, session, &p, sq, &view);
         // the preview: a dot rising through the curve's values, over and over
-        let cycle = (looks.preview_ms + looks.hold_ms).max(1) as f64 / 1000.0;
-        let t = ((ui.input(|i| i.time) % cycle) * 1000.0 / f64::from(looks.preview_ms.max(1))) as f32;
-        let v = tooncraft_core::easing_value_at(&view, t.min(1.0));
+        let v = tooncraft_core::easing_preview_at(&view, (ui.input(|i| i.time) * 1000.0) as u64);
         p.circle_filled(
             pos2(sq.right() + looks.dot_x, sq.bottom() - v * sq.height()),
             looks.dot / 2.0,

@@ -175,7 +175,7 @@ pub use grid_api::{GridLooks, drawing_cell_strip, fit_picture, grid_looks, group
 pub use hierarchy_api::{HierarchySizes, hierarchy_hint, hierarchy_sizes};
 pub use keyframe_api::{
     EasingAction, EasingLooks, EasingSetting, EasingView, easing_action_label, easing_kinds, easing_looks,
-    easing_modes, easing_presets, easing_value_at,
+    easing_modes, easing_presets, easing_preview_at, easing_value_at,
 };
 pub use keys::{KeyCombo, Shortcut};
 pub use library::{

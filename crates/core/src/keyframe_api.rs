@@ -152,6 +152,17 @@ pub fn easing_value_at(view: &EasingView, t: f32) -> f32 {
     a + (b - a) * (f - i as f32)
 }
 
+/// The preview's dot `elapsed_ms` after it started (the frames' own clock, never the system's
+/// animations, which battery saver turns off): the curve's value as it rises through it in
+/// `preview_ms`, then at its top for `hold_ms`, over and over.
+#[uniffi::export]
+pub fn easing_preview_at(view: &EasingView, elapsed_ms: u64) -> f32 {
+    let looks = easing_looks(view);
+    let cycle = u64::from(looks.preview_ms + looks.hold_ms).max(1);
+    let t = (elapsed_ms % cycle) as f32 / looks.preview_ms.max(1) as f32;
+    easing_value_at(view, t.min(1.0))
+}
+
 fn view(e: &Easing, overshoot: bool) -> EasingView {
     let index = |i: Option<usize>| u32::try_from(i.unwrap_or(0)).unwrap_or(0);
     EasingView {
@@ -481,6 +492,27 @@ mod tests {
         assert!((easing_value_at(&linear, 0.25) - 0.25).abs() < 1e-3);
         assert!((easing_value_at(&linear, 1.0) - 1.0).abs() < 1e-4);
         assert_eq!(easing_value_at(&linear, f32::NAN), 0.0);
+    }
+
+    /// The preview's dot rises through the curve in 1.2 s by the frames' clock, rests at its top
+    /// for 0.6 s and starts again: it moves whatever the system's animations are set to (#78).
+    #[test]
+    fn the_preview_dot_rises_by_the_frames_clock_then_rests_and_starts_again() {
+        let linear = view(&Easing::new(EaseKind::Linear), false);
+        let at = |ms: u64| easing_preview_at(&linear, ms);
+        assert_eq!(at(0), 0.0);
+        assert!((at(300) - 0.25).abs() < 1e-3, "{}", at(300));
+        assert!((at(600) - 0.5).abs() < 1e-3, "{}", at(600));
+        assert!((at(1200) - 1.0).abs() < 1e-4);
+        assert!((at(1500) - 1.0).abs() < 1e-4);
+        assert_eq!(at(1800), 0.0);
+        assert!((at(1800 + 600) - 0.5).abs() < 1e-3);
+        assert!((at(100 * 1800 + 900) - 0.75).abs() < 1e-3);
+        // every frame of a 60 Hz run in between: the dot climbs, never jumps to its top
+        let steps: Vec<f32> = (0..=72).map(|f| at(f * 1000 / 60)).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.02), "{steps:?}");
+        let back = view(&Easing::new(EaseKind::Back), false);
+        assert_eq!(easing_preview_at(&back, 700), easing_value_at(&back, 700.0 / 1200.0));
     }
 
     #[test]

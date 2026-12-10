@@ -4476,8 +4476,12 @@ impl Editor {
     /// Lengthens the drawing on the current frame of each selected row by a frame (the later ones
     /// pushed along when the next frame is taken). On an empty frame the drawing before stretches
     /// to it; with none before, a new drawing fills the row from its first frame to it. One undo
-    /// step.
+    /// step. With a sound row among the selected rows, nothing: pieces of sound keep their lengths
+    /// and no drawing goes on a sound row.
     pub fn extend_drawing(&mut self) -> bool {
+        if self.sound_row_chosen() {
+            return false;
+        }
         self.step(Step::DrawingExtended, |e| {
             let (rows, frame) = (e.drawing_rows(), e.frame);
             let mut done = false;
@@ -4503,6 +4507,12 @@ impl Editor {
             }
             done
         })
+    }
+
+    /// Whether a sound row is the selected row or one selected beside it.
+    fn sound_row_chosen(&self) -> bool {
+        let Some(clip) = self.clip() else { return false };
+        clip.layers.iter().enumerate().any(|(k, r)| r.sound && (k == self.layer || self.secondary_rows.contains(&r.id)))
     }
 
     /// Deletes the drawing on the current frame of the selected row; with the magnet on, the

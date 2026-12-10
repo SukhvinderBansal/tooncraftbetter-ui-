@@ -1,4 +1,5 @@
 use super::*;
+use crate::editor::reorder::LayerList;
 use crate::sound::{RecordingStage, SoundSync, meter_colour, meter_lit};
 use tooncraft_engine::audio::{from_i16, to_i16};
 use tooncraft_engine::playback::Loop;
@@ -96,6 +97,40 @@ fn split_audio_clip_cuts_the_piece_and_the_second_part_runs_on() {
     // not on a picture row
     e.select_layer(1);
     assert!(!e.can_split_sound() && !e.split_sound());
+}
+
+/// Row `k`'s drawings (or pieces of sound): first frame and length of each.
+fn spans(e: &Editor, k: usize) -> Vec<(u32, u32)> {
+    e.clip().unwrap().layers[k].drawings.iter().map(|d| (d.start, d.length)).collect()
+}
+
+#[test]
+fn extend_leaves_sound_rows_alone() {
+    let mut e = editor();
+    e.go_to_frame(5);
+    assert!(e.import_sound("Song", &level(44_100, 0.5, 1.0), false));
+    assert_eq!(spans(&e, 0), [(5, 24)]);
+    let steps = e.history.len();
+    // the sound row selected: nothing on an empty frame before its piece (no drawing goes on it),
+    // on the piece or after it
+    for frame in [3, 10, 40] {
+        e.go_to_frame(frame);
+        assert!(!e.extend_drawing(), "frame {frame}");
+        assert_eq!(spans(&e, 0), [(5, 24)], "frame {frame}");
+    }
+    // a picture row selected with the sound row beside it: nothing on either
+    e.select_layer(1);
+    let song = e.clip().unwrap().layers[0].id;
+    e.swipe_entry(LayerList::Rows, song);
+    assert!(e.is_secondary(LayerList::Rows, song));
+    assert!(!e.extend_drawing());
+    assert_eq!((spans(&e, 0), spans(&e, 1)), (vec![(5, 24)], vec![(1, 1)]));
+    assert_eq!(e.history.len(), steps, "no step taken");
+    // the picture row alone (the sound row swiped off again) extends as before
+    e.swipe_entry(LayerList::Rows, song);
+    assert!(!e.is_secondary(LayerList::Rows, song));
+    assert!(e.extend_drawing());
+    assert_eq!(spans(&e, 1), [(1, 40)]);
 }
 
 #[test]

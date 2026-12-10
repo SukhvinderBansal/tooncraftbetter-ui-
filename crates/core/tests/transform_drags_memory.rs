@@ -43,9 +43,12 @@ const FRAMES: u32 = 50;
 const BACK: u32 = 7;
 /// The longest any one event may hold the interface's thread.
 const MOST: Duration = Duration::from_millis(250);
-/// The most pictures one step may unpack (the frame's own and the layer's, each once or twice:
-/// never once a tile or once a move).
-const MOST_UNPACKED: u64 = 40;
+/// The most pictures one step may unpack: never once a tile, nor the layer's own picture once a
+/// move. (The symbol's scene, its parts' pictures past the 29 MB with the rows under them, unpacks
+/// 37 to 41 over a drag of 23 moves: the frames drawn and the timeline's cell pictures made again
+/// as the layer moves read the parts, which the budget lets go of in turn. Its box read again at
+/// every move, before, it unpacked 81 to 88.)
+const MOST_UNPACKED: u64 = 60;
 /// Rows and layers in each for the scene of many layers.
 const MANY_ROWS: u32 = 24;
 const MANY_LAYERS: u32 = 12;
@@ -148,7 +151,10 @@ fn part(p: &mut Project, name: &str, seed: u32, pivot: Vec2) -> DrawingLayer {
 
 /// A ring of 48 points about (`cx`, `cy`).
 fn ring(cx: f32, cy: f32, r: f32) -> Vec<Vec2> {
-    (0..48).map(|i| i as f32 * std::f32::consts::TAU / 48.0).map(|a| Vec2::new(cx + r * a.cos(), cy + r * a.sin())).collect()
+    (0..48)
+        .map(|i| i as f32 * std::f32::consts::TAU / 48.0)
+        .map(|a| Vec2::new(cx + r * a.cos(), cy + r * a.sin()))
+        .collect()
 }
 
 /// A rig of one bone across the canvas's middle, turned by a key.

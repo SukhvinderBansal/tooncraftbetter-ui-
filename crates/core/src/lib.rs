@@ -3878,6 +3878,8 @@ mod frame_tests;
 #[cfg(test)]
 mod layers_timing_tests;
 #[cfg(test)]
+mod long_session_tests;
+#[cfg(test)]
 mod memory_fit_tests;
 #[cfg(test)]
 mod playback_tests;

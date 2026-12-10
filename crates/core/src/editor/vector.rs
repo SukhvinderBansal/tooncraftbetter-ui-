@@ -389,6 +389,10 @@ impl Editor {
 pub const OPEN_AREA: &str = "The area isn't closed";
 
 #[cfg(test)]
+#[path = "vector_ends_tests.rs"]
+mod ends_tests;
+
+#[cfg(test)]
 mod tests {
     use tooncraft_engine::brush::BrushMode;
     use tooncraft_engine::colour::Rgba;

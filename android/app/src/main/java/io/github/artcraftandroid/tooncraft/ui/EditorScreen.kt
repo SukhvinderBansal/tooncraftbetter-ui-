@@ -340,6 +340,8 @@ fun EditorScreen(vm: CanvasViewModel) {
         ToolBannerOverlay(s, vm)
         // the brush's outline while drawing or while a pen hovers
         BrushCursorOverlay(s, vm)
+        // the speaker, fullscreen too (with the bars hidden the sound plays on)
+        SoundSpeaker(s, version)
 
         if (full) {
             At(w - z.fullscreen - z.fullscreenInset, z.fullscreenInset, z.fullscreen, z.fullscreen) {
@@ -738,7 +740,7 @@ fun EditorScreen(vm: CanvasViewModel) {
                 vm.changed()
             }
         }
-        // sound: the speaker, the Add Audio alert, the recording sheet
+        // sound: the Add Audio alert, the recording sheet
         SoundLayer(s, vm, version, w, h, addAudio) { addAudio = false }
         MediaLayer(s, vm, w, h, addMedia) { addMedia = null }
         // Warp mode picked on a layer without a selection or a Warp effect: add one?

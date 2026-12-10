@@ -52,14 +52,12 @@ import io.github.artcraftandroid.tooncraft.core.soundAddMenu
 import io.github.artcraftandroid.tooncraft.core.soundAddTitle
 
 /**
- * Sound on the editor: the speaker running while the scene has sound, the Add Audio alert and its
- * imports, and the Audio Recording sheet with the microphone. What any of it means is the core's.
+ * The speaker on the editor, running while the open scene has sound; resting while the app is out
+ * of sight (told by the activity's lifecycle itself: nothing is composed then). Composed whatever
+ * the editor shows, fullscreen too: taken out with the bars, it went quiet as they hid.
  */
 @Composable
-fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float, addAlert: Boolean, onAlertClosed: () -> Unit) {
-    val context = LocalContext.current
-    // the speaker, while the open scene has sound; resting while the app is out of sight (told by
-    // the activity's lifecycle itself: nothing is composed then)
+fun SoundSpeaker(s: Session, version: Int) {
     val hasSound = remember(version) { s.hasSound() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(hasSound, lifecycle) {
@@ -77,6 +75,15 @@ fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float
             out?.stop()
         }
     }
+}
+
+/**
+ * Sound on the editor's bars: the Add Audio alert and its imports, and the Audio Recording sheet
+ * with the microphone (the speaker is [SoundSpeaker]'s). What any of it means is the core's.
+ */
+@Composable
+fun SoundLayer(s: Session, vm: CanvasViewModel, version: Int, w: Float, h: Float, addAlert: Boolean, onAlertClosed: () -> Unit) {
+    val context = LocalContext.current
     // the sound (or movie) copied where the core reads it, then taken in under the progress sheet
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult

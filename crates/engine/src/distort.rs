@@ -359,7 +359,36 @@ impl Distortion {
 /// down) quads of two triangles each, reaching a pixel past the box so its edge fades as the
 /// picture's does. With `depth`, the quads are laid back to front by the depth at their middles
 /// (the larger behind), each over what is there, so a picture folded over itself shows its front.
+/// What lands past the picture is left out.
 pub fn place_mesh(
+    src: &Raster,
+    bounds: [f32; 4],
+    map: impl Fn(f32, f32) -> Vec2,
+    size: (u32, u32),
+    nearest: bool,
+    cells: (u32, u32),
+    depth: Option<&dyn Fn(f32, f32) -> f32>,
+) -> Raster {
+    place_mesh_within(src, bounds, map, size, nearest, cells, depth, false)
+}
+
+/// As [`place_mesh`], what lands past the picture's canvas kept as far as a picture reaches (see
+/// [`Raster::reach`]): bones may carry a layer's picture past its canvas, where the layer's own
+/// move shows it.
+pub fn place_mesh_reaching(
+    src: &Raster,
+    bounds: [f32; 4],
+    map: impl Fn(f32, f32) -> Vec2,
+    size: (u32, u32),
+    nearest: bool,
+    cells: (u32, u32),
+    depth: Option<&dyn Fn(f32, f32) -> f32>,
+) -> Raster {
+    place_mesh_within(src, bounds, map, size, nearest, cells, depth, true)
+}
+
+/// [`place_mesh`], keeping what lands past the canvas with `past`.
+fn place_mesh_within(
     src: &Raster,
     bounds: [f32; 4],
     map: impl Fn(f32, f32) -> Vec2,
@@ -367,6 +396,7 @@ pub fn place_mesh(
     nearest: bool,
     cells: (u32, u32),
     depth: Option<&dyn Fn(f32, f32) -> f32>,
+    past: bool,
 ) -> Raster {
     let mut out = Raster::new(width, height);
     let [x0, y0, x1, y1] = bounds;
@@ -389,7 +419,7 @@ pub fn place_mesh(
     if !grid.iter().all(|(_, d)| d.is_finite()) {
         return out;
     }
-    // what the mesh covers, cut to the picture
+    // what the mesh covers, cut to the picture (or as far past it as a picture reaches)
     let (mut lo, mut hi) = (Vec2::new(f32::INFINITY, f32::INFINITY), Vec2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
     for (_, d) in &grid {
         lo = Vec2::new(lo.x.min(d.x), lo.y.min(d.y));
@@ -397,7 +427,7 @@ pub fn place_mesh(
     }
     let clamp = |v: f32| v.clamp(-1.0e7, 1.0e7) as i32;
     let reach = IRect::new(clamp(lo.x.floor()), clamp(lo.y.floor()), clamp(hi.x.ceil()), clamp(hi.y.ceil()))
-        .intersect(out.bounds());
+        .intersect(if past { out.reach() } else { out.bounds() });
     if reach.is_empty() {
         return out;
     }
@@ -420,7 +450,11 @@ pub fn place_mesh(
             fill_triangle(src, tri, nearest, reach, &mut buf);
         }
     }
-    out.paste(reach.x0, reach.y0, rw as u32, rh as u32, &buf);
+    if past {
+        out.paste_any(reach.x0, reach.y0, rw as u32, rh as u32, &buf);
+    } else {
+        out.paste(reach.x0, reach.y0, rw as u32, rh as u32, &buf);
+    }
     out
 }
 

@@ -6,7 +6,7 @@
 
 use super::Bones;
 use super::pose::Pose;
-use crate::distort::{Distortion, WARP_SIDE, Warp, place_mesh};
+use crate::distort::{Distortion, WARP_SIDE, Warp, place_mesh_reaching};
 use crate::geom::{IRect, Vec2};
 use crate::raster::Raster;
 
@@ -109,5 +109,7 @@ pub fn bent(src: &Raster, bend: &super::bind::Bend) -> Option<Raster> {
     let bounds = [area.x0 as f32, area.y0 as f32, area.x1 as f32, area.y1 as f32];
     let d = Distortion { warp, ..Distortion::default() };
     let size = (src.width(), src.height());
-    Some(place_mesh(src, bounds, |u, v| d.place(bounds, u, v), size, false, (MESH, MESH), None))
+    // (kept past the canvas as far as a picture reaches, as a vector layer's bent shapes are: the
+    // layer's move may show it there)
+    Some(place_mesh_reaching(src, bounds, |u, v| d.place(bounds, u, v), size, false, (MESH, MESH), None))
 }

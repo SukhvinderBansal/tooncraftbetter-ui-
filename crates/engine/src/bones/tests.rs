@@ -521,6 +521,32 @@ fn a_bone_turned_turns_the_layer_about_its_head() {
     assert_eq!(r.pixel(30, 150)[3], 0);
 }
 
+/// A bone carrying a pixel layer past its canvas keeps what lies there, as a vector layer's bent
+/// shapes are: the layer moved up shows it. (It was cut at the canvas in the layer's own space,
+/// and a layer moved up showed the cut as far above the canvas's edge as it moved.)
+#[test]
+fn a_bone_carrying_the_layer_past_the_canvas_keeps_what_lies_there() {
+    let mut k = Keyframes::default();
+    key(&mut k, ROTATION, 0, 0, FRAC_PI_2);
+    let (mut p, id) = rigged(bar_rig(false), k);
+    // the bar runs down from (20, 100) to (20, 220): its last 20 past the canvas's 200
+    let r = shown(&p, id).unwrap();
+    assert!(r.has_beyond());
+    let past = r.read_rect_any(IRect::new(18, 202, 23, 215));
+    assert!(past.chunks(4).all(|px| px[3] == 255), "kept past the canvas");
+    assert!(r.read_rect_any(IRect::new(40, 202, 60, 215)).iter().all(|v| *v == 0));
+    // the layer moved up 30: its end shows down to 190 on the canvas
+    p.scenes[0].background_visible = false;
+    p.scenes[0].layers[0].drawings[0].layers[0].transform =
+        crate::transform::Transform { position: Vec2::new(0.0, -30.0), ..Default::default() };
+    let bytes = crate::export::render::frame(&p.scenes[0], &p.file, 1, (200, 200), 200, 200, Default::default(), 2048);
+    let at = |x: usize, y: usize| bytes[(y * 200 + x) * 4 + 3];
+    for y in [100, 165, 175, 185] {
+        assert_eq!(at(20, y), 255, "{y}");
+    }
+    assert_eq!(at(20, 195), 0);
+}
+
 #[test]
 fn a_child_turned_bends_the_layer_at_the_joint_through_one_smooth_patch() {
     let mut k = Keyframes::default();

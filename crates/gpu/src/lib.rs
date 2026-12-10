@@ -988,6 +988,15 @@ fn cover_within(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), w
     placed([x0, y0, x1, y1], grid, full)
 }
 
+/// As [`cover_within`] for a picture's first texture: its painted tiles alone (one tile for a
+/// picture with none painted); room to be painted further comes once it is (see
+/// [`Renderer::placement`]).
+fn cover_painted(painted: Option<[i32; 4]>, grid: (u32, u32), full: (u32, u32), within: [i32; 4]) -> Placement {
+    let [x0, y0, x1, y1] = painted.unwrap_or([0, 0, 1, 1]);
+    let (x0, y0) = (x0.max(within[0]), y0.max(within[1]));
+    placed([x0, y0, x1.min(within[2]).max(x0 + 1), y1.min(within[3]).max(y0 + 1)], grid, full)
+}
+
 /// The tiles a sharp picture's texture covers more than it needs each way, as a whole number of
 /// [`STILL_STEP`] tiles: a texture let go of then fits the next ones more often (see
 /// [`Renderer::sharp_spare`]).
@@ -2837,16 +2846,22 @@ impl Renderer {
     }
 
     /// Where the texture of picture `id` (`pixels`) is to lie: where it lies, while that still
-    /// covers what is painted and isn't more than four times what that needs; else round what is
-    /// painted (a sharp picture, which never changes, without room to be painted further).
+    /// covers what is painted and isn't more than four times what that needs with room round it;
+    /// else round what is painted, with room to be painted further when it was painted past the
+    /// texture it had (a picture shown as it is, as a played drawing or a still row, takes no more
+    /// than its painted tiles: room round each of a frame's pictures took the textures past the
+    /// budget of a phone, which then lays them in turns and sends them all again at every frame; a
+    /// sharp picture, which never changes, never takes room).
     fn placement(&self, id: u64, pixels: &Raster) -> Placement {
         let full = (pixels.width(), pixels.height());
         let painted = painted_tiles(pixels);
         // (past the canvas, the last tiles whole: pixels past its edge may lie in them)
         let (cols, rows) = pixels.grid();
         let sized = if pixels.has_beyond() { (cols * TILE, rows * TILE) } else { full };
-        let cover = if sharp::is_texture_id(id) { cover_still } else { cover_within };
-        let need = cover(painted, pixels.grid(), sized, reach_tiles(pixels));
+        let within = reach_tiles(pixels);
+        let still = sharp::is_texture_id(id);
+        let roomy = if still { cover_still } else { cover_within };
+        let need = roomy(painted, pixels.grid(), sized, within);
         match self.layers.get(&id) {
             Some(t)
                 if t.full == full
@@ -2855,7 +2870,10 @@ impl Renderer {
             {
                 t.placement
             }
-            _ => need,
+            // (painted past its texture, or much less than it holds: being painted)
+            Some(t) if t.full == full => need,
+            _ if still => need,
+            _ => cover_painted(painted, pixels.grid(), sized, within),
         }
     }
 

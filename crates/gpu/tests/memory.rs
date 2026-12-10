@@ -435,8 +435,8 @@ fn a_layer_texture_covers_its_painted_tiles() {
     let mut r = Renderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
     let layers = [ink];
     let drawn = draw(&gpu, &mut r, side, &layers, 1);
-    // 3 × 2 tiles painted from (6, 3), with the margin (4, and a quarter of 3: none) 11 × 9 tiles
-    assert_eq!(drawn.bytes.layers, u64::from(11 * TILE) * u64::from(9 * TILE) * 4);
+    // 3 × 2 tiles painted from (6, 3): those alone (a picture shown as it is takes no room round it)
+    assert_eq!(drawn.bytes.layers, u64::from(3 * TILE) * u64::from(2 * TILE) * 4);
     let px = |d: &Drawn, x: u32, y: u32| {
         let i = ((y * side + x) * 4) as usize;
         <[u8; 4]>::try_from(&d.canvas[i..i + 4]).unwrap()
@@ -446,7 +446,8 @@ fn a_layer_texture_covers_its_painted_tiles() {
     assert_ne!(px(&drawn, 6 * TILE + 3, 3 * TILE + 3), [255, 255, 255, 255]);
     assert_eq!(px(&drawn, 6 * TILE - 1, 3 * TILE + 3), [255, 255, 255, 255]);
     assert_eq!(px(&drawn, 100, 1500), [255, 255, 255, 255]);
-    // painted further off: a new texture round both
+    // painted further off: a new texture round both, with room to be painted further (the margin:
+    // 4, and a quarter of the 15 painted across)
     let [mut ink] = layers;
     ink.set_tile(20, 12, Some(Arc::clone(&red)));
     let layers = [ink];

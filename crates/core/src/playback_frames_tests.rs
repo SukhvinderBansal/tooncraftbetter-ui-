@@ -312,3 +312,67 @@ fn print_played(played: &[Played]) {
         mean(&|p| phone_ms(&p.work))
     );
 }
+
+/// The bytes of the pictures frame `frame` of the tester's scene shows that the frame before it
+/// (round the loop) didn't: their painted tiles, the storyboard's new picture among them.
+fn new_bytes(p: &Project, frame: u32) -> u64 {
+    let before = if frame <= 1 { FRAMES } else { frame - 1 };
+    let tile = u64::from(tooncraft_engine::raster::TILE);
+    let tiles = |w: u32, h: u32| u64::from(w).div_ceil(tile) * u64::from(h).div_ceil(tile) * tile * tile * 4;
+    let mut sum = 0;
+    for row in p.scenes.first().map(|s| s.layers.as_slice()).unwrap_or_default() {
+        if row.video.is_some() {
+            sum += tiles(CANVAS.0, CANVAS.1);
+            continue;
+        }
+        let at = |f: u32| row.drawings.iter().position(|d| d.covers(f));
+        if at(frame) == at(before) {
+            continue;
+        }
+        for l in at(frame).and_then(|i| row.drawings.get(i)).map(|d| d.layers.as_slice()).unwrap_or_default() {
+            let b = l.pixels.content_tile_bounds();
+            sum += tiles(b.width(), b.height());
+        }
+    }
+    sum
+}
+
+/// The tester's scene played on the phone's budgets (as the session makes them): once a round has
+/// gone by, each played frame sends only the pictures new to it (the storyboard's and the drawings
+/// starting there), lays none of the still rows again, and its work takes the phone's GPU (as
+/// [`phone_ms`] models it) less than the time a frame has at 24 fps.
+#[test]
+fn a_played_frame_sends_and_lays_only_what_changes() {
+    let Some(gpu) = Gpu::headless().ok() else { return };
+    let played = play_on(&gpu, 2, None);
+    let scene = testers_scene();
+    let mut failed = Vec::new();
+    for p in played.get(FRAMES as usize..).unwrap_or_default() {
+        let w = p.work;
+        let new = new_bytes(&scene, p.frame);
+        let said = format!(
+            "frame {}: sent {:.1} MB ({:.1} MB of new pictures), laid {:.1} Mpx, {} passes, moved {:.1} MB, {} turns;              phone {:.1} ms",
+            p.frame,
+            w.sent as f64 / MB as f64,
+            new as f64 / MB as f64,
+            w.laid as f64 / 1e6,
+            w.passes,
+            w.moved as f64 / MB as f64,
+            p.turns,
+            phone_ms(&w)
+        );
+        println!("{said}");
+        if w.sent > new + new / 10 || w.laid > 8_000_000 || phone_ms(&w) > 1000.0 / 24.0 {
+            failed.push(said);
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "frames over the bounds:
+{}",
+        failed.join(
+            "
+"
+        )
+    );
+}

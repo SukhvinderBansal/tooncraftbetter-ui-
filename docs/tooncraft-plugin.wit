@@ -219,6 +219,29 @@ interface layers {
     delete: func(id: id) -> result<_, error>;
     duplicate: func(id: id) -> result<id, error>;
     set: func(id: id, name: option<string>, visible: option<bool>, locked: option<bool>, opacity: option<f32>, alpha-lock: option<bool>) -> result<_, error>;
+    /// A row's or drawing layer's own keys (`layer`: either's id) as the project file keeps them:
+    /// `keys`, `start` (the frame they count from), `length` (its drawing's; null for a row),
+    /// `kind`, `plain` (the values they override: `x`, `y`, `rot`, `sX`, `sY`, `op`, and a symbol
+    /// layer's `ti`), and with a frame (from 1) `values`: those values there.
+    keys: func(layer: id, frame: option<s64>) -> result<string, error>;
+    /// Its own keys replaced by `keys` (as `keys` gives them).
+    set-keys: func(layer: id, keys: string) -> result<bool, error>;
+    /// Its own channel keyed at `frame` (as its keys count them), or taken out with no value: a
+    /// number; a whole number for `ti`; `[x, y]` for `pos`; for a path point `cp,s,p` `[x, y]` or
+    /// `[x, y, ix, iy, ox, oy]`.
+    key: func(layer: id, channel: string, frame: s64, value: option<string>) -> result<bool, error>;
+}
+
+/// The points of a vector or path layer, in the layer's own space: `kind`, `start`, `subpaths` in
+/// order across its shapes, each `shape`, `closed` and `points`, each point
+/// `[x, y, ix, iy, ox, oy]` (its handles from it, 0 for none).
+interface vector {
+    use types.{error, id};
+
+    /// With a frame (from 1), a path layer's points where its keys put them there.
+    points: func(layer: id, frame: option<s64>) -> result<string, error>;
+    /// The points' plain places, the same number of subpaths and points as it has.
+    set: func(layer: id, subpaths: string) -> result<bool, error>;
 }
 
 /// Pixels of a pixel layer, premultiplied RGBA8, rows from the top: core functions, no JSON.
@@ -514,6 +537,7 @@ world plugin {
     import rows;
     import drawings;
     import layers;
+    import vector;
     import effects;
     import bones;
     import pixels;

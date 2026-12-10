@@ -4,10 +4,26 @@
 
 use tooncraft_engine::effects::Effect;
 use tooncraft_engine::geom::IRect;
+use tooncraft_engine::keyframes::Keyframes;
 use tooncraft_engine::project::{AnimationLayer, DrawingLayer, Id};
 use tooncraft_engine::selection::{Selection, Shape};
+use tooncraft_engine::transform::Transform;
 
 use super::{Editor, Step};
+
+/// A row's or drawing layer's own keys as a plugin reads them (see [`Editor::plugin_keys`]).
+pub(crate) struct PluginKeys<'a> {
+    /// Its keys, at frames counted from 0 at `start` (its drawing's first frame; a row's, 1).
+    pub keys: &'a Keyframes,
+    pub start: u32,
+    /// How many frames its drawing lasts (none for a row: the whole clip).
+    pub length: Option<u32>,
+    /// Its plain transform and opacity, which its keys override.
+    pub transform: Transform,
+    pub opacity: f32,
+    /// The drawing layer itself (none for a row).
+    pub layer: Option<&'a DrawingLayer>,
+}
 
 impl Editor {
     /// A plugin's message makes its first change: what it does until [`Editor::end_plugin_step`]
@@ -70,6 +86,47 @@ impl Editor {
             return self.plugin_edit_layer(id, |l| f(&mut l.effects));
         }
         self.plugin_edit_row(id, |r| f(&mut r.effects))
+    }
+
+    /// The own keys of row or drawing layer `id` of the open clip, with what they count from and
+    /// the plain values they override.
+    pub(crate) fn plugin_keys(&self, id: Id) -> Option<PluginKeys<'_>> {
+        if let Some((r, d, l)) = self.find_drawing_layer(id) {
+            let drawing = self.clip()?.layers.get(r)?.drawings.get(d)?;
+            let layer = drawing.layers.get(l)?;
+            return Some(PluginKeys {
+                keys: &layer.keyframes,
+                start: drawing.start,
+                length: Some(drawing.length),
+                transform: layer.transform,
+                opacity: layer.opacity,
+                layer: Some(layer),
+            });
+        }
+        let row = self.clip()?.layers.get(self.row_index(id)?)?;
+        Some(PluginKeys {
+            keys: &row.keyframes,
+            start: 1,
+            length: None,
+            transform: row.transform,
+            opacity: row.opacity,
+            layer: None,
+        })
+    }
+
+    /// Changes the own keys of row or drawing layer `id` by `f`, as a step (a path or text layer
+    /// drawn again): whether it changed.
+    pub(crate) fn plugin_edit_keys(&mut self, id: Id, f: impl FnOnce(&mut Keyframes) -> bool) -> bool {
+        if self.find_drawing_layer(id).is_some() {
+            return self.plugin_edit_layer(id, |l| {
+                let changed = f(&mut l.keyframes);
+                if changed && (l.is_path() || l.is_text()) {
+                    l.redraw();
+                }
+                changed
+            });
+        }
+        self.plugin_edit_row(id, |r| f(&mut r.keyframes))
     }
 
     /// Plugin `plugin`'s keys kept in the project.

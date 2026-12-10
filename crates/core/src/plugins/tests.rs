@@ -1582,3 +1582,142 @@ fn a_plugin_listening_for_layer_changes_is_told_when_keys_or_effects_change() {
     plugins.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The current drawing layer of a new drawing made a path layer holding one open run of three
+/// points: its id.
+pub(crate) fn path_layer(session: &Session, state: &mut host::HostState) -> u64 {
+    use tooncraft_engine::vector::VectorShape;
+    use tooncraft_engine::vector::path::{PathPoint, Subpath};
+    use tooncraft_engine::vector::path_layer::PathArt;
+    session.add_drawing();
+    let layers = api::call(state, "layers.list", Value::Null).unwrap();
+    let layer = layers.as_array().unwrap().iter().find(|l| l["current"] == true).unwrap()["id"].as_u64().unwrap();
+    let points = [(10.0, 10.0), (30.0, 10.0), (50.0, 10.0)].map(|(x, y)| PathPoint::corner(x, y)).to_vec();
+    let shape = VectorShape { subpaths: vec![Subpath { points, closed: false }], ..VectorShape::default() };
+    assert!(session.shared.state.lock().editor.plugin_edit_layer(layer, |l| {
+        l.path = Some(PathArt { shape, ..PathArt::default() });
+        l.redraw();
+        true
+    }));
+    layer
+}
+
+#[test]
+fn a_plugin_reads_sets_and_keys_a_layers_own_keys_and_a_path_or_vector_layers_points() {
+    use tooncraft_engine::geom::Vec2;
+    use tooncraft_engine::vector::path::Subpath;
+    use tooncraft_engine::vector::{VectorArt, VectorShape};
+    let (plugins, session, dir) = running("layerkeys", "jane.keys", &module(START_AND_MESSAGE));
+    let host = plugins.host("jane.keys").unwrap();
+    let mut state = host::HostState::bare(Arc::clone(&host));
+    let layer = path_layer(&session, &mut state);
+    let steps = || session.shared.state.lock().editor.undo_steps();
+    // its own keys: none yet, its plain values, what they count from
+    let k = api::call(&mut state, "layers.keys", json!({ "layer": layer })).unwrap();
+    assert_eq!((k["keys"].clone(), k["kind"].clone()), (json!([]), json!("path")), "{k}");
+    assert_eq!((k["plain"]["sX"].as_f64(), k["plain"]["op"].as_f64()), (Some(1.0), Some(1.0)), "{k}");
+    assert!(k["plain"].get("ti").is_none(), "only a symbol layer has a Time: {k}");
+    let start = k["start"].as_i64().unwrap();
+    assert!(k["length"].as_u64().unwrap() >= 1);
+    // keyed one message at a time, each its own step
+    let before = steps();
+    let key = |state: &mut host::HostState, channel: &str, frame: i64, value: Value| {
+        let done = api::call(
+            state,
+            "layers.key",
+            json!({ "layer": layer, "channel": channel, "frame": frame, "value": value }),
+        );
+        state.end_step();
+        done
+    };
+    assert_eq!(key(&mut state, "pos", 0, json!([5.0, 6.0])).unwrap()["done"], true);
+    assert_eq!(key(&mut state, "rot", 4, json!(0.5)).unwrap()["done"], true);
+    assert_eq!(key(&mut state, "op", 4, json!(0.25)).unwrap()["done"], true);
+    assert_eq!(key(&mut state, "cp,0,1", 4, json!([30.0, 30.0, -5.0, 0.0, 5.0, 0.0])).unwrap()["done"], true);
+    assert_eq!(steps(), before + 4);
+    // a colour isn't keyed here, a point needs two or six numbers
+    assert_eq!(key(&mut state, "fc", 0, json!(1.0)).unwrap_err().code, "bad_arguments");
+    assert_eq!(key(&mut state, "pos", 0, json!(3.0)).unwrap_err().code, "bad_arguments");
+    assert_eq!(steps(), before + 4);
+    // the values they give at a frame (from 1): a lone key holds either side of it
+    let at = |state: &mut host::HostState, frame: i64| {
+        api::call(state, "layers.keys", json!({ "layer": layer, "frame": start + frame })).unwrap()["values"].clone()
+    };
+    let v = at(&mut state, 2);
+    assert!((v["rot"].as_f64().unwrap() - 0.5).abs() < 1e-5, "{v}");
+    assert_eq!((v["x"].as_f64(), v["y"].as_f64()), (Some(5.0), Some(6.0)), "{v}");
+    assert!((at(&mut state, 4)["op"].as_f64().unwrap() - 0.25).abs() < 1e-5);
+    // the path's points: plain, and where its keys put them
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer })).unwrap();
+    assert_eq!(p["subpaths"][0]["points"][1], json!([30.0, 10.0, 0.0, 0.0, 0.0, 0.0]), "{p}");
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer, "frame": start + 4 })).unwrap();
+    assert_eq!(p["subpaths"][0]["points"][1], json!([30.0, 30.0, -5.0, 0.0, 5.0, 0.0]), "{p}");
+    assert_eq!(p["kind"], "path");
+    // taken out again
+    let gone = api::call(&mut state, "layers.key", json!({ "layer": layer, "channel": "cp,0,1", "frame": 4 }));
+    state.end_step();
+    assert_eq!(gone.unwrap()["done"], true);
+    // its keys back as they were read change nothing; a list in their place replaces them
+    let keys = api::call(&mut state, "layers.keys", json!({ "layer": layer })).unwrap()["keys"].clone();
+    let set = |state: &mut host::HostState, keys: &Value| {
+        let done = api::call(state, "layers.set_keys", json!({ "layer": layer, "keys": keys })).unwrap();
+        state.end_step();
+        done["done"].clone()
+    };
+    assert_eq!(set(&mut state, &keys), false);
+    assert_eq!(set(&mut state, &json!(["op", { "f": [0], "e": [{ "tp": 0 }], "t": 0, "v": [0.5] }])), true);
+    assert!((at(&mut state, 9)["op"].as_f64().unwrap() - 0.5).abs() < 1e-5);
+    assert!(at(&mut state, 4)["rot"].as_f64().unwrap().abs() < 1e-6, "the rest went");
+    // the path's plain points set: as many as it has, else refused
+    let three = json!([[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0, 0.0, 0.0, 1.0, 0.0]]]);
+    let r = api::call(&mut state, "vector.set", json!({ "layer": layer, "subpaths": [[[0.0, 0.0]]] }));
+    assert_eq!(r.unwrap_err().code, "bad_arguments");
+    assert_eq!(
+        api::call(&mut state, "vector.set", json!({ "layer": layer, "subpaths": three })).unwrap()["done"],
+        true
+    );
+    state.end_step();
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer })).unwrap();
+    assert_eq!(p["subpaths"][0]["points"][2], json!([2.0, 2.0, 0.0, 0.0, 1.0, 0.0]), "{p}");
+    // undone a message at a time
+    assert!(session.undo());
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer })).unwrap();
+    assert_eq!(p["subpaths"][0]["points"][2], json!([50.0, 10.0, 0.0, 0.0, 0.0, 0.0]), "{p}");
+    // a vector layer's shapes, in order across them
+    assert!(session.shared.state.lock().editor.plugin_edit_layer(layer, |l| {
+        l.path = None;
+        let shape = |x: f32| VectorShape {
+            subpaths: vec![Subpath::polygon(&[Vec2::new(x, 0.0), Vec2::new(x + 4.0, 0.0), Vec2::new(x, 4.0)])],
+            ..VectorShape::default()
+        };
+        l.vector = Some(VectorArt { shapes: vec![shape(0.0), shape(10.0)] });
+        l.redraw();
+        true
+    }));
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer })).unwrap();
+    assert_eq!(p["kind"], "vector");
+    assert_eq!((p["subpaths"][1]["shape"].clone(), p["subpaths"][1]["closed"].clone()), (json!(1), json!(true)));
+    assert_eq!(p["subpaths"][1]["points"][0], json!([10.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+    let mut moved: Vec<Value> = p["subpaths"].as_array().unwrap().iter().map(|s| s["points"].clone()).collect();
+    moved[1][0] = json!([12.0, 1.0]);
+    assert_eq!(
+        api::call(&mut state, "vector.set", json!({ "layer": layer, "subpaths": moved })).unwrap()["done"],
+        true
+    );
+    state.end_step();
+    let p = api::call(&mut state, "vector.points", json!({ "layer": layer })).unwrap();
+    assert_eq!(p["subpaths"][1]["points"][0], json!([12.0, 1.0, 0.0, 0.0, 0.0, 0.0]));
+    // a row's own keys: a row has no points
+    let row = api::call(&mut state, "layers.list", Value::Null).unwrap()[0]["row"].as_u64().unwrap();
+    let k = api::call(&mut state, "layers.keys", json!({ "layer": row, "frame": 1 })).unwrap();
+    assert_eq!((k["kind"].clone(), k["start"].clone(), k["length"].clone()), (json!("row"), json!(1), Value::Null));
+    let done = api::call(&mut state, "layers.key", json!({ "layer": row, "channel": "x", "frame": 0, "value": 3.0 }));
+    state.end_step();
+    assert_eq!(done.unwrap()["done"], true);
+    let k = api::call(&mut state, "layers.keys", json!({ "layer": row, "frame": 1 })).unwrap();
+    assert_eq!(k["values"]["x"].as_f64(), Some(3.0), "{k}");
+    assert_eq!(api::call(&mut state, "vector.points", json!({ "layer": row })).unwrap_err().code, "bad_arguments");
+    assert_eq!(api::call(&mut state, "layers.keys", json!({ "layer": 999_999 })).unwrap_err().code, "not_found");
+    plugins.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}

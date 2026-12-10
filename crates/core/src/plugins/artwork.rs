@@ -21,6 +21,7 @@ use super::engines::{BRUSH_KEY, Binding};
 use super::host::HostShared;
 use crate::keys::KeyCombo;
 
+mod layer_keys;
 mod rig;
 
 /// The longest a plugin's change waits for a stroke being drawn to end, before it goes ahead.
@@ -65,6 +66,11 @@ pub(crate) const METHODS: &[&str] = &[
     "document.set_data",
     "document.data_keys",
     "document.join_step",
+    "layers.keys",
+    "layers.set_keys",
+    "layers.key",
+    "vector.points",
+    "vector.set",
 ];
 
 /// ToonCraft's side: the session plugins work on.
@@ -237,6 +243,11 @@ impl ArtworkAccess for ToonApp {
             "bones.list" => rig::bones_list(state, args),
             "document.data" | "document.data_keys" => rig::data(state, method, args),
             "document.set_data" => rig::set_data(state, args),
+            "layers.keys" => layer_keys::keys_list(state, args),
+            "layers.set_keys" => layer_keys::set_keys(state, args),
+            "layers.key" => layer_keys::key(state, args),
+            "vector.points" => layer_keys::points(state, args),
+            "vector.set" => layer_keys::set_points(state, args),
             "document.join_step" => {
                 let joins = state.change(|st| st.editor.join_plugin_step()).ok_or_else(ApiError::no_document)?;
                 Ok(json!({ "joins": joins }))

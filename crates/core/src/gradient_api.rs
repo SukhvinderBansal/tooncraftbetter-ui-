@@ -61,6 +61,15 @@ impl Session {
         self.edit(|e| e.gradient_gizmo())
     }
 
+    /// Where a press is the canvas gizmo's (interface units): a popover over the canvas lets
+    /// presses there through to it rather than closing on them.
+    pub fn gradient_press_zones(&self) -> Vec<GradientZone> {
+        self.with(|st| st.editor.gradient_press_zones())
+            .into_iter()
+            .map(|(at, half)| GradientZone { x: at.x, y: at.y, half })
+            .collect()
+    }
+
     /// A press goes down at (`x`, `y`) (interface units): true when the gizmo takes it.
     pub fn gradient_press(&self, x: f32, y: f32) -> bool {
         self.edit(|e| e.gradient_press(Vec2::new(x, y)))
@@ -92,4 +101,12 @@ impl Session {
     pub fn well_gradient(&self, front: bool) -> Vec<GradientStopView> {
         self.edit(|e| e.well_gradient(front))
     }
+}
+
+/// A square where a press is the gradient gizmo's: its centre and half its side (interface units).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct GradientZone {
+    pub x: f32,
+    pub y: f32,
+    pub half: f32,
 }

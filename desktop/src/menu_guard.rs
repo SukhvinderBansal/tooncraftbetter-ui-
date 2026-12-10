@@ -90,6 +90,13 @@ pub fn over_card_beside(ui: &Ui, own: Rect) -> bool {
         .unwrap_or(false)
 }
 
+/// Places outside an open popover's card that are its own all the same (the canvas gizmo it
+/// edits): a press there in the next frame isn't taken, so the popover sees it.
+pub fn own(ui: &Ui, places: impl IntoIterator<Item = Rect>) {
+    let places: Vec<Rect> = places.into_iter().collect();
+    let _ = ui.ctx().with_plugin::<MenuGuard, _>(|g| g.cards.extend(places));
+}
+
 /// The card `card` of a menu or popover open this frame: true when a press landed beside it
 /// this frame (the menu then closes). A press beside every open card was taken by the guard and
 /// reaches nothing else; one on another open card (a menu over a popover) still closes this one.

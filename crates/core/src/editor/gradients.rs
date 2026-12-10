@@ -449,6 +449,24 @@ impl Editor {
         Some(GradientGizmo { x0: first.x, y0: first.y, x1: last.x, y1: last.y, handles })
     }
 
+    /// Where a press is the gizmo's, as squares (centre, half their side; interface units): each
+    /// handle's box with the room round it, and squares along the line within its reach. A popover
+    /// lying over the canvas lets presses there through to the gizmo instead of closing on them.
+    pub fn gradient_press_zones(&self) -> Vec<(Vec2, f32)> {
+        let Some(gizmo) = self.gradient_gizmo() else { return Vec::new() };
+        let reach = (GIZMO_HANDLE / 2.0 + GIZMO_PADDING) * self.touch_growth();
+        let mut zones: Vec<(Vec2, f32)> = gizmo.handles.iter().map(|h| (Vec2::new(h.x, h.y), reach)).collect();
+        if gizmo.handles.len() >= 2 {
+            // (squares a line's reach apart, each reaching 0.7 of it either side: within the
+            // line's reach throughout, a little short of it at the squares' corners' gaps)
+            let line = GIZMO_HANDLE + GIZMO_PADDING;
+            let (a, b) = (Vec2::new(gizmo.x0, gizmo.y0), Vec2::new(gizmo.x1, gizmo.y1));
+            let pieces = ((b - a).length() / line).ceil().clamp(1.0, 1000.0) as usize;
+            zones.extend((0..=pieces).map(|k| (a + (b - a) * (k as f32 / pieces as f32), line * 0.7)));
+        }
+        zones
+    }
+
     /// A press goes down at `at` (interface units): true when the gizmo takes it (a handle, the
     /// nearest within its box and the room round it, or the line).
     pub fn gradient_press(&mut self, at: Vec2) -> bool {

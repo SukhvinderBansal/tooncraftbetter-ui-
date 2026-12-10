@@ -730,6 +730,37 @@ fn the_colour_popover_turns_a_path_layer_to_a_gradient_and_its_slider_puts_stops
     assert!(session.gradient_gizmo().is_none());
 }
 
+/// The gradient's handles drag on the canvas while the colour popover is open at its own size: a
+/// press on one was taken as a press beside the card, which closed the popover (cospaws, discord).
+#[test]
+fn the_gradient_handles_drag_while_the_colour_popover_is_open() {
+    use tooncraft_core::editor::gradients::ColourKind;
+    let ctx = context();
+    let session = Session::new();
+    let mut state = UiState::default();
+    // the view laid out first, so that the hexagon lies in the middle of it
+    frames(&ctx, (1440.0, 900.0), 3, |ui| ui::editor(ui, &session, &mut state));
+    session.add_shape(tooncraft_core::ShapePreset::Hexagon);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    state.popover = Some(ui::Popover::Colour);
+    state.popover_anchor = egui::pos2(1415.0, 75.0);
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    feed(&ctx, click_at(egui::pos2(1301.0, 89.5)), |ui| ui::editor(ui, &session, &mut state));
+    assert_eq!(session.colour_fill().map(|f| f.kind), Some(ColourKind::Linear));
+    frames(&ctx, (1440.0, 900.0), 2, |ui| ui::editor(ui, &session, &mut state));
+    for end in [true, false] {
+        let g = session.gradient_gizmo().expect("the gizmo shows");
+        let from = if end { egui::pos2(g.x1, g.y1) } else { egui::pos2(g.x0, g.y0) };
+        assert!(from.x < 966.0 && from.x > 0.0 && from.y > 0.0, "the handle lies beside the card: {from:?}");
+        let to = from + egui::vec2(-60.0, 40.0);
+        feed(&ctx, drag_events(from, to), |ui| ui::editor(ui, &session, &mut state));
+        assert_eq!(state.popover, Some(ui::Popover::Colour), "the popover stayed open");
+        let g = session.gradient_gizmo().expect("the gizmo still shows");
+        let now = if end { egui::pos2(g.x1, g.y1) } else { egui::pos2(g.x0, g.y0) };
+        assert!((now - to).length() < 2.0, "the handle followed the drag to {to:?}: {now:?}");
+    }
+}
+
 #[test]
 fn with_the_path_tool_on_a_path_layer_the_colour_button_offers_its_gradients() {
     use tooncraft_core::editor::gradients::ColourKind;

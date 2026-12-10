@@ -364,6 +364,15 @@ pub fn gizmo(ui: &mut Ui, session: &Session, st: &mut GradientUi, card: Rect) ->
         st.gizmo_held = false;
         return false;
     };
+    // the gizmo's handles and line are the popover's own: a press there reaches it in the next
+    // frame, not taken as a press beside the card (which closed the popover instead)
+    if !session.colour_panel_floating() && st.menu.is_none() {
+        let zones = session.gradient_press_zones();
+        crate::menu_guard::own(
+            ui,
+            zones.iter().map(|z| Rect::from_center_size(pos2(z.x, z.y), vec2(2.0 * z.half, 2.0 * z.half))),
+        );
+    }
     let l = gradient_looks();
     let layer = egui::LayerId::new(egui::Order::Middle, ui.scope_id().with("gradient gizmo"));
     let p = ui.ctx().layer_painter(layer);

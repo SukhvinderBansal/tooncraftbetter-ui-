@@ -741,11 +741,43 @@ them.
 | `interface-look` | An accent colour of your own, and the area round the canvas. | settings, the look |
 | `keyboard-shortcuts` | Ready-made keys for rows, layers and turning the view, and a panel to bind any free key to any command. | keys, commands, panels, settings, storage |
 | `colour-tools` | Colour harmonies of the colour you paint with and the colours used last; Invert Colours, Desaturate and Posterize. | menu items, panels, filters, events, pixels, storage |
-| `smart-bones` | Bones that bend meshes as they turn: poses of the Mesh effects' points kept at a bone's angles (each with its own ease), blended between as the bone turns and written into the meshes' keys across the frames the rig is keyed over, as part of the same undo step. Each bone's turn is read after its keys, limits and IK; several such bones moving the same points add up (in the order they were made smart); the sum moves where the points rest, before the bones bend the layer, so the bones carry the pose. Kept in the project. | menu items, panels, events, effects, bones, project data |
+| `smart-bones` | Bones that drive poses as they turn (see below). Kept in the project. | menu items, panels, events, effects, bones, layer keys, vector points, project data |
 | `stamp-brushes` | Comes with a collection of stamp brushes (star, heart, triangle, dot, diamond), drawn by its own code and added to the brush library as it first starts. | brushes it comes with, events, card rows, storage |
 | `krita-brushes` | Krita's presets and bundles drawn as Krita draws them, edited in a Krita brush studio of its own. A universal plugin (one file for every Craft app), taken in as it is (`python tools/pack_plugin.py --take`, its SHA-256 in `krita-brushes.made`). | brush engines, card rows, panels |
 | `brush-engine` | Brushes from `.brush`, `.brushset` and `.brushlibrary` files drawn by the brush engine they were made for, compiled to WebAssembly: their shapes, grains, spacing, jitter, tapers, pen dynamics, colour dynamics and dual brushes. Universal, taken in as it is (`brush-engine.made`). | brush engines |
 | `storage-folder` | Keeps the projects in a folder you pick (one a sync app keeps the same on your other devices, say), puts exported videos there too, and brings in what changed there as the projects screen opens: each a switch on its card. Universal, taken in as it is (`storage-folder.made`). | folders, projects, events, timers |
+
+### Smart Bones
+
+Pick a bone on its panel (the editor's menu › Smart Bones), turn it, change what it should drive,
+then **Add Pose**. A pose keeps what changed, as moves from where things rest:
+
+- the points of the Mesh effects of the rig's layer, its row and the layers of its drawing. Painted
+  and vector layers bend through a mesh;
+- the points of the path layers there, with their handles: moved directly, by their own keys;
+- for each layer or row the bone drives (**Drive the Selected Layer** or **Row**, with the rig's bone
+  picked first): its position, rotation, scale and opacity, and for a symbol layer the frame of its
+  clip it shows. A mouth symbol with one frame per mouth shape switches shapes as the bone turns.
+  The frame shown switches once the bone reaches the pose; it never blends.
+
+Each pose has its own ease. Between two poses the moves blend by how far the bone has turned from
+one to the other. Past the last pose that pose holds, and turned the other way each side has its
+own poses. Several smart bones moving the same thing add up. Of several setting a symbol's frame,
+the last one made smart wins.
+
+A bone made a **Dial** bends nothing itself (its strength is set to 0) and only drives its poses: a
+control to turn. Made a bone again, its strength comes back.
+
+The poses are written into keys (baked), not worked out as each frame is drawn: a plugin's code
+can't run inside the drawing of every frame, which happens on several threads, during export too.
+So they're written again whenever anything they're written from changes:
+- the rig's keys, limits or IK, and the poses;
+- where things rest: a mesh's or path's resting points, a driven layer's own values;
+- where its drawing starts.
+
+The rewrite is part of the same undo step. Playing back costs nothing more than playing keys. They're
+written across the frames the rig is keyed over (a drawing layer's within its drawing), and the keys
+they wrote last time are taken out first.
 
 ## Add only
 

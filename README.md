@@ -190,7 +190,7 @@ things move fast, and some corners are still rough. Tell us what you find (see
 | Export: MP4 and MOV (MOV keeping transparency), GIF, PNG, JPEG, TIFF, BMP and TGA pictures and sequences, PSD (a frame, a sequence, a frame animation), the project file | ✅ |
 | Projects: folders, sorting and search, imports, autosave every 30 seconds and backup reminders | ✅ |
 | Settings: dark and light themes, a left-handed layout, the interface size, keyboard shortcuts, the pressure curve, the pen's side button | ✅ |
-| Plugins: `.tooncraft-plugin` files you import in Settings › Plugins, each off until you turn it on; commands, menu rows, panels, settings, filters, brushes, keys and the interface's colours. Some come with the app (an accent colour, keyboard shortcuts, colour tools, stamp brushes, smart bones that bend meshes as they turn, and more). How to write one: [docs/plugins.md](docs/plugins.md) | ✅ |
+| Plugins: `.tooncraft-plugin` files you import in Settings › Plugins, each off until you turn it on; commands, menu rows, panels, settings, filters, brushes, keys and the interface's colours. Some come with the app (an accent colour, keyboard shortcuts, colour tools, stamp brushes, smart bones that drive meshes, paths, layers and mouth shapes as they turn, and more). How to write one: [docs/plugins.md](docs/plugins.md) | ✅ |
 | Brush engines in plugins: other apps' brush files drawn by a plugin as that app draws them | 🚧 |
 | Desktop: Windows, Linux and macOS, the same interface with a mouse, a pen tablet and keyboard shortcuts; an installer, an AppImage, a .deb and a .dmg | 🚧 beta |
 

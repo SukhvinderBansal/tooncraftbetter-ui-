@@ -5,6 +5,10 @@
 //! two keys it is as far along as it has turned from the one to the other, and the pose it turns
 //! towards eases in by its own curve. Past the last pose that pose holds; turned the other way
 //! with no poses there, nothing moves.
+//!
+//! A pose holds what moves from rest: mesh points, path points (with their handles), and the
+//! transform and opacity of the layers the bone drives; and which frame a symbol layer shows,
+//! which switches (never blends) once the bone reaches the pose.
 
 use std::collections::BTreeMap;
 
@@ -86,6 +90,39 @@ impl Ease {
     }
 }
 
+/// How far a path point and its handles move: `[dx, dy, inward dx, inward dy, outward dx,
+/// outward dy]`.
+pub type PointMove = [f32; 6];
+
+/// The points of a path layer a pose moves: `[subpath, point, move]` each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PathMoves {
+    #[serde(with = "marked")]
+    pub layer: u64,
+    pub points: Vec<(u32, u32, PointMove)>,
+}
+
+/// What a pose does to a layer it drives: how far each of its transform's and opacity's channels
+/// moves (`x`, `y`, `rot`, `sX`, `sY`, `op`), and the frame a symbol layer shows (`ti`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LayerMoves {
+    #[serde(with = "marked")]
+    pub layer: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by: BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<i64>,
+}
+
+/// A layer or row a smart bone drives, and its name when it was picked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Driven {
+    #[serde(with = "marked")]
+    pub layer: u64,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// The points of one mesh a pose moves: `[point, dx, dy]` each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MeshMoves {
@@ -105,10 +142,18 @@ pub struct Pose {
     pub ease: Ease,
     #[serde(default)]
     pub meshes: Vec<MeshMoves>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathMoves>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LayerMoves>,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A bone whose turn drives meshes: bone `bone` of the Bones effect `effect` on layer or row
@@ -126,9 +171,38 @@ pub struct SmartBone {
     pub on: bool,
     #[serde(default)]
     pub poses: Vec<Pose>,
+    /// A dial: a control that bends nothing itself (its strength 0) and only drives its poses.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dial: bool,
+    /// The strength it had before it was made a dial, given back when it stops being one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+    /// The layers and rows whose transform, opacity and shown frame its poses hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drives: Vec<Driven>,
 }
 
 impl SmartBone {
+    /// A bone's record with nothing in it yet.
+    pub fn new(layer: u64, effect: u64, bone: usize, name: String) -> SmartBone {
+        SmartBone {
+            layer,
+            effect,
+            bone,
+            name,
+            on: true,
+            poses: Vec::new(),
+            dial: false,
+            strength: None,
+            drives: Vec::new(),
+        }
+    }
+
+    /// Whether it still holds anything worth keeping.
+    pub fn kept(&self) -> bool {
+        !self.poses.is_empty() || self.dial || !self.drives.is_empty()
+    }
+
     pub fn is(&self, layer: u64, effect: u64, bone: usize) -> bool {
         (self.layer, self.effect, self.bone) == (layer, effect, bone)
     }
@@ -169,40 +243,109 @@ pub fn weights(poses: &[Pose], turn: f32) -> Vec<(usize, f32)> {
     before.map(|(_, i)| vec![(i, 1.0)]).unwrap_or_default()
 }
 
-/// What `bone`'s poses move with it turned `turn`: each mesh's points' moves (none while it is off).
-pub fn moves(bone: &SmartBone, turn: f32) -> BTreeMap<MeshId, Moves> {
-    let mut out: BTreeMap<MeshId, Moves> = BTreeMap::new();
-    if !bone.on {
+/// Everything smart bones move at a frame: mesh points, path points by layer and `(subpath,
+/// point)`, driven layers' channels, and the frames symbol layers show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Posed {
+    pub meshes: BTreeMap<MeshId, Moves>,
+    pub paths: BTreeMap<u64, BTreeMap<(u32, u32), PointMove>>,
+    pub layers: BTreeMap<u64, BTreeMap<String, f32>>,
+    pub times: BTreeMap<u64, i64>,
+}
+
+impl Posed {
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.meshes.is_empty() && self.paths.is_empty() && self.layers.is_empty() && self.times.is_empty()
+    }
+}
+
+/// The frames symbol layers show with the bone turned `turn`: each the one of the furthest pose
+/// on that side the bone has reached that sets it (a frame shown switches, it never blends).
+fn times(poses: &[Pose], turn: f32) -> BTreeMap<u64, i64> {
+    let mut out = BTreeMap::new();
+    if !turn.is_finite() || turn == 0.0 {
         return out;
     }
-    for (i, w) in weights(&bone.poses, turn) {
-        let Some(pose) = bone.poses.get(i) else { continue };
-        for m in &pose.meshes {
-            let mesh = out.entry((m.layer, m.effect)).or_default();
-            for &(point, dx, dy) in &m.points {
-                let d = mesh.entry(point).or_insert([0.0; 2]);
-                d[0] += dx * w;
-                d[1] += dy * w;
+    let mut reached: Vec<&Pose> = poses.iter().filter(|p| p.turn * turn > 0.0 && p.turn.abs() <= turn.abs()).collect();
+    reached.sort_by(|a, b| a.turn.abs().total_cmp(&b.turn.abs()));
+    for p in reached {
+        for l in &p.layers {
+            if let Some(t) = l.time {
+                out.insert(l.layer, t);
             }
         }
     }
     out
 }
 
+/// What `bone`'s poses move with it turned `turn` (nothing while it is off).
+pub fn moves(bone: &SmartBone, turn: f32) -> Posed {
+    let mut out = Posed::default();
+    if !bone.on {
+        return out;
+    }
+    for (i, w) in weights(&bone.poses, turn) {
+        let Some(pose) = bone.poses.get(i) else { continue };
+        for m in &pose.meshes {
+            let mesh = out.meshes.entry((m.layer, m.effect)).or_default();
+            for &(point, dx, dy) in &m.points {
+                let d = mesh.entry(point).or_insert([0.0; 2]);
+                d[0] += dx * w;
+                d[1] += dy * w;
+            }
+        }
+        for m in &pose.paths {
+            let path = out.paths.entry(m.layer).or_default();
+            for &(s, p, by) in &m.points {
+                let d = path.entry((s, p)).or_insert([0.0; 6]);
+                for (d, by) in d.iter_mut().zip(by) {
+                    *d += by * w;
+                }
+            }
+        }
+        for m in pose.layers.iter().filter(|m| !m.by.is_empty()) {
+            let layer = out.layers.entry(m.layer).or_default();
+            for (channel, by) in &m.by {
+                *layer.entry(channel.clone()).or_insert(0.0) += by * w;
+            }
+        }
+    }
+    out.times = times(&bone.poses, turn);
+    out
+}
+
 // ---- How several smart bones meet, and where in the bending their moves come: each decided
 // ---- here alone, so either is one change.
 
-/// Several smart bones moving the same points: their moves added up, in the order the bones were
-/// made smart (adding, the order changes nothing).
-pub fn combine(into: &mut BTreeMap<MeshId, Moves>, more: BTreeMap<MeshId, Moves>) {
-    for (mesh, moves) in more {
-        let to = into.entry(mesh).or_default();
+/// Several smart bones moving the same points or channels: their moves added up, in the order the
+/// bones were made smart (adding, the order changes nothing). Of several setting the frame a
+/// symbol layer shows, the last one made smart wins.
+pub fn combine(into: &mut Posed, more: Posed) {
+    for (mesh, moves) in more.meshes {
+        let to = into.meshes.entry(mesh).or_default();
         for (point, [dx, dy]) in moves {
             let d = to.entry(point).or_insert([0.0; 2]);
             d[0] += dx;
             d[1] += dy;
         }
     }
+    for (layer, moves) in more.paths {
+        let to = into.paths.entry(layer).or_default();
+        for (at, by) in moves {
+            let d = to.entry(at).or_insert([0.0; 6]);
+            for (d, by) in d.iter_mut().zip(by) {
+                *d += by;
+            }
+        }
+    }
+    for (layer, moves) in more.layers {
+        let to = into.layers.entry(layer).or_default();
+        for (channel, by) in moves {
+            *to.entry(channel).or_insert(0.0) += by;
+        }
+    }
+    into.times.extend(more.times);
 }
 
 /// Where a point resting at `rest` shows, moved by `moved`. This is written into the mesh's point
@@ -220,6 +363,11 @@ pub fn placed(rest: [f32; 2], moved: [f32; 2]) -> [f32; 2] {
 fn straight() -> Value {
     json!({ "tp": 0 })
 }
+
+/// A channel's kinds of value, as the file numbers them.
+pub const NUMBER: u8 = 0;
+pub const WHOLE: u8 = 1;
+pub const POINT: u8 = 2;
 
 /// One channel: its kind, and each key's curve and value by its frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -280,16 +428,32 @@ impl Keys {
 
     /// Channel `name` (a number's) keyed `value` at `frame`, straight on to the next.
     pub fn set(&mut self, name: &str, frame: i64, value: f32) {
+        self.set_value(name, NUMBER, frame, json!(value));
+    }
+
+    /// Channel `name` (of kind `kind`, made so when it is new) keyed `value` at `frame`, straight
+    /// on to the next.
+    pub fn set_value(&mut self, name: &str, kind: u8, frame: i64, value: Value) {
         let at = match self.channels.iter().position(|(n, _)| n == name) {
             Some(at) => at,
             None => {
-                self.channels.push((name.to_owned(), Channel { kind: json!(0), keys: BTreeMap::new() }));
+                self.channels.push((name.to_owned(), Channel { kind: json!(kind), keys: BTreeMap::new() }));
                 self.channels.len() - 1
             }
         };
         if let Some((_, c)) = self.channels.get_mut(at) {
-            c.keys.insert(frame, (straight(), json!(value)));
+            c.keys.insert(frame, (straight(), value));
         }
+    }
+
+    /// Its channels' names, keyed or not.
+    pub fn named(&self) -> impl Iterator<Item = &str> {
+        self.channels.iter().map(|(n, _)| n.as_str())
+    }
+
+    /// Whether channel `name` is there with keys.
+    pub fn has(&self, name: &str) -> bool {
+        self.channels.iter().any(|(n, c)| n == name && !c.keys.is_empty())
     }
 
     /// Channel `name`'s key at `frame`, if it has one there holding a number.
@@ -303,6 +467,24 @@ impl Keys {
 /// The channels keying mesh point `point`'s x and y.
 pub fn point_channels(point: u32) -> (String, String) {
     (format!("cx,{point}"), format!("cy,{point}"))
+}
+
+/// The channel keying point `point` of subpath `subpath` of a path layer.
+pub fn path_channel(subpath: u32, point: u32) -> String {
+    format!("cp,{subpath},{point}")
+}
+
+/// A path point's key: where it is, and its handles from it (left out when 0).
+pub fn point_key(p: [f32; 6]) -> Value {
+    let mut m = Map::new();
+    m.insert("p".into(), json!([p[0], p[1]]));
+    if p[2] != 0.0 || p[3] != 0.0 {
+        m.insert("i".into(), json!([p[2], p[3]]));
+    }
+    if p[4] != 0.0 || p[5] != 0.0 {
+        m.insert("o".into(), json!([p[4], p[5]]));
+    }
+    Value::Object(m)
 }
 
 /// A short fingerprint of `bytes` (64-bit FNV-1a, in hex).
@@ -328,16 +510,18 @@ mod tests {
             turn,
             ease,
             meshes: vec![MeshMoves { layer: LAYER, effect: MESH, points: points.to_vec() }],
+            paths: Vec::new(),
+            layers: Vec::new(),
         }
     }
 
     fn bone(poses: Vec<Pose>) -> SmartBone {
-        SmartBone { layer: 1, effect: 2, bone: 0, name: "Arm".into(), on: true, poses }
+        SmartBone { poses, ..SmartBone::new(1, 2, 0, "Arm".into()) }
     }
 
     /// Point `point`'s move with `b` turned `turn`.
     fn moved(b: &SmartBone, turn: f32, point: u32) -> [f32; 2] {
-        moves(b, turn).get(&(LAYER, MESH)).and_then(|m| m.get(&point)).copied().unwrap_or([0.0; 2])
+        moves(b, turn).meshes.get(&(LAYER, MESH)).and_then(|m| m.get(&point)).copied().unwrap_or([0.0; 2])
     }
 
     fn near(a: [f32; 2], b: [f32; 2]) -> bool {
@@ -411,10 +595,10 @@ mod tests {
         let a = bone(vec![pose("Up", 1.0, Ease::Linear, &[(2, 10.0, 0.0)])]);
         let mut b =
             SmartBone { bone: 1, ..bone(vec![pose("Bent", 1.0, Ease::Linear, &[(2, 0.0, 6.0), (4, 1.0, 1.0)])]) };
-        let mut all = BTreeMap::new();
+        let mut all = Posed::default();
         combine(&mut all, moves(&a, 1.0));
         combine(&mut all, moves(&b, 0.5));
-        let mesh = all.get(&(LAYER, MESH)).unwrap();
+        let mesh = all.meshes.get(&(LAYER, MESH)).unwrap();
         assert!(near(*mesh.get(&2).unwrap(), [10.0, 3.0]));
         assert!(near(*mesh.get(&4).unwrap(), [0.5, 0.5]));
         assert!(near(placed([40.0, 40.0], *mesh.get(&2).unwrap()), [50.0, 43.0]));
@@ -461,5 +645,71 @@ mod tests {
         // ids kept marked, one naming nothing as 0
         assert_eq!((plain.layer, plain.effect), (1, 0));
         assert!(text.contains("\"layer\":{\"$id\":1}"), "{text}");
+    }
+
+    /// A pose moving path point (0, 1) of layer 7 and driving layer 8 (`x` by `dx`, shown frame
+    /// `time`).
+    fn driving(name: &str, turn: f32, dx: f32, time: Option<i64>) -> Pose {
+        Pose {
+            name: name.into(),
+            turn,
+            ease: Ease::Linear,
+            meshes: Vec::new(),
+            paths: vec![PathMoves { layer: 7, points: vec![(0, 1, [dx, 0.0, 0.0, 0.0, dx, 0.0])] }],
+            layers: vec![LayerMoves { layer: 8, by: BTreeMap::from([("x".to_owned(), dx)]), time }],
+        }
+    }
+
+    #[test]
+    fn path_points_and_driven_layers_blend_like_mesh_points_and_a_shown_frame_switches_once_reached() {
+        let b = bone(vec![driving("Open", 1.0, 10.0, Some(3)), driving("Wide", 2.0, 30.0, Some(5))]);
+        let at = |turn: f32| moves(&b, turn);
+        // half way to the first pose: half its moves, the handle with the point; the frame not yet
+        let p = at(0.5);
+        assert!(near([p.paths[&7][&(0, 1)][0], p.paths[&7][&(0, 1)][4]], [5.0, 5.0]));
+        assert!((p.layers[&8]["x"] - 5.0).abs() < 1e-4);
+        assert!(p.times.is_empty());
+        // reached: its frame; between the two, the first's frame until the second is reached
+        assert_eq!(at(1.0).times.get(&8), Some(&3));
+        let p = at(1.5);
+        assert!((p.layers[&8]["x"] - 20.0).abs() < 1e-4);
+        assert_eq!(p.times.get(&8), Some(&3));
+        assert_eq!(at(2.0).times.get(&8), Some(&5));
+        assert_eq!(at(9.0).times.get(&8), Some(&5));
+        // the other way, nothing
+        assert!(at(-1.0).is_empty());
+        // two bones: moves add, the last made smart sets the frame
+        let other = SmartBone { bone: 1, ..bone(vec![driving("Up", 1.0, 1.0, Some(9))]) };
+        let mut all = Posed::default();
+        combine(&mut all, moves(&b, 1.0));
+        combine(&mut all, moves(&other, 1.0));
+        assert!((all.layers[&8]["x"] - 11.0).abs() < 1e-4);
+        assert!((all.paths[&7][&(0, 1)][0] - 11.0).abs() < 1e-4);
+        assert_eq!(all.times.get(&8), Some(&9));
+        // a path point's key: its handles left out when 0
+        assert_eq!(point_key([1.0, 2.0, 0.0, 0.0, 3.0, 0.0]), json!({ "p": [1.0, 2.0], "o": [3.0, 0.0] }));
+        assert_eq!(path_channel(0, 4), "cp,0,4");
+    }
+
+    #[test]
+    fn a_record_kept_before_bones_drove_more_than_meshes_reads_and_writes_back_the_same() {
+        // as an earlier version kept it: meshes only, no dial or driven layers
+        let old = json!({
+            "layer": { "$id": 3 }, "effect": { "$id": 4 }, "bone": 1, "name": "Arm", "on": true,
+            "poses": [{ "name": "Up", "turn": 0.5, "ease": "ease_in",
+                "meshes": [{ "layer": { "$id": 3 }, "effect": { "$id": 5 }, "points": [[2, 1.5, -2.0]] }] }]
+        });
+        let b: SmartBone = tooncraft_plugin::serde_json::from_value(old.clone()).unwrap();
+        assert!(!b.dial && b.drives.is_empty() && b.strength.is_none());
+        assert!(b.poses[0].paths.is_empty() && b.poses[0].layers.is_empty());
+        // written back the same, so what was baked from it stays as it was
+        assert_eq!(tooncraft_plugin::serde_json::to_value(&b).unwrap(), old);
+        let p = moves(&b, 0.25);
+        assert!((p.meshes[&(3, 5)][&2][0] - 1.5 * 0.25).abs() < 1e-5, "eased in");
+        // a dial or a driven layer is kept even with no poses
+        let mut d = SmartBone::new(1, 2, 0, "Dial".into());
+        assert!(!d.kept());
+        d.dial = true;
+        assert!(d.kept());
     }
 }

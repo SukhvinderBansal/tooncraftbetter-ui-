@@ -26,6 +26,7 @@ mod tests {
     use super::*;
     use crate::plugins::package::{read_package, sha256};
     use crate::plugins::{Plugins, host};
+    use tooncraft_engine::keyframes::{KeyValue, Keyframes};
 
     /// What to do when one of these fails.
     const REPACK: &str = "re-pack them: python tools/pack_plugin.py --bundle";
@@ -347,6 +348,348 @@ mod tests {
         person_keys(&session, layer, rig, "brot,0", at + 30, 1.0);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(effect_keys(&session, layer, mesh), before);
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Layer or row `id`'s own key on `channel` at `frame` (as its keys count), if it has one there.
+    fn layer_key(session: &crate::Session, id: u64, channel: &str, frame: i64) -> Option<KeyValue> {
+        let st = session.shared.state.lock();
+        let k = st.editor.plugin_keys(id)?;
+        k.keys.channel(channel)?.keys.iter().find(|k| k.frame == frame).map(|k| k.value.clone())
+    }
+
+    fn point(v: Option<KeyValue>) -> Option<(f32, f32)> {
+        match v? {
+            KeyValue::Point { at, .. } => Some((at.x, at.y)),
+            _ => None,
+        }
+    }
+
+    /// Whether point key `v` is at `(x, y)`, give or take a thousandth.
+    fn near_point(v: Option<KeyValue>, (x, y): (f32, f32)) -> bool {
+        point(v).is_some_and(|(a, b)| (a - x).abs() < 1e-3 && (b - y).abs() < 1e-3)
+    }
+
+    /// The person changes layer `id`'s own keys by `f`: a step of theirs, then the plugins told.
+    fn person_keys_layer(session: &crate::Session, id: u64, f: impl FnOnce(&mut Keyframes)) {
+        assert!(session.shared.state.lock().editor.plugin_edit_keys(id, |k| {
+            f(k);
+            true
+        }));
+        session.timeline();
+    }
+
+    /// The panel shown again (as the menu item does).
+    fn reshown(plugins: &Plugins, row: &str) -> u32 {
+        assert!(plugins.run_command(format!("{SMART_BONES}:smart_bones"), String::new()));
+        assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), || panel_row(plugins, row).is_some()));
+        panel_row(plugins, row).unwrap()
+    }
+
+    #[test]
+    fn smart_bones_move_path_points_drive_a_layer_and_the_frame_it_shows_and_a_dial_bends_nothing() {
+        use serde_json::json;
+        use tooncraft_engine::geom::Vec2;
+        use tooncraft_engine::keyframes::{INT, POINT};
+        use tooncraft_engine::symbol::SymbolUse;
+        use tooncraft_engine::vector::VectorShape;
+        use tooncraft_engine::vector::path::{PathPoint, Subpath};
+        use tooncraft_engine::vector::path_layer::PathArt;
+        let dir = crate::plugins::tests::store("smart-bones-more");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(64, 48, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let wait = Duration::from_secs(20);
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(wait, started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        let (layer, rig, _) = crate::plugins::tests::rigged(&session, &mut state);
+        let mut call = |method: &str, args: serde_json::Value| {
+            let r = crate::plugins::api::call(&mut state, method, args).unwrap();
+            state.end_step();
+            r
+        };
+        // a path layer and a symbol layer in the rig's drawing
+        let path = call("layers.add", json!({}))["id"].as_u64().unwrap();
+        let shown = call("layers.add", json!({}))["id"].as_u64().unwrap();
+        {
+            let e = &mut session.shared.state.lock().editor;
+            let points = [(10.0, 10.0), (30.0, 10.0), (50.0, 10.0)].map(|(x, y)| PathPoint::corner(x, y)).to_vec();
+            let shape = VectorShape { subpaths: vec![Subpath { points, closed: false }], ..VectorShape::default() };
+            assert!(e.plugin_edit_layer(path, |l| {
+                l.path = Some(PathArt { shape, ..PathArt::default() });
+                l.redraw();
+                true
+            }));
+            assert!(e.plugin_edit_layer(shown, |l| {
+                l.symbol = Some(SymbolUse::new(77));
+                true
+            }));
+        }
+        // the drawing lasting 40 frames
+        let row = call("layers.list", json!({}))[0]["row"].as_u64().unwrap();
+        assert!(session.shared.state.lock().editor.plugin_edit_row(row, |r| {
+            for d in r.drawings.iter_mut().filter(|d| d.layers.iter().any(|l| l.id == layer)) {
+                d.length = d.length.max(40);
+            }
+            true
+        }));
+        let start = i64::from(session.shared.state.lock().editor.plugin_effects(layer).unwrap().1);
+        let at = i64::from(session.shared.state.lock().editor.frame()) - start;
+        let plain = call("layers.keys", json!({ "layer": shown }))["plain"].clone();
+        let (px, py) = (plain["x"].as_f64().unwrap() as f32, plain["y"].as_f64().unwrap() as f32);
+        let time = plain["ti"].as_i64().unwrap();
+        // the rig's bone picked, then the symbol layer selected and driven by it
+        call("layers.select", json!({ "id": layer }));
+        reshown(&plugins, "Add Pose");
+        call("layers.select", json!({ "id": shown }));
+        assert!(plugins.panel_touched(reshown(&plugins, "Drive the Selected Layer"), 1.0));
+        let driving =
+            || smart_kept(&session, "bones").is_some_and(|b| b[0]["drives"][0]["layer"] == json!({ "$id": shown }));
+        assert!(crate::plugins::tests::wait_for(wait, driving));
+        // the person turns the bone a radian, moves a path point 20 px down, the driven layer 6 px
+        // right and shows its clip's third frame there
+        person_keys(&session, layer, rig, "brot,0", at, 1.0);
+        person_keys_layer(&session, path, |k| {
+            let p = KeyValue::Point { at: Vec2::new(30.0, 30.0), inward: Vec2::ZERO, outward: Vec2::ZERO };
+            k.channel_mut("cp,0,1", POINT).unwrap().set(at, p, &Default::default());
+        });
+        person_keys_layer(&session, shown, |k| {
+            let p = KeyValue::Point { at: Vec2::new(px + 6.0, py), inward: Vec2::ZERO, outward: Vec2::ZERO };
+            k.channel_mut("pos", POINT).unwrap().set(at, p, &Default::default());
+            k.channel_mut("ti", INT).unwrap().set(at, KeyValue::Int(time + 2), &Default::default());
+        });
+        // a pose added there holds each, from where it rests
+        call("layers.select", json!({ "id": layer }));
+        assert!(plugins.panel_touched(reshown(&plugins, "Add Pose"), 1.0));
+        let posed =
+            || smart_kept(&session, "bones").is_some_and(|b| b[0]["poses"].as_array().is_some_and(|p| p.len() == 1));
+        assert!(crate::plugins::tests::wait_for(wait, posed));
+        let bones = smart_kept(&session, "bones").unwrap();
+        let pose = &bones[0]["poses"][0];
+        assert_eq!(
+            pose["paths"],
+            json!([{ "layer": { "$id": path }, "points": [[0, 1, [0.0, 20.0, 0.0, 0.0, 0.0, 0.0]]] }]),
+            "{bones}"
+        );
+        assert_eq!(
+            pose["layers"],
+            json!([{ "layer": { "$id": shown }, "by": { "x": 6.0 }, "time": time + 2 }]),
+            "{bones}"
+        );
+        // the bone keyed half way back ten frames on: the path point and the layer follow half way,
+        // the frame shown goes back until the pose is reached
+        person_keys(&session, layer, rig, "brot,0", at + 10, 0.5);
+        let followed = || near_point(layer_key(&session, path, "cp,0,1", at + 10), (30.0, 20.0));
+        assert!(crate::plugins::tests::wait_for(wait, followed), "{:?}", layer_key(&session, path, "cp,0,1", at + 10));
+        let x = point(layer_key(&session, shown, "pos", at + 10)).unwrap().0;
+        assert!((x - (px + 3.0)).abs() < 1e-3, "{x}");
+        assert!((point(layer_key(&session, shown, "pos", at + 5)).unwrap().0 - (px + 4.5)).abs() < 1e-3);
+        assert_eq!(layer_key(&session, shown, "ti", at + 10), Some(KeyValue::Int(time)));
+        assert_eq!(layer_key(&session, shown, "ti", at), Some(KeyValue::Int(time + 2)));
+        // the path's resting point moved: its keys written again from there
+        assert!(session.shared.state.lock().editor.plugin_edit_layer(path, |l| {
+            l.path.as_mut().unwrap().shape.subpaths[0].points[1] = PathPoint::corner(30.0, 12.0);
+            true
+        }));
+        session.timeline();
+        let again = || near_point(layer_key(&session, path, "cp,0,1", at + 10), (30.0, 22.0));
+        assert!(crate::plugins::tests::wait_for(wait, again), "{:?}", layer_key(&session, path, "cp,0,1", at + 10));
+        // made a dial: it bends nothing (strength 0) and still drives its poses; a bone again after
+        let strength = |call: &mut dyn FnMut(&str, serde_json::Value) -> serde_json::Value| {
+            let list = call("effects.list", json!({ "layer": layer }));
+            let rig = list.as_array().unwrap().iter().find(|e| e["id"] == rig).unwrap().clone();
+            rig["settings"]["b"][0].get("st").and_then(serde_json::Value::as_f64)
+        };
+        assert!(plugins.panel_touched(reshown(&plugins, "Dial"), 1.0));
+        let dial = || smart_kept(&session, "bones").is_some_and(|b| b[0]["dial"] == true);
+        assert!(crate::plugins::tests::wait_for(wait, dial));
+        assert_eq!(strength(&mut call), Some(0.0));
+        person_keys(&session, layer, rig, "brot,0", at + 10, 1.0);
+        let bent = || near_point(layer_key(&session, path, "cp,0,1", at + 10), (30.0, 32.0));
+        assert!(crate::plugins::tests::wait_for(wait, bent), "{:?}", layer_key(&session, path, "cp,0,1", at + 10));
+        assert!(plugins.panel_touched(reshown(&plugins, "Dial"), 0.0));
+        let bone = || smart_kept(&session, "bones").is_some_and(|b| b[0].get("dial").is_none());
+        assert!(crate::plugins::tests::wait_for(wait, bone));
+        assert_eq!(strength(&mut call), None);
+        plugins.stop_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The current frame drawn as playing does, for every frame `1..=frames`: the time each takes on
+    /// average the first time round and once the caches are warm, in milliseconds.
+    fn playback_ms(session: &crate::Session, frames: u32) -> (f64, f64) {
+        let pass = || {
+            let started = Instant::now();
+            for f in 1..=frames {
+                let e = &mut session.shared.state.lock().editor;
+                e.go_to_frame(f);
+                let _ = e.render_frame();
+            }
+            started.elapsed().as_secs_f64() * 1000.0 / f64::from(frames)
+        };
+        let first = pass();
+        (first, pass().min(pass()))
+    }
+
+    /// Smart Bones' cost while playing: a 1920 × 1080 scene, a drawing 48 frames long with a painted
+    /// layer bent by three bones through a 11 × 11 mesh, a path layer of three runs of eight points
+    /// and a layer the bones drive; each bone keyed to turn a radian over the 48 frames. Played with
+    /// no smart bones, then with all three driving two poses each (mesh points, path points and the
+    /// driven layer's position, rotation and opacity), written into keys; and how long writing them
+    /// takes once a bone's key changes.
+    #[test]
+    #[ignore = "a measure: cargo test --release -p tooncraft-core --lib smart_bones_playback -- --ignored --nocapture"]
+    fn smart_bones_playback_frame_time_on_a_1080p_scene() {
+        use serde_json::json;
+        use tooncraft_engine::bones::{Bone, Bones, NONE};
+        use tooncraft_engine::effects::mesh::Mesh;
+        use tooncraft_engine::effects::{Effect, EffectKind};
+        use tooncraft_engine::geom::Vec2;
+        use tooncraft_engine::keyframes::FLOAT;
+        use tooncraft_engine::vector::path::{PathPoint, Subpath};
+        use tooncraft_engine::vector::path_layer::PathArt;
+        use tooncraft_engine::vector::{Paint, VectorShape};
+        const FRAMES: u32 = 48;
+        let dir = crate::plugins::tests::store("smart-bones-time");
+        let plugins = Plugins::kept_in(Some(dir.clone()), BUNDLED);
+        let session = crate::Session::with_canvas(1920, 1080, 24);
+        session.use_plugins(Arc::clone(&plugins));
+        assert_eq!(plugins.set_on(SMART_BONES.into(), true), None);
+        let started = || {
+            plugins.plugins().iter().any(|p| p.id == SMART_BONES && p.adds.iter().any(|a| a.starts_with("listens for")))
+        };
+        assert!(crate::plugins::tests::wait_for(Duration::from_secs(20), started));
+        let host = plugins.host(SMART_BONES).unwrap();
+        let mut state = host::HostState::bare(Arc::clone(&host));
+        session.add_drawing();
+        let mut call = |method: &str, args: serde_json::Value| {
+            let r = crate::plugins::api::call(&mut state, method, args).unwrap();
+            state.end_step();
+            r
+        };
+        let painted = call("layers.list", json!({}))[0]["id"].as_u64().unwrap();
+        let path = call("layers.add", json!({}))["id"].as_u64().unwrap();
+        let driven = call("layers.add", json!({}))["id"].as_u64().unwrap();
+        let row = call("layers.list", json!({}))[0]["row"].as_u64().unwrap();
+        {
+            let e = &mut session.shared.state.lock().editor;
+            assert!(e.plugin_edit_row(row, |r| {
+                r.drawings.iter_mut().for_each(|d| d.length = FRAMES);
+                true
+            }));
+            // painted: 1200 × 800 of colour, and a 200 × 200 square on the driven layer
+            let block = |w: usize, h: usize| [40u8, 90, 200, 255].repeat(w * h);
+            assert!(e.plugin_write_pixels(painted, 360, 140, 1200, 800, &block(1200, 800)));
+            assert!(e.plugin_write_pixels(driven, 860, 440, 200, 200, &block(200, 200)));
+            let mut bones = Vec::new();
+            for (i, at) in [Vec2::new(360.0, 540.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 0.0)].into_iter().enumerate() {
+                let mut b = Bone::new(&format!("B{}", i + 1), if i == 0 { NONE } else { i as i64 - 1 }, at);
+                b.length = 400.0;
+                bones.push(b);
+            }
+            let n = 11;
+            let points: Vec<Vec2> =
+                (0..n * n).map(|k| Vec2::new(360.0 + 120.0 * (k % n) as f32, 140.0 + 80.0 * (k / n) as f32)).collect();
+            let mut indices = Vec::new();
+            for r in 0..n - 1 {
+                for c in 0..n - 1 {
+                    let a = (r * n + c) as u32;
+                    indices.extend([a, a + 1, a + n as u32, a + 1, a + n as u32 + 1, a + n as u32]);
+                }
+            }
+            let mut rig = Effect {
+                id: 9101,
+                name: "Bones".into(),
+                visible: true,
+                kind: EffectKind::Bones(Bones { bones, ..Bones::default() }),
+                keyframes: Keyframes::default(),
+            };
+            for i in 0..3 {
+                let c = rig.keyframes.channel_mut(&format!("brot,{i}"), FLOAT).unwrap();
+                c.set(0, KeyValue::Float(0.0), &Default::default());
+                c.set(i64::from(FRAMES) - 1, KeyValue::Float(1.0), &Default::default());
+            }
+            let mesh = Effect {
+                id: 9102,
+                name: "Mesh".into(),
+                visible: true,
+                kind: EffectKind::Mesh(Mesh { points, indices, ..Mesh::default() }),
+                keyframes: Keyframes::default(),
+            };
+            assert!(e.plugin_edit_effects(painted, |list| {
+                list.extend([rig, mesh]);
+                true
+            }));
+            let run = |y: f32| Subpath {
+                points: (0..8).map(|k| PathPoint::corner(400.0 + 150.0 * k as f32, y)).collect(),
+                closed: false,
+            };
+            let shape = VectorShape {
+                subpaths: vec![run(200.0), run(500.0), run(800.0)],
+                stroke: Paint::Colour(tooncraft_engine::colour::Rgba::BLACK),
+                stroke_width: 6.0,
+                ..VectorShape::default()
+            };
+            assert!(e.plugin_edit_layer(path, |l| {
+                l.path = Some(PathArt { shape, ..PathArt::default() });
+                l.redraw();
+                true
+            }));
+        }
+        let before = playback_ms(&session, FRAMES);
+        // three smart bones, two poses each, driving all three kinds of thing
+        let id = |v: u64| json!({ "$id": v });
+        let pose = |name: &str, turn: f32, by: f32| {
+            json!({ "name": name, "turn": turn, "ease": "linear",
+                "meshes": [{ "layer": id(painted), "effect": id(9102),
+                    "points": (0..121).step_by(3).map(|k| json!([k, by, -by])).collect::<Vec<_>>() }],
+                "paths": [{ "layer": id(path), "points": (0..8).map(|p| json!([1, p, [0.0, by, 0.0, 0.0, 0.0, 0.0]])).collect::<Vec<_>>() }],
+                "layers": [{ "layer": id(driven), "by": { "x": by, "rot": by / 100.0, "op": -by / 100.0 } }] })
+        };
+        let smart: Vec<serde_json::Value> = (0..3)
+            .map(|i| {
+                json!({ "layer": id(painted), "effect": id(9101), "bone": i, "name": format!("B{}", i + 1), "on": true,
+                    "poses": [pose("Up", 0.5, 10.0), pose("Raised", 1.0, 25.0)],
+                    "drives": [{ "layer": id(driven), "name": "Driven" }] })
+            })
+            .collect();
+        assert!(session.shared.state.lock().editor.set_plugin_data(SMART_BONES, "bones", Some(json!(smart))));
+        let written =
+            || smart_kept(&session, "baked").is_some_and(|b| b["layers"].as_array().is_some_and(|l| l.len() == 2));
+        let t = Instant::now();
+        session.timeline();
+        assert!(crate::plugins::tests::wait_for(Duration::from_secs(60), written));
+        let first = t.elapsed();
+        let after = playback_ms(&session, FRAMES);
+        // a bone's key changed: written again
+        let print = smart_kept(&session, "baked").unwrap()["print"].clone();
+        person_keys(&session, painted, 9101, "brot,1", 20, 0.25);
+        let t = Instant::now();
+        let again = || smart_kept(&session, "baked").is_some_and(|b| b["print"] != print);
+        assert!(crate::plugins::tests::wait_for(Duration::from_secs(60), again));
+        let rewrite = t.elapsed();
+        let keyed = |layer: u64| session.shared.state.lock().editor.plugin_keys(layer).unwrap().keys.channels.len();
+        println!(
+            "smart bones, 1920 x 1080, {FRAMES} frames: a frame {:.3} ms the first time round, then {:.1} µs, without; \
+             {:.3} ms, then {:.1} µs, with 3 smart bones; written in {:.0} ms, again after a key in {:.0} ms; \
+             path channels {}, driven channels {}",
+            before.0,
+            before.1 * 1000.0,
+            after.0,
+            after.1 * 1000.0,
+            first.as_secs_f64() * 1000.0,
+            rewrite.as_secs_f64() * 1000.0,
+            keyed(path),
+            keyed(driven),
+        );
+        // keyed only: playing them costs about what the bones and mesh cost already
+        assert!(after.0 < before.0 * 1.5 + 2.0 && after.1 < before.1 * 1.5 + 2.0, "{before:?} {after:?}");
         plugins.stop_all();
         let _ = std::fs::remove_dir_all(&dir);
     }

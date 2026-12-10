@@ -418,7 +418,7 @@ pub(super) struct TransformState {
     knob_alone: bool,
     pub(super) guides: Vec<(Vec2, Vec2)>,
     angle: Option<f32>,
-    /// Each layer's content box, by its id and the version of its pixels.
+    /// Each layer's content box, by its id and the version of its picture ([`content_version`]).
     bounds: HashMap<Id, (u64, IRect)>,
     /// The box round several selected things, as the gesture left it.
     multi: Option<several::MultiBox>,
@@ -463,6 +463,22 @@ impl Default for TransformState {
     }
 }
 
+/// The most layers' content boxes kept (the snapping targets of a frame of many layers among them).
+const BOUNDS_KEPT: usize = 4096;
+
+/// What a layer's content box is worked out from: its picture (by its stamp, a symbol's by the
+/// frame it shows), not where the layer is placed or how it shows. (Known by everything its
+/// thumbnail shows, the transform tool's own drag changed it at every move: the layer's picture
+/// read again for its box at each, unpacked again on a phone short of memory.)
+fn content_version(l: &DrawingLayer) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let p = &l.pixels;
+    (l.id, p.width(), p.height(), p.stamp(), p.is_undrawn()).hash(&mut h);
+    tooncraft_engine::nested::of(l).map(|n| n.key).hash(&mut h);
+    h.finish()
+}
+
 /// The content's box: its painted part (a vector layer's shapes').
 fn content_bounds(cache: &mut HashMap<Id, (u64, IRect)>, l: &DrawingLayer) -> IRect {
     if let Some(art) = l.shapes() {
@@ -472,14 +488,16 @@ fn content_bounds(cache: &mut HashMap<Id, (u64, IRect)>, l: &DrawingLayer) -> IR
     if let Some((w, h)) = l.symbol.as_ref().and_then(|u| u.framed) {
         return IRect::from_size(w, h);
     }
-    let version = tooncraft_engine::thumbnail::layer_version(l);
+    let version = content_version(l);
     if let Some((v, r)) = cache.get(&l.id)
         && *v == version
     {
         return *r;
     }
     let r = l.pixels.painted_bounds();
-    if cache.len() > 256 {
+    // (cleared past a frame's worth of layers and more: a frame of more layers than it kept had
+    // every one read again at every move of a drag, snapping to their boxes)
+    if cache.len() >= BOUNDS_KEPT {
         cache.clear();
     }
     cache.insert(l.id, (version, r));

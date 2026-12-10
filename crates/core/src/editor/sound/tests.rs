@@ -298,3 +298,38 @@ fn undo_keeps_sounds_decoded_since() {
     assert!(e.undo());
     assert_eq!(e.project.sounds[0].pcm.as_ref().map(|p| (p.rate, p.frames())), Some((44_100, 22_050)));
 }
+
+/// The start grip of a piece of sound trims it: what it plays stays where it was on the timeline,
+/// its start cut off (the offset into its sound grows as far), and given back as far as the sound's
+/// own first frame, never before. (It slid the whole sound along, its start always played.)
+#[test]
+fn the_start_grip_trims_a_piece_of_sound_where_it_plays() {
+    let mut e = editor();
+    e.go_to_frame(5);
+    assert!(e.import_sound("Song", &level(44_100, 0.5, 1.0), false));
+    let piece = |e: &Editor| {
+        let d = &e.clip().unwrap().layers[0].drawings[0];
+        (d.start, d.length, d.layers[0].audio.as_ref().unwrap().offset)
+    };
+    assert_eq!(piece(&e), (5, 24, 0));
+    // the start dragged six frames on: the piece starts at frame 11, six frames into its sound
+    assert!(e.retime_begin(false));
+    e.retime_to(6);
+    e.retime_end();
+    assert_eq!(piece(&e), (11, 18, 6));
+    let pieces = e.sound_pieces();
+    assert_eq!((pieces[0].at, pieces[0].from), (10.0 / 24.0, 6.0 / 24.0));
+    // its frame 11 plays what frame 11 played before the trim
+    assert!((pieces[0].at - pieces[0].from - 4.0 / 24.0).abs() < 1e-9);
+    // dragged back ten: it stops at the sound's own first frame
+    e.go_to_frame(11);
+    assert!(e.retime_begin(false));
+    e.retime_to(-10);
+    e.retime_end();
+    assert_eq!(piece(&e), (5, 24, 0));
+    // one undo step each
+    assert!(e.undo());
+    assert_eq!(piece(&e), (11, 18, 6));
+    assert!(e.undo());
+    assert_eq!(piece(&e), (5, 24, 0));
+}

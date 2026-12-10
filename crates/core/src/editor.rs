@@ -1107,7 +1107,8 @@ fn retime_end_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool) 
 }
 
 /// Moves the start of drawing `i` of `row` by `frames`, its end staying put (see
-/// [`Editor::retime_to`]); gives the new start.
+/// [`Editor::retime_to`]); gives the new start. A piece of sound is trimmed: what it plays stays
+/// where it was on the timeline, its start cut off (or given back, never before its sound's own).
 fn retime_start_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool) -> Option<u32> {
     let (start, end) = row.drawings.get(i).map(|d| (d.start, d.end()))?;
     let before = i.checked_sub(1).and_then(|p| row.drawings.get(p)).map(|p| (p.start, p.end()));
@@ -1116,6 +1117,10 @@ fn retime_start_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool
         Some((_, e)) => e + 1,
         None => 1,
     };
+    // a piece of sound reaches back no further than its sound's first frame
+    let played =
+        row.drawings.get(i).and_then(|d| d.layers.iter().filter_map(|l| l.audio.as_ref()).map(|a| a.offset).min());
+    let floor = played.map_or(floor, |offset| floor.max(start.saturating_sub(offset)));
     let new = (i64::from(start) + i64::from(frames)).clamp(i64::from(floor.min(start)), i64::from(end)) as u32;
     if let (Some((s, e)), true) = (before, magnet)
         && (e >= new || e + 1 == start)
@@ -1125,6 +1130,10 @@ fn retime_start_of(row: &mut AnimationLayer, i: usize, frames: i32, magnet: bool
         p.length = new - s;
     }
     let d = row.drawings.get_mut(i)?;
+    let moved = i64::from(new) - i64::from(start);
+    for a in d.layers.iter_mut().filter_map(|l| l.audio.as_mut()) {
+        a.offset = (i64::from(a.offset) + moved).clamp(0, i64::from(u32::MAX)) as u32;
+    }
     d.start = new;
     d.length = end - new + 1;
     Some(new)
